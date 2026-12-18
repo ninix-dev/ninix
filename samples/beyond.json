@@ -1,0 +1,11 @@
+{
+  "info":{"export_app":"Ninix demo","version":"v4.2","export_app_version":"0.2.0","export_timestamp":1797379200},
+  "hk4e_ugc":[{"uid":"000000001","timezone":8,"lang":"zh-cn","list":[
+    {"id":"1","schedule_id":"1","item_id":"10","item_name":"演示配件","item_type":"饰品","rank_type":"3","op_gacha_type":"1000","time":"2026-12-10 12:00:01"},
+    {"id":"2","schedule_id":"1","item_id":"11","item_name":"星河","item_type":"饰品","rank_type":"4","op_gacha_type":"1000","time":"2026-12-10 12:00:02"},
+    {"id":"3","schedule_id":"1","item_id":"12","item_name":"夜航","item_type":"装扮","rank_type":"5","op_gacha_type":"1000","time":"2026-12-10 12:00:03"},
+    {"id":"4","schedule_id":"2","item_id":"15","item_name":"演示发饰","item_type":"饰品","rank_type":"3","op_gacha_type":"20011","time":"2026-12-11 13:01:01"},
+    {"id":"5","schedule_id":"2","item_id":"16","item_name":"黎明","item_type":"装扮","rank_type":"5","op_gacha_type":"20011","is_up":"1","time":"2026-12-11 13:01:02"},
+    {"id":"6","schedule_id":"2","item_id":"17","item_name":"演示配件","item_type":"饰品","rank_type":"2","op_gacha_type":"20011","time":"2026-12-11 13:01:03"}
+  ]}]
+}

@@ -1,0 +1,97 @@
+"""用跨游戏重号的离线样例，验证切换游戏和 UID 时各游戏能分别记住选中的账号。"""
+import argparse
+import json
+from pathlib import Path
+from tempfile import mkdtemp
+from types import SimpleNamespace
+import time
+
+from PIL import ImageChops, ImageStat
+from window_test import run, click, capture, user
+
+
+def draws(uid, pool, count, name):
+    return dict(uid=uid, timezone=8, lang='zh-cn', list=[
+        dict(id=str(i + 1), uid=uid, gacha_id='123', gacha_type=pool, rank_type='5' if not i % 5 else '4',
+             name=name, item_id='1000', time=f'2026-11-01 10:00:{i:02d}') for i in range(count)])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    args = parser.parse_args()
+    Path('target').mkdir(exist_ok=True)
+    root = Path(mkdtemp(prefix='scopes-qa-', dir=Path('target').resolve()))
+    print('Scope test directory', root, flush=True)
+    shots = root / 'screens'
+    games = [dict(name=name, path=str(root / str(i) / 'missing.exe'), seconds=0, last_played=None)
+             for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
+    library = root / 'library.json'
+    library.write_text(json.dumps(dict(games=games, selected=0, accounts=[], wallpaper=None)))
+    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Animula', modes={})))
+    multi = root / 'draws.json'
+    multi.write_text(json.dumps(dict(hk4e=[draws('100000001','301',11,'月光'),draws('200000002','301',21,'清风')],
+                                     hkrpg=[draws('100000001','11',16,'星光')])))
+    opts = dict(exe=args.exe, profile=root, output=shots, reference=None, client=(1280,720), delay=2.1)
+    frames = {}
+
+    def shot(hwnd, name):
+        user.PostMessageW(hwnd, 0x200, 0, (40 << 16) | 510)
+        time.sleep(.55)
+        frames[name] = capture(hwnd)
+        frames[name].save(shots / (name + '.png'))
+
+    def switch(_, hwnd):
+        shot(hwnd, 'first')
+        click(hwnd, 763, 75)
+        shot(hwnd, 'genshin-uids')
+        click(hwnd, 771, 114)
+        shot(hwnd, 'second')
+        click(hwnd, 140, 32)
+        shot(hwnd, 'rail')
+        click(hwnd, 763, 75)
+        shot(hwnd, 'rail-uids')
+        click(hwnd, 600, 322)
+        click(hwnd, 190, 31)
+        shot(hwnd, 'empty')
+        click(hwnd, 87, 31)
+        shot(hwnd, 'back')
+
+    run(SimpleNamespace(**opts, open=[str(multi)], steps=[switch]))
+    data = json.loads(library.read_text('utf8'))
+    selected = json.loads((root / 'gacha-selection.json').read_text('utf8'))
+    assert len(data['accounts']) == 3 and sorted(len(a['records']) for a in data['accounts']) == [11,16,21]
+    assert selected['uids']['genshin'] == '200000002', selected
+    assert selected['uids']['star_rail'] == '100000001', selected
+    assert 'zenless' not in selected['uids']
+    run(SimpleNamespace(**opts, open=[], steps=['28,171', lambda _,hwnd: shot(hwnd,'restart')]))
+    def difference(a, b):
+        box = (84,58,1232,558)
+        return max(ImageStat.Stat(ImageChops.difference(frames[a].crop(box),frames[b].crop(box))).mean)
+    assert difference('first', 'second') > .35
+    assert difference('rail', 'empty') > 1
+    assert difference('second', 'back') < .35
+    assert difference('second', 'restart') < .35
+    # 为星铁导入更小的 UID，检查原神和星铁是否仍选中各自原来的账号。
+    later = root / 'later.json'
+    later.write_text(json.dumps(dict(hkrpg=[draws('100000000', '11', 9, '露珠')])))
+    run(SimpleNamespace(**opts, open=[str(later)], steps=[lambda _,h: shot(h, 'imported'), '140,31',
+                                                          lambda _,h: shot(h, 'rail-again')]))
+    assert difference('second', 'imported') < .35
+    assert difference('rail', 'rail-again') < .35
+    assert json.loads((root / 'gacha-selection.json').read_text('utf8')) == selected
+    assert len(json.loads(library.read_text('utf8'))['accounts']) == 4
+    # 只移除已登记的游戏，保留抽卡记录，在小窗口中测试手动切换游戏。
+    data = json.loads(library.read_text('utf8'))
+    data['games'], data['selected'] = [], 0
+    library.write_text(json.dumps(data))
+    opts['client'] = (960,620)
+    run(SimpleNamespace(**opts, open=[], steps=['28,171',lambda _,h: shot(h,'no-install'),
+                                                '188,130',lambda _,h: shot(h,'manual-rail')]))
+    state = json.loads((root / 'gacha-selection.json').read_text('utf8'))
+    assert state['manual_game'] == 'star_rail' and state['uids'] == selected['uids'], state
+    print('Three games, two UIDs, overlapping record IDs, empty game and independent restoration passed')
+
+
+if __name__ == '__main__':
+    main()

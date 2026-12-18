@@ -1,0 +1,13 @@
+[package]
+name = "ninix-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ninix 本地抽卡记录、数据导入导出和保底计算"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

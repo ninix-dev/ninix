@@ -1,0 +1,22 @@
+{
+  "roles": [{
+    "game_biz": "hk4e_cn", "game_uid": "000000001", "region": "cn_gf01", "region_name": "天空岛", "nickname": "演示旅行者", "level": 56,
+    "records": [
+      {"api":"index", "data":{
+        "stats":{"active_day_number":386,"avatar_number":49,"achievement_number":812,"spiral_abyss":"12-3","way_point_number":361,"domain_number":66,"luxurious_chest_number":117,"precious_chest_number":266,"exquisite_chest_number":1109,"common_chest_number":1478},
+        "avatars":[{"id":1,"name":"旅行者","level":90,"rarity":5,"element":"风","actived_constellation_num":6,"weapon":{"name":"演示长剑","level":90},"reliquaries":[{"level":20},{"level":20},{"level":16},{"level":20},{"level":20}]},{"id":2,"name":"安柏","level":80,"rarity":4,"element":"火","actived_constellation_num":2,"weapon":{"name":"演示猎弓","level":80}},{"id":3,"name":"凯亚","level":80,"rarity":4,"element":"冰","actived_constellation_num":3},{"id":4,"name":"丽莎","level":80,"rarity":4,"element":"雷","actived_constellation_num":4}]
+      }},
+      {"api":"dailyNote", "data":{
+        "current_resin":94,"max_resin":200,"resin_recovery_time":50880,"current_home_coin":840,"max_home_coin":2400,"home_coin_recovery_time":187200,"current_expedition_num":4,"max_expedition_num":5,"finished_task_num":3,"total_task_num":4,"is_extra_task_reward_received":false,"remain_resin_discount_num":2,"resin_discount_num_limit":3,
+        "week_active_progress":{"unlock":true,"progress_current":4,"progress_total":8},"expeditions":[{"name":"安柏","status":"Finished","remained_time":"0"},{"name":"凯亚","remained_time":"6300"},{"name":"丽莎","remained_time":"12500"},{"name":"菲谢尔","remained_time":"41800"}]
+      }},
+      {"api":"monthInfo","month":12,"data":{"data_month":12,"optional_month":[12],"month_data":{"current_primogems":3600,"current_mora":1280000,"last_primogems":4210,"last_mora":2104000,"group_by":[{"action":"活动奖励","num":1440,"percent":40},{"action":"每日委托","num":1080,"percent":30},{"action":"深境螺旋","num":720,"percent":20},{"action":"其他","num":360,"percent":10}]},"day_data":{"current_primogems":60,"last_primogems":80,"current_mora":32000,"last_mora":20200}}},
+      {"api":"monthDetail","month":12,"type":1,"data":{"list":[{"action":"每日委托","time":"12-16 08:40","num":60},{"action":"活动奖励","time":"12-15 15:20","num":80}]}},
+      {"api":"monthDetail","month":12,"type":2,"data":{"list":[{"action":"任务奖励","time":"12-16 09:00","num":32000}]}},
+      {"api":"spiralAbyss","schedule":1,"data":{"begin_time":1797436800,"end_time":1800115199,"max_floor":"12-3","total_star":35,"total_battle_times":18,"total_win_times":12,"damage_rank":[{"avatar_id":1,"value":127083}],"reveal_rank":[{"avatar_id":4,"value":9}],"defeat_rank":[{"avatar_id":3,"value":37}],"floors":[{"index":11,"star":9,"max_star":9},{"index":12,"star":8,"max_star":9,"levels":[{"index":3,"star":2,"max_star":3,"battles":[{"index":1,"avatars":[{"id":1},{"id":3}]},{"index":2,"avatars":[{"id":2},{"id":4}]}]}]}]}},
+      {"api":"spiralAbyss","schedule":2,"data":{"max_floor":"11-3","total_star":27,"total_battle_times":12,"total_win_times":9}},
+      {"api":"role_combat","data":{"data":[{"schedule":{"schedule_id":2,"name":"演示赛季"},"has_data":true,"stat":{"difficulty_id":4,"max_round_id":10,"medal_num":8,"coin_num":1160,"rent_cnt":1,"avatar_bonus_num":5},"detail":{"fight_statisic":{"total_use_time":680,"max_damage_avatar":{"avatar_id":4,"value":88040}},"rounds_data":[{"round_id":1,"is_get_medal":true,"avatars":[{"id":2},{"id":4}]}]}},{"schedule":{"schedule_id":1},"has_data":false}]}},
+      {"api":"hard_challenge","data":{"data":[{"schedule":{"schedule_id":2,"name":"演示赛季"},"single":{"best":{"difficulty":4,"second":239},"challenge":[{"name":"第一关","second":74,"teams":[{"id":1},{"id":4}]},{"name":"第二关","second":86,"teams":[{"id":2},{"id":3}]},{"name":"第三关","second":79,"teams":[{"id":1},{"id":2}]}]},"mp":{"best":{"difficulty":3,"second":205}}},{"schedule":{"schedule_id":1},"single":{"has_data":false}}]}}
+    ]
+  }]
+}

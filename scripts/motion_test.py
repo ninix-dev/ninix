@@ -1,0 +1,93 @@
+"""在 Windows 客户端采集动效中间帧，检查过渡结束后画面是否稳定。"""
+import argparse
+import ctypes as c
+from pathlib import Path
+from tempfile import mkdtemp
+import time
+from types import SimpleNamespace
+
+from PIL import ImageChops, ImageStat
+from window_test import capture, run, user, w
+
+
+def cpu_seconds(proc):
+    values = [c.c_uint64() for _ in range(4)]
+    if not c.windll.kernel32.GetProcessTimes(w.HANDLE(int(proc._handle)), *(c.byref(v) for v in values)):
+        raise c.WinError()
+    return (values[2].value + values[3].value) / 1e7
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    args = parser.parse_args()
+    root = Path('target').resolve()
+    root.mkdir(exist_ok=True)
+    profile = Path(mkdtemp(prefix='motion-qa-', dir=root))
+    (profile / 'appearance.json').write_text('{"offline":true}', encoding='utf-8')
+    shots = profile / 'screens'
+    print('Profile', profile, flush=True)
+    animation = w.BOOL()
+    assert user.SystemParametersInfoW(0x1042, 0, c.byref(animation), 0)
+    print('Windows animation setting', bool(animation.value))
+
+    def exercise(proc, hwnd):
+        def sample(name, x, y, box, hover=False):
+            pos = (y << 16) | x
+            if not hover:
+                user.PostMessageW(hwnd, 0x200, 0, pos)
+                time.sleep(.12)
+                user.PostMessageW(hwnd, 0x201, 1, pos)
+                time.sleep(.06)
+            frames = []
+            start = time.perf_counter()
+            user.PostMessageW(hwnd, 0x200 if hover else 0x202, 0, pos)
+            while time.perf_counter() - start < .42:
+                frame = capture(hwnd)
+                frames.append((round((time.perf_counter() - start) * 1000), frame))
+                time.sleep(.008)
+            time.sleep(.33)
+            settled = capture(hwnd)
+            time.sleep(.25)
+            assert not ImageChops.difference(settled.crop(box), capture(hwnd).crop(box)).getbbox(), name + ' kept changing'
+            seen = set()
+            changes = []
+            for ms, frame in frames:
+                region = frame.crop(box)
+                delta = ImageChops.difference(region, settled.crop(box))
+                level = round(max(ImageStat.Stat(delta).mean), 3)
+                if level in seen:
+                    continue
+                seen.add(level)
+                changes.append((ms, level))
+                frame.save(shots / f'{name}-{ms:03d}.png')
+            settled.save(shots / f'{name}-end.png')
+            print(name, 'distinct samples', len(seen), 'difference vs final', changes, flush=True)
+            if animation.value:
+                assert len(seen) >= 3 and max(seen) > .2, 'Missing intermediate frames on ' + name
+            else:
+                assert len(seen) <= 2, 'Unexpected animation under reduced motion'
+
+        sample('page', 27, 127, (120, 110, 1190, 560))
+        sample('settings', 28, 688, (90, 144, 1246, 345))
+        sample('hover', 230, 298, (88, 251, 374, 346), hover=True)
+        # 主题卡片的预览色固定，取侧栏选中标记的颜色来检测主题切换时的渐变。
+        sample('theme', 230, 298, (2, 686, 7, 708))
+        sample('other', 522, 200, (2, 686, 7, 708))
+        sample('prompt', 28, 646, (394, 236, 886, 480))
+        user.PostMessageW(hwnd, 0x100, 27, 0)
+        user.PostMessageW(hwnd, 0x101, 27, 0)
+        time.sleep(.7)
+        before = capture(hwnd)
+        start = cpu_seconds(proc)
+        time.sleep(3.)
+        print('Idle CPU in 3 wall seconds', round(cpu_seconds(proc) - start, 4), 's')
+        assert not ImageChops.difference(before, capture(hwnd)).getbbox(), 'Idle image changed'
+        print('Motion checks passed')
+
+    run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
+                        client=(1280, 720), delay=1.25, steps=[exercise], open=[]))
+
+
+if __name__ == '__main__':
+    main()
