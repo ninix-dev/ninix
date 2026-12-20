@@ -526,6 +526,9 @@ impl Ninix {
         self.battle.close_profile();
         self.ledger = Default::default();
         self.profile_avatar(cx);
+        if self.page == Page::Home {
+            self.battle_enter(cx);
+        }
     }
 
     pub(crate) fn profile_avatar(&mut self, cx: &mut Cx) {
@@ -675,6 +678,7 @@ impl Ninix {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Query, Tab};
     use super::*;
     use std::fs;
 
@@ -773,13 +777,24 @@ mod tests {
         assert!(restored.official.is_none());
         restored.enter_game(game);
         assert_eq!(restored.role().unwrap().id.uid, "100000002");
-        assert!(!restored.wants_data(Page::Battle));
+        assert_eq!(restored.active_query(Page::Battle, Some(game)), None);
         restored.panel = true;
-        assert!(restored.wants_data(Page::Battle));
+        let previous = restored.query;
+        assert_eq!(
+            restored.active_query(Page::Battle, Some(game)),
+            Some(previous)
+        );
         restored.leave_panel();
-        assert!(!restored.wants_data(Page::Home));
+        let notes = Some(Query::new(Tab::Notes));
+        assert_eq!(restored.active_query(Page::Home, Some(game)), notes);
+        assert_eq!(restored.active_query(Page::Home, None), None);
+        assert_eq!(
+            restored.active_query(Page::Home, Some(GameId::Zenless)),
+            None
+        );
+        assert_eq!(restored.query, previous);
         restored.daily = true;
-        assert!(restored.wants_data(Page::Home));
+        assert_eq!(restored.active_query(Page::Home, Some(game)), notes);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

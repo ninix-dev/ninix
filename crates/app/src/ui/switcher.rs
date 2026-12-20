@@ -1,5 +1,5 @@
 //! 首页竖排游戏库与其他页面底栏。滚动只改变可见范围，选中游戏才更新首页和游戏库。
-use super::home::{EDGE, FLYOUT_RIGHT, GAME_RAIL_BOTTOM, GAME_RAIL_TOP, GAME_RAIL_WIDTH, hint};
+use super::home::{EDGE, FLYOUT_RIGHT, FLYOUT_TOP, GAME_RAIL_INSET, GAME_RAIL_WIDTH, hint};
 use super::navigation::FOOTER;
 use super::*;
 use gpui::{ScrollEvent, Transformation, radians};
@@ -82,10 +82,11 @@ struct Strip {
 
 impl Strip {
     fn new(count: usize, selected: usize, extent: f32, home: bool, start: Option<usize>) -> Self {
-        let slot = if home { 48. } else { 40. };
+        let slot = if home { GAME_RAIL_WIDTH } else { 40. };
         let grid = !home && count > 3;
         let space = if home {
-            extent - 54.
+            // 添加按钮和上下内边距合计占用一个头像位置。
+            extent - slot
         } else if grid {
             extent - GRID_WIDTH
         } else {
@@ -122,7 +123,11 @@ impl Strip {
             Action::BrowseGames(target),
             if forward { "next" } else { "previous" },
         )
-        .w(px(if vertical { 40. } else { ARROW }))
+        .w(px(if vertical {
+            GAME_RAIL_WIDTH - 12.
+        } else {
+            ARROW
+        }))
         .h(px(if vertical { ARROW } else { 36. }))
         .rounded(px(8.))
         .bg(rgba(0x11162988))
@@ -213,15 +218,20 @@ impl Ninix {
     }
 
     pub(super) fn home_games(&self, cx: &Cx, height: f32, panel: Div) -> Div {
-        let space = height - GAME_RAIL_TOP - GAME_RAIL_BOTTOM;
-        panel
+        let space = height - 2. * GAME_RAIL_INSET;
+        col()
             .absolute()
-            .top(px(GAME_RAIL_TOP))
+            .top(px(GAME_RAIL_INSET))
+            .bottom(px(GAME_RAIL_INSET))
             .right(px(EDGE))
             .w(px(GAME_RAIL_WIDTH))
-            .py(px(5.))
             .justify_center()
-            .child(self.game_switcher(cx, space, true))
+            .child(
+                panel
+                    .py(px(4.))
+                    .justify_center()
+                    .child(self.game_switcher(cx, space, true)),
+            )
     }
 
     fn game_switcher(&self, cx: &Cx, extent: f32, home: bool) -> Div {
@@ -281,7 +291,7 @@ impl Ninix {
                 .size(px(strip.slot - 4.))
                 .when(home, |s| s.my(px(2.)))
                 .when(!home, |s| s.mx(px(2.)))
-                .rounded(px(12.))
+                .rounded(px(if home { 16. } else { 12. }))
                 .border_2()
                 .border_color(rgba(if active {
                     tint(colors().primary, 0xff)
@@ -349,13 +359,13 @@ impl Ninix {
         if home {
             return group.child(
                 press(cx, Action::Menu(Menu::Games))
-                    .size(px(40.))
+                    .size(px(strip.slot - 12.))
                     .my(px(2.))
                     .rounded(px(12.))
                     .bg(rgba(0xffffff12))
                     .hover(|s| s.bg(rgba(0xffffff30)))
                     .tooltip(hint("添加游戏 · 下载或定位"))
-                    .child(icon("plus", 21., 0xffffff)),
+                    .child(icon("plus", 23., 0xffffff)),
             );
         }
         if strip.grid {
@@ -494,7 +504,7 @@ impl Ninix {
         div()
             .absolute()
             .when(self.page == Page::Home, |s| {
-                s.right(px(FLYOUT_RIGHT)).top(px(GAME_RAIL_TOP))
+                s.right(px(FLYOUT_RIGHT)).top(px(FLYOUT_TOP))
             })
             .when(self.page != Page::Home, |s| {
                 s.right(px(28.)).bottom(px(FOOTER))
@@ -537,11 +547,14 @@ mod tests {
     #[test]
     fn home_strip_clears_shortcuts_and_running_game_hint() {
         for height in [620., 668., 720., 1080.] {
-            let space = height - GAME_RAIL_TOP - GAME_RAIL_BOTTOM;
+            let space = height - 2. * GAME_RAIL_INSET;
             for count in 0..=24 {
                 let strip = Strip::new(count, count.saturating_sub(1), space, true, None);
                 let arrows = if strip.last_start > 0 { 2. * ARROW } else { 0. };
-                assert!(strip.visible as f32 * strip.slot + arrows + 54. <= space);
+                let occupied = (strip.visible + 1) as f32 * strip.slot + arrows;
+                assert!(occupied <= space);
+                assert!((height - occupied) / 2. >= FLYOUT_TOP);
+                assert!(strip.visible >= count.min(3));
                 assert_eq!(strip.first + strip.visible, count);
             }
         }
@@ -550,11 +563,11 @@ mod tests {
     #[test]
     fn strip_keeps_the_selected_game_visible_unless_browsing() {
         for count in [3, 6, 8] {
-            let strip = Strip::new(count, 0, 458., true, None);
+            let strip = Strip::new(count, 0, 504., true, None);
             assert_eq!(strip.visible, count);
             assert!(!strip.grid);
         }
-        assert_eq!(Strip::new(24, 0, 458., true, None).visible, 7);
+        assert_eq!(Strip::new(24, 0, 504., true, None).visible, 7);
         assert_eq!(Strip::new(24, 0, 1000., true, None).visible, MAX_VISIBLE);
         for (width, home) in [(458., true), (682., true), (640., false)] {
             for selected in [0, 5, 11, 72, 99] {

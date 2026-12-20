@@ -8,16 +8,24 @@ use super::navigation::{FOOTER, SIDE, TOP};
 pub(super) const EDGE: f32 = 28.;
 const SHORTCUT_TOP: f32 = 20.;
 const PANEL_GAP: f32 = 10.;
-// 游戏栏对齐实时便笺按钮。即使某款游戏没有便笺，头像位置也保持不变。
-pub(super) const GAME_RAIL_WIDTH: f32 = 48.;
-pub(super) const GAME_RAIL_TOP: f32 = TOP + SHORTCUT_TOP + GAME_RAIL_WIDTH + PANEL_GAP;
+const SHORTCUT_SIZE: f32 = 40.;
+pub(super) const SHORTCUT_HEIGHT: f32 = 2. * SHORTCUT_SIZE + 2. + 8.;
+pub(super) const GAME_RAIL_WIDTH: f32 = 56.;
+pub(super) const FLYOUT_TOP: f32 = TOP + SHORTCUT_TOP + SHORTCUT_HEIGHT + PANEL_GAP;
 pub(super) const FLYOUT_RIGHT: f32 = EDGE + GAME_RAIL_WIDTH + PANEL_GAP;
 pub(super) const LAUNCH_HEIGHT: f32 = 44.;
 pub(super) const LAUNCH_WIDTH: f32 = 188.;
 const LAUNCH_GAP: f32 = 12.;
 const PROCESS_HINT_HEIGHT: f32 = 43.;
-pub(super) const GAME_RAIL_BOTTOM: f32 =
-    EDGE + LAUNCH_GAP + LAUNCH_HEIGHT + LAUNCH_GAP + PROCESS_HINT_HEIGHT + PANEL_GAP;
+// 上下留出相同空间，游戏栏始终以窗口为中心，避开快捷入口和启动区的进程提示。
+pub(super) const GAME_RAIL_INSET: f32 = {
+    let bottom = EDGE + LAUNCH_GAP + LAUNCH_HEIGHT + LAUNCH_GAP + PROCESS_HINT_HEIGHT + PANEL_GAP;
+    if FLYOUT_TOP > bottom {
+        FLYOUT_TOP
+    } else {
+        bottom
+    }
+};
 const NEWS_ROW: f32 = 25.;
 const NEWS_HEADER: f32 = 29.;
 const NEWS_PADDING: f32 = 10.;
@@ -458,35 +466,44 @@ impl Ninix {
             .child(launch)
     }
 
-    fn shortcut_bar(&self, cx: &Cx, panel: Div) -> Div {
-        let daily = self.lib.data.selected_game().is_some();
-        if !daily && self.shortcuts().next().is_none() {
-            return div();
-        }
-        let mut links = panel
+    fn shortcut_bar(&self, cx: &Cx, panel: impl Fn() -> Div) -> Div {
+        let mut bar = row()
             .absolute()
             .right(px(EDGE))
             .top(px(SHORTCUT_TOP))
-            .p(px(4.))
-            .gap(px(2.));
-        for (i, link) in self.shortcuts().take(2).enumerate() {
-            links = links.child(
-                press(cx, Action::Shortcut(i))
-                    .size(px(40.))
-                    .rounded(px(11.))
-                    .tooltip(hint(&link.title))
-                    .hover(|s| s.bg(rgba(0xffffff20)))
-                    .child(if link.title == "版本亮点" {
-                        icon("moon", 23., 0xe1edff).into_any_element()
-                    } else {
-                        img(link.image.clone())
-                            .size(px(26.))
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element()
-                    }),
-            );
+            .items_start()
+            .gap(px(PANEL_GAP));
+        if let Some(game) = self.lib.data.selected_game() {
+            bar = bar.child(panel().child(self.daily_summary(cx, game)));
         }
-        links.when(daily, |s| s.child(self.daily_button(cx)))
+        let mut shortcuts = self.shortcuts().take(2).enumerate().peekable();
+        if shortcuts.peek().is_some() {
+            let mut links = panel()
+                .flex_col()
+                .w(px(GAME_RAIL_WIDTH))
+                .p(px(4.))
+                .gap(px(2.));
+            for (i, link) in shortcuts {
+                links = links.child(
+                    press(cx, Action::Shortcut(i))
+                        .w_full()
+                        .h(px(SHORTCUT_SIZE))
+                        .rounded(px(11.))
+                        .tooltip(hint(&link.title))
+                        .hover(|s| s.bg(rgba(0xffffff20)))
+                        .child(if link.title == "版本亮点" {
+                            icon("moon", 23., 0xe1edff).into_any_element()
+                        } else {
+                            img(link.image.clone())
+                                .size(px(26.))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element()
+                        }),
+                );
+            }
+            bar = bar.child(links);
+        }
+        bar
     }
 
     fn home(&self, cx: &Cx, width: f32, height: f32, poster: Bounds<Pixels>) -> Div {
@@ -500,7 +517,7 @@ impl Ninix {
             .items_center()
             .px(px(EDGE))
             .pb(px(EDGE))
-            .child(self.shortcut_bar(cx, panel()));
+            .child(self.shortcut_bar(cx, panel));
         if game.is_some()
             && self.mode() == Mode::Video
             && self.media.frame.is_some()
@@ -1031,7 +1048,7 @@ impl Ninix {
             .when(!home, |s| s.child(self.game_footer(cx, width)))
             .child(self.sidebar(cx, height, rail))
             .when(self.page == Page::Home && self.battle.daily_open(), |s| {
-                s.child(self.daily_flyout(cx, height - TOP))
+                s.child(self.daily_flyout(cx, height))
             })
             .when_some(self.menu, |s, menu| s.child(self.navigation_menu(cx, menu)))
             .when(self.battle.profile_open(), |s| {

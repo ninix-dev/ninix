@@ -217,6 +217,7 @@ impl Role {
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub fetched: Option<DateTime<Local>>,
+    pub energy_recovery: Option<usize>,
     pub icons: HashMap<String, String>,
     pub months: Vec<u32>,
     pub reports: Vec<Report>,
@@ -231,6 +232,63 @@ pub(super) struct Report {
     pub detail: Vec<Group>,
     pub multiplayer: Option<Box<Report>>,
     pub empty: Option<&'static str>,
+}
+
+pub(super) const NOTE_TASKS: &str = "今日任务与资源";
+pub(super) const NOTE_EXPEDITIONS: &str = "派遣进度";
+
+pub(super) fn energy_label(game: GameId) -> &'static str {
+    match game {
+        GameId::Genshin => "原粹树脂",
+        GameId::StarRail => "开拓力",
+        GameId::Zenless => "电量",
+    }
+}
+
+impl Snapshot {
+    // 部分响应只有委托或活跃度，不能把首个进度项当作体力。
+    pub fn energy(&self, game: GameId) -> Option<&Metric> {
+        self.reports
+            .first()?
+            .metrics
+            .iter()
+            .find(|m| m.label == energy_label(game))
+    }
+
+    pub fn energy_time(&self, game: GameId, now: DateTime<Local>) -> Option<String> {
+        let energy = self.energy(game)?;
+        if energy.progress.is_some_and(|(value, max)| value >= max)
+            || self.energy_recovery == Some(0)
+        {
+            return Some("已满".into());
+        }
+        let seconds = self.energy_recovery?;
+        // 备份没有采集时间，只能展示保存时的剩余时长。
+        let Some(start) = self.fetched else {
+            return Some(format!("还需 {}", note_duration(seconds)));
+        };
+        let interval = chrono::TimeDelta::try_seconds(seconds.try_into().ok()?)?;
+        let full = start.checked_add_signed(interval)?.with_timezone(&Local);
+        if full <= now {
+            return Some("预计已满".into());
+        }
+        let pattern = match (full.date_naive() - now.date_naive()).num_days() {
+            0 => "今天 %H:%M 回满",
+            1 => "明天 %H:%M 回满",
+            2 => "后天 %H:%M 回满",
+            _ => "%m-%d %H:%M 回满",
+        };
+        Some(full.format(pattern).to_string())
+    }
+}
+
+pub(super) fn note_duration(seconds: usize) -> String {
+    match seconds {
+        0..60 => "不足 1 分".into(),
+        60..3600 => format!("{} 分", seconds / 60),
+        _ if (seconds / 60).is_multiple_of(60) => format!("{} 小时", seconds / 3600),
+        _ => format!("{} 小时 {} 分", seconds / 3600, seconds / 60 % 60),
+    }
 }
 
 pub(super) struct Metric {

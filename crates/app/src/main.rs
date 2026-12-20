@@ -347,7 +347,7 @@ impl Ninix {
             Page::Settings => self.storage_enter(cx),
             Page::Album => self.album_refresh(cx),
             Page::Gacha => self.gacha_enter(cx),
-            Page::Battle => self.battle_enter(cx),
+            Page::Home | Page::Battle => self.battle_enter(cx),
             Page::Ledger => self.ledger_enter(cx),
             Page::Beyond => self.beyond_enter(cx),
             _ => (),

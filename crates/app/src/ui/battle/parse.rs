@@ -69,15 +69,6 @@ fn pair(current: &Value, total: &Value) -> String {
     }
 }
 
-fn time_left(value: &Value) -> String {
-    match number(value) {
-        Some(0) => "已完成".into(),
-        Some(n) if n >= 3600 => format!("{} 小时 {} 分", n / 3600, n / 60 % 60),
-        Some(n) => format!("{} 分 {} 秒", n / 60, n % 60),
-        None => String::new(),
-    }
-}
-
 fn avatars(raw: &Value) -> &[Value] {
     list(first(&[
         &raw["avatars"],
@@ -296,7 +287,14 @@ pub(super) fn snapshot(
     } else {
         let report = match key.tab {
             Tab::Overview => overview(data, names),
-            Tab::Notes => notes(data, role.game, names),
+            Tab::Notes => {
+                result.energy_recovery = number(match role.game {
+                    GameId::Genshin => &data["resin_recovery_time"],
+                    GameId::StarRail => &data["stamina_recover_time"],
+                    GameId::Zenless => &data["energy"]["restore"],
+                });
+                notes(data, role.game, names, result.energy_recovery)
+            }
             Tab::Assault => challenges::assault(data, names),
             Tab::Abyss => combat::abyss(data, names),
             _ => combat::challenge(data, key, names),
@@ -425,14 +423,24 @@ fn overview(data: &Value, names: &Names) -> Report {
     report
 }
 
-fn notes(data: &Value, game: GameId, names: &Names) -> Report {
+fn notes(data: &Value, game: GameId, names: &Names, recovery: Option<usize>) -> Report {
     let mut r = Report::default();
-    let mut tasks = Group::new("今日任务与资源");
+    let mut tasks = Group::new(NOTE_TASKS);
+    let remaining = |seconds| {
+        if seconds == 0 {
+            "已满".into()
+        } else {
+            note_duration(seconds)
+        }
+    };
+    if let Some(seconds) = recovery {
+        tasks.add(energy_label(game), "距回满", remaining(seconds));
+    }
     match game {
         GameId::Genshin => {
             let daily = &data["daily_task"];
             r.progress(
-                "原粹树脂",
+                energy_label(game),
                 number(&data["current_resin"]),
                 number(&data["max_resin"]),
             );
@@ -451,21 +459,8 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
                 number(&data["current_expedition_num"]),
                 number(&data["max_expedition_num"]),
             );
-            for (name, field) in [
-                ("原粹树脂", "resin_recovery_time"),
-                ("洞天宝钱", "home_coin_recovery_time"),
-            ] {
-                if let Some(seconds) = number(&data[field]) {
-                    tasks.add(
-                        name,
-                        "距回满",
-                        if seconds == 0 {
-                            "已满".into()
-                        } else {
-                            time_left(&data[field])
-                        },
-                    );
-                }
+            if let Some(seconds) = number(&data["home_coin_recovery_time"]) {
+                tasks.add("洞天宝钱", "距回满", remaining(seconds));
             }
             if let Some(claimed) = first(&[
                 &daily["is_extra_task_reward_received"],
@@ -486,7 +481,7 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
             if data["remain_resin_discount_num"].is_number() {
                 tasks.add(
                     "征讨领域",
-                    "本周树脂减半剩余次数",
+                    "本周减半剩余",
                     pair(
                         &data["remain_resin_discount_num"],
                         &data["resin_discount_num_limit"],
@@ -507,18 +502,19 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
                 let remaining = if left["reached"] == true {
                     "可使用".into()
                 } else {
-                    join([
-                        suffix(&left["Day"], " 天"),
-                        suffix(&left["Hour"], " 小时"),
-                        suffix(&left["Minute"], " 分"),
-                    ])
+                    [
+                        suffix(&left["Day"], "天"),
+                        suffix(&left["Hour"], "小时"),
+                        suffix(&left["Minute"], "分"),
+                    ]
+                    .join("")
                 };
                 tasks.add("参量质变仪", "", remaining);
             }
         }
         GameId::StarRail => {
             r.progress(
-                "开拓力",
+                energy_label(game),
                 number(&data["current_stamina"]),
                 number(&data["max_stamina"]),
             );
@@ -533,17 +529,6 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
                 number(&data["accepted_epedition_num"]),
                 number(&data["total_expedition_num"]),
             );
-            if let Some(sec) = number(&data["stamina_recover_time"]) {
-                tasks.add(
-                    "开拓力",
-                    "距回满",
-                    if sec == 0 {
-                        "已满".into()
-                    } else {
-                        time_left(&data["stamina_recover_time"])
-                    },
-                );
-            }
             if data["weekly_cocoon_cnt"].is_number() {
                 tasks.add(
                     "历战余响",
@@ -564,7 +549,7 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
         }
         GameId::Zenless => {
             for (label, item) in [
-                ("电量", &data["energy"]["progress"]),
+                (energy_label(game), &data["energy"]["progress"]),
                 ("今日活跃度", &data["vitality"]),
             ] {
                 r.progress(label, number(&item["current"]), number(&item["max"]));
@@ -577,18 +562,6 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
             );
             let bounty = &data["bounty_commission"];
             r.progress("悬赏委托", number(&bounty["num"]), number(&bounty["total"]));
-            let restore = &data["energy"]["restore"];
-            if let Some(seconds) = number(restore) {
-                tasks.add(
-                    "电量",
-                    "距回满",
-                    if seconds == 0 {
-                        "已满".into()
-                    } else {
-                        time_left(restore)
-                    },
-                );
-            }
             match data["card_sign"].as_str() {
                 Some("CardSignDone") => tasks.add("报刊亭", "每日刮刮卡", "已领取"),
                 Some("CardSignNo") => tasks.add("报刊亭", "每日刮刮卡", "未领取"),
@@ -603,7 +576,7 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
         }
     }
     r.group(tasks);
-    let mut expeditions = Group::new("派遣进度");
+    let mut expeditions = Group::new(NOTE_EXPEDITIONS);
     for (i, item) in list(&data["expeditions"]).iter().take(40).enumerate() {
         let mut label = hero(item, names);
         if label.is_empty() {
@@ -620,7 +593,7 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
             if complete {
                 "可领取".into()
             } else {
-                time_left(left)
+                number(left).map(note_duration).unwrap_or_default()
             },
         );
     }

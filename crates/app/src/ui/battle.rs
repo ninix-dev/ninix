@@ -126,8 +126,30 @@ impl Battle {
         self.recovery = Recovery::None;
     }
 
-    fn wants_data(&self, page: Page) -> bool {
-        (page == Page::Battle && self.panel) || (page == Page::Home && self.daily)
+    // 首页只读便笺，保留工具箱上次选择的标签、月份和页码。
+    fn active_query(&self, page: Page, game: Option<GameId>) -> Option<Query> {
+        match page {
+            Page::Battle if self.panel => Some(self.query),
+            Page::Home
+                if self.game == game
+                    && game.is_some()
+                    && (self.daily || self.selected.is_some()) =>
+            {
+                Some(Query::new(Tab::Notes))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_timed_note(&self) -> bool {
+        self.game
+            .and_then(|game| self.daily_note(game))
+            .is_some_and(|s| s.fetched.is_some() && s.energy_recovery.is_some())
+    }
+
+    fn daily_note(&self, game: GameId) -> Option<&Snapshot> {
+        let role = self.role().filter(|r| r.id.game == game)?;
+        role.records.get(&Query::new(Tab::Notes))
     }
 
     fn record_error(&mut self, e: &anyhow::Error) {
@@ -292,8 +314,11 @@ impl Ninix {
     }
 
     pub(crate) fn battle_enter(&mut self, cx: &mut Cx) {
-        let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
-        self.battle.enter_game(game);
+        let game = self.lib.data.selected_game();
+        if self.page == Page::Home && game.is_none() {
+            return;
+        }
+        self.battle.enter_game(game.unwrap_or(self.plan.game));
         if self.battle.error.is_none() {
             self.battle_load(Load::Normal, cx);
         }
@@ -313,7 +338,10 @@ impl Ninix {
                 }
                 b.enter_game(self.lib.data.selected_game().unwrap_or(self.plan.game));
                 b.daily = true;
-                b.select_tab(Tab::Notes);
+                // 自动查询出错时显示原因，等用户主动刷新或验证账号。
+                if b.error.is_some() {
+                    return Ok(());
+                }
             }
             Event::WebLogin => {
                 b.dismiss_flyouts();
@@ -534,17 +562,22 @@ impl Ninix {
 
     fn battle_load(&mut self, load: Load, cx: &mut Cx) {
         let b = &mut self.battle;
-        if b.loading || self.media.offline() || (self.page != Page::Battle && !b.daily) {
+        if b.loading || self.media.offline() || self.signing_in {
             return;
         }
         let (Some(session), Some(game)) = (&b.session, b.game) else {
             return;
         };
         // 进入工具箱直接使用登录时保存的角色。仅在主动刷新角色时重新请求绑定。
-        if load != Load::Roles {
-            if !b.wants_data(self.page) {
+        let key = if load == Load::Roles {
+            if self.page != Page::Battle {
                 return;
             }
+            b.query
+        } else {
+            let Some(key) = b.active_query(self.page, self.lib.data.selected_game()) else {
+                return;
+            };
             if b.selected.is_none() {
                 b.error = Some(format!(
                     "没有可用的{}国服角色，可在角色菜单中刷新信息。",
@@ -552,15 +585,16 @@ impl Ninix {
                 ));
                 return;
             }
-        }
-        let key = b.query;
+            key
+        };
         let ttl = if key.tab == Tab::Notes {
             NOTE_TTL_SECONDS
         } else {
             900
         };
         if load == Load::Normal
-            && b.cached()
+            && b.role()
+                .and_then(|role| role.records.get(&key))
                 .and_then(|c| c.fetched)
                 .is_some_and(|time| (Local::now() - time).num_seconds() < ttl)
         {
@@ -634,8 +668,9 @@ impl Ninix {
                     return;
                 }
                 b.loading = false;
-                let current = b.selected == Some(index) && b.query == key && b.wants_data(app.page);
-                if matches!(&result, Some(Err(e)) if api::is_expired(e)) {
+                let current = b.selected == Some(index)
+                    && b.active_query(app.page, app.lib.data.selected_game()) == Some(key);
+                if current && matches!(&result, Some(Err(e)) if api::is_expired(e)) {
                     app.expire_account(cx);
                     return;
                 }

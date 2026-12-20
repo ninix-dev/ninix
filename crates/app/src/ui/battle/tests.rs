@@ -225,6 +225,37 @@ fn offline_uses_per_game_per_role_cache_and_survives_empty_game() {
 }
 
 #[test]
+fn home_note_tracks_game_and_role_independently_of_the_toolbox_tab() {
+    let roles = read_roles(&json!([
+        {"game_biz":"hk4e_cn","game_uid":"123","region":"cn_gf01","records":[
+            {"api":"index","data":{"stats":{"active_day_number":99}}},
+            {"api":"dailyNote","data":{"current_resin":0,"max_resin":200}}]},
+        {"game_biz":"hk4e_cn","game_uid":"456","region":"cn_gf01","records":[
+            {"api":"dailyNote","data":{"finished_task_num":3,"total_task_num":4}}]},
+        {"game_biz":"hkrpg_cn","game_uid":"123","region":"prod_gf_cn","records":[
+            {"api":"note","data":{"current_stamina":300,"max_stamina":300}}]},
+        {"game_biz":"nap_cn","game_uid":"123","region":"prod_gf_cn","records":[
+            {"api":"note","data":{"energy":{"progress":{"current":96,"max":240}}}}]}
+    ]))
+    .unwrap();
+    let mut b = Battle {
+        roles,
+        ..Default::default()
+    };
+    let energy = |b: &Battle, game| b.daily_note(game)?.energy(game)?.progress;
+    b.enter_game(GameId::Genshin);
+    assert_eq!(b.query.tab, Tab::Overview);
+    assert_eq!(energy(&b, GameId::Genshin), Some((0, 200)));
+    assert_eq!(energy(&b, GameId::StarRail), None);
+    b.select_role(1);
+    assert_eq!(energy(&b, GameId::Genshin), None);
+    b.enter_game(GameId::StarRail);
+    assert_eq!(energy(&b, GameId::StarRail), Some((300, 300)));
+    b.enter_game(GameId::Zenless);
+    assert_eq!(energy(&b, GameId::Zenless), Some((96, 240)));
+}
+
+#[test]
 fn backup_rejects_duplicate_mismatched_or_invalid_keys() {
     let mut records =
         json!([{"game_biz":"hk4e_cn","game_uid":"123","region":"cn_gf01","records":[]}]);
@@ -244,6 +275,69 @@ fn backup_rejects_duplicate_mismatched_or_invalid_keys() {
 }
 
 #[test]
+fn recovery_time_uses_the_sample_time_and_local_calendar() {
+    use chrono::{Local, TimeZone};
+    let fetched = Local.with_ymd_and_hms(2026, 12, 31, 23, 45, 30).unwrap();
+    let later = Local.with_ymd_and_hms(2027, 1, 1, 0, 5, 0).unwrap();
+    for (game, data) in [
+        (
+            GameId::Genshin,
+            json!({"current_resin":120, "max_resin":200, "resin_recovery_time":"3601"}),
+        ),
+        (
+            GameId::StarRail,
+            json!({"current_stamina":218, "max_stamina":300, "stamina_recover_time":3601}),
+        ),
+        (
+            GameId::Zenless,
+            json!({"energy":{"progress":{"current":0,"max":240}, "restore":3601}}),
+        ),
+    ] {
+        let mut s = parse::snapshot(
+            &Identity { game, ..genshin() },
+            Query::new(Tab::Notes),
+            &data,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(s.energy_time(game, fetched).as_deref(), Some("还需 1 小时"));
+        s.fetched = Some(fetched);
+        assert_eq!(
+            s.energy_time(game, fetched).as_deref(),
+            Some("明天 00:45 回满")
+        );
+        assert_eq!(
+            s.energy_time(game, later).as_deref(),
+            Some("今天 00:45 回满")
+        );
+        assert_eq!(
+            s.energy_time(game, later + chrono::TimeDelta::hours(1))
+                .as_deref(),
+            Some("预计已满")
+        );
+    }
+}
+
+#[test]
+fn missing_or_full_energy_never_invents_a_clock_time() {
+    let time = |data| sample(Tab::Notes, data).energy_time(GameId::Genshin, chrono::Local::now());
+    assert_eq!(
+        time(json!({"current_resin":200, "max_resin":200})).as_deref(),
+        Some("已满")
+    );
+    assert_eq!(
+        time(json!({"current_resin":200, "resin_recovery_time":"0"})).as_deref(),
+        Some("已满")
+    );
+    assert_eq!(time(json!({"current_resin":15})), None);
+    assert_eq!(
+        time(json!({"finished_task_num":3, "resin_recovery_time":0})),
+        None
+    );
+    assert_eq!(note_duration(59), "不足 1 分");
+}
+
+#[test]
 fn notes_preserve_zero_values_new_task_shape_and_expeditions() {
     let notes = sample(
         Tab::Notes,
@@ -257,10 +351,10 @@ fn notes_preserve_zero_values_new_task_shape_and_expeditions() {
     assert_eq!(r.metrics[0].progress, Some((0, 200)));
     assert_eq!(r.metrics[1].value, "3 / 4");
     assert_eq!(r.metrics.len(), 2);
-    assert_eq!(r.groups[0].rows[0].value, "1 小时 0 分");
+    assert_eq!(r.groups[0].rows[0].value, "1 小时");
     assert_eq!(r.groups[0].rows[2].value, "2.5");
     assert_eq!(r.groups[1].rows[0].value, "可领取");
-    assert_eq!(r.groups[1].rows[1].value, "1 分 0 秒");
+    assert_eq!(r.groups[1].rows[1].value, "1 分");
 }
 
 #[test]

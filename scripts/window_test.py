@@ -87,7 +87,7 @@ def toolbar(hwnd, target, games=None):
     if target == 'game-settings':
         return width - 62, rect.bottom - 62
     if target == 'daily':
-        return width - 52, 98
+        return width - 120, 98
     if target == 'menu':
         return 58, 27
     tab = min(46, max(32, (rect.bottom - 347) // 8))
@@ -98,23 +98,25 @@ def toolbar(hwnd, target, games=None):
         return 45, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
     if target.startswith('catalog'):
         index = int(target[7:]) - 1
-        return width - 444 + index % 2 * 230, 219 + index // 2 * 52
+        return width - 452 + index % 2 * 230, 261 + index // 2 * 52
     if target.startswith(('home-game', 'home-add', 'home-next')):
         add = target.startswith('home-add')
         next_page = target.startswith('home-next')
         count = int(target[8:]) if add else games
-        # 便笺下方起点 132，底部为启动按钮与进程提示保留 149，另留 54 给内边距和添加键。
-        room = rect.bottom - 132 - 149 - 54
-        arrows = count > min(12, room // 48)
-        visible = min(count, 12, (room - 48 * arrows) // 48)
+        # 头像与添加键整体居中，上下各预留 174 像素，翻页时再留出两个箭头。
+        slot = 56
+        room = rect.bottom - 2 * 174 - slot
+        arrows = count > min(12, room // slot)
+        visible = min(count, 12, (room - 48 * arrows) // slot)
+        top = (rect.bottom - (visible + 1) * slot - 48 * arrows) // 2
         if add:
-            return width - 52, 159 + visible * 48 + 48 * arrows
+            return width - 56, top + 28 + visible * slot + 48 * arrows
         if next_page:
             assert arrows
-            return width - 52, 173 + visible * 48
-        slot = int(target.split('game')[-1])
-        assert 1 <= slot <= visible, (target, visible)
-        return width - 52, 161 + 24 * arrows + (slot - 1) * 48
+            return width - 56, top + 40 + visible * slot
+        index = int(target.split('game')[-1]) - 1
+        assert 0 <= index < visible, (target, visible)
+        return width - 56, top + 32 + 24 * arrows + index * slot
     if target.startswith('game'):
         slot = int(target.split('game')[-1])
         grid = 46 if games > 3 else 0
@@ -208,7 +210,11 @@ def run(opts):
             elif step.startswith('delay='):
                 time.sleep(float(step[6:]))
             elif step.startswith('@'):
-                click(hwnd, *toolbar(hwnd, step[1:]))
+                count = None
+                if step.startswith('@home-game'):
+                    import storage_fixture
+                    count = len(storage_fixture.read(opts.profile, records=False)['games'])
+                click(hwnd, *toolbar(hwnd, step[1:], games=count))
                 # 移出侧栏，避免展开的文字遮住下一页的内容。
                 user.PostMessageW(hwnd, 0x200, 0, (310 << 16) | 3)
                 time.sleep(.25)

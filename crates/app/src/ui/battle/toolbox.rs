@@ -2,6 +2,8 @@
 use super::super::{home::hint, *};
 use super::{Battle, Event, Recovery, model::*, view::glyph};
 
+mod daily;
+
 fn action(event: Event) -> Action {
     Action::Battle(event)
 }
@@ -475,118 +477,5 @@ impl Ninix {
             area = area.child(b.role_menu(cx, height));
         }
         area
-    }
-
-    pub(in crate::ui) fn daily_button(&self, cx: &Cx) -> Stateful<Div> {
-        let (symbol, tone) = match self.lib.data.selected_game().unwrap_or(self.plan.game) {
-            GameId::Genshin => ("resin", 0xb7eaff),
-            GameId::StarRail => ("sparkle", 0xc9a6ff),
-            GameId::Zenless => ("battery", 0xe8ff7f),
-        };
-        press(cx, action(Event::Daily))
-            .size(px(40.))
-            .rounded(px(8.))
-            .hover(|s| s.bg(rgba(0xffffff20)))
-            .tooltip(hint("实时便笺"))
-            .child(icon(symbol, 24., tone))
-    }
-
-    pub(in crate::ui) fn daily_flyout(&self, cx: &Cx, height: f32) -> Div {
-        let b = &self.battle;
-        let mut head = row().gap(px(12.)).flex_none().child(b.portrait_badge(40.));
-        if let Some(role) = b.role() {
-            head = head.child(details(role));
-        } else {
-            head = head.child(text("实时便笺", 14., colors().text).flex_1());
-        }
-        if b.session.is_some() && !self.media.offline() {
-            head = head
-                .child(small(cx, action(Event::Refresh), "refresh-cw").tooltip(hint("刷新便笺")));
-        }
-        let mut content = flyout()
-            .id("daily-note")
-            .occlude()
-            .w(px(322.))
-            .max_h(px((height - 96.).max(160.)))
-            .p(px(16.))
-            .gap(px(12.))
-            .overflow_y_scroll()
-            .child(head)
-            .child(divider());
-        if b.is_backup() {
-            content = content.child(text("本地便笺快照", 12., colors().subtle_text()));
-        } else if b.session.is_none() {
-            content = content.child(button(
-                cx,
-                action(Event::WebLogin),
-                "user",
-                "登录米游社",
-                true,
-            ));
-        } else if b.loading {
-            content = content.child(text("正在刷新便笺…", 13., colors().subtle_text()));
-        } else if let Some(error) = &b.error {
-            content = content
-                .child(text(error, 13., colors().warning))
-                .child(b.record_actions(cx));
-        } else if self.media.offline() {
-            content = content.child(text(
-                "仅用缓存，开启联网更新后可刷新便笺。",
-                13.,
-                colors().subtle_text(),
-            ));
-        }
-        if let Some(report) = b.report() {
-            for (i, metric) in report.metrics.iter().enumerate() {
-                let tone = if i == 0 {
-                    colors().secondary
-                } else {
-                    colors().text
-                };
-                content = content.child(
-                    row()
-                        .flex_none()
-                        .child(text(metric.label, 14., colors().text))
-                        .child(space())
-                        .child(num(&metric.value, 16., tone)),
-                );
-                if let Some((value, max)) = metric.progress {
-                    content = content.child(meter(("note-meter", i), value, max, tone));
-                }
-            }
-            for group in &report.groups {
-                content = content.child(divider());
-                for entry in &group.rows {
-                    content = content.child(
-                        row()
-                            .gap(px(6.))
-                            .flex_none()
-                            .child(text(&entry.label, 13., colors().text))
-                            .child(
-                                text(&entry.note, 12., colors().subtle_text())
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(text(&entry.value, 13., colors().primary)),
-                    );
-                }
-            }
-            if let Some(fetched) = b.cached().and_then(|s| s.fetched) {
-                content = content.child(text(
-                    fetched.format("%m-%d %H:%M 更新").to_string(),
-                    12.,
-                    colors().muted,
-                ));
-            }
-        } else if b.is_backup() {
-            content = content.child(subtitle("备份中没有便笺"));
-        }
-        layer().child(dismiss(cx, Event::Daily)).child(
-            div()
-                .absolute()
-                .top(px(home::GAME_RAIL_TOP))
-                .right(px(home::FLYOUT_RIGHT))
-                .child(motion::enter(content, "daily-in", 5., 130)),
-        )
     }
 }

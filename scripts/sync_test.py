@@ -32,6 +32,24 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
         } else {
             json!({"retcode":0, "data":{"list":[]}})
         }
+    } else if url.path() == "/game_record/app/genshin/api/dailyNote" {
+        anyhow::ensure!(url.query_pairs().any(|(k,v)| k=="role_id" && v=="100000001"));
+        let file = base.join("note-requests");
+        let count = std::fs::read_to_string(&file).ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        std::fs::write(file, (count + 1).to_string())?;
+        let resin = if count == 0 { 126 } else { 180 };
+        json!({"retcode":0,"data":{
+            "current_resin":resin,"max_resin":200,"resin_recovery_time":(200-resin)*480,
+            "finished_task_num":3,"total_task_num":4,"is_extra_task_reward_received":false,
+            "current_home_coin":840,"max_home_coin":2400,"home_coin_recovery_time":"187158",
+            "remain_resin_discount_num":2,"resin_discount_num_limit":3,
+            "week_active_progress":{"unlock":true,"progress_current":4,"progress_total":8},
+            "current_expedition_num":4,"max_expedition_num":5,"expeditions":[
+                {"name":"安柏","status":"Finished","remained_time":"0"},
+                {"name":"凯亚","remained_time":"6300"},{"name":"丽莎","remained_time":"12500"},
+                {"name":"菲谢尔","remained_time":"41800"}
+            ]
+        }})
     } else if url.path() == "/game_record/app/genshin/api/spiralAbyss" {
         let field = |key: &str| headers.iter().find(|(k,_)| k.eq_ignore_ascii_case(key)).map(|(_,v)| *v);
         let device = std::fs::read_to_string(base.join("device-registered"))?;
@@ -317,6 +335,7 @@ def exercise(root):
     case.write_text('2')
     grant = storage.data(profile) / 'credentials/gacha-authorization.bin'
     session = storage.data(profile) / 'credentials/miyoushe.bin'
+    notes = profile / 'note-requests'
     def seed(label):
         page.write_bytes(f'https://webstatic.mihoyo.com/hk4e/event/e20190909gacha/index.html?authkey=fixture-{label}&lang=zh-cn#/log'.encode())
     def totals():
@@ -351,7 +370,17 @@ def exercise(root):
     def initial(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'profile'),'login')
         step(hwnd,*toolbar(hwnd, 'web-login'),'connected',.9)
-        assert session.exists()
+        assert session.exists() and notes.read_text() == '1'
+        # 当前值 126/200。进度条左端已填充，右侧 80% 处还没有填充。
+        sample = capture(hwnd)
+        assert sample.getpixel((1060,112)) == (183,234,255)
+        assert sample.getpixel((1199,112)) != (183,234,255)
+        step(hwnd,*toolbar(hwnd, 'daily'),'note')
+        assert notes.read_text() == '1'
+        step(hwnd,1155,209,'note-refreshed',.75)
+        assert notes.read_text() == '2'
+        assert capture(hwnd).getpixel((1199,112)) == (183,234,255), 'Expected 180/200 resin'
+        step(hwnd,600,340,'note-home')
         step(hwnd,*toolbar(hwnd, 'gacha'),'gacha')
         step(hwnd,1122,90,'consent')
         assert not grant.exists() and not totals()
@@ -365,6 +394,7 @@ def exercise(root):
         assert (profile/'expired-binding').exists() and not session.exists()
     case.write_text('expired-login')
     session_run(rejected)
+    assert not notes.exists() and not (profile/'device-registered').exists()
     case.write_text('2')
     seed('A')
     session_run(initial)
@@ -399,7 +429,8 @@ def exercise(root):
         before = session.read_bytes()
         step(hwnd,*toolbar(hwnd, 'battle'),'records-toolbox',.7)
         assert not (profile/'records-opened').exists() and session.read_bytes() == before
-        assert not (profile/'device-registered').exists()
+        # 登录和重新启动时各取一次便笺，手动刷新一次，切回首页沿用缓存。
+        assert (profile/'device-registered').exists() and notes.read_text() == '3'
         assert not (profile/'abyss-restricted').exists()
         step(hwnd,220,241,'abyss-restricted',.6)
         assert (profile/'device-on-record').exists() and (profile/'device-registered').exists()

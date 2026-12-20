@@ -41,8 +41,12 @@ def main():
     Image.new('RGB', (690, 320), pink).save(cache / banner)
     posts = [dict(title=f'{category} {i}', url='https://example.invalid/post', date='12/14', category=category)
              for category, size in [('活动', 3), ('公告', 4), ('资讯', 8)] for i in range(size)]
-    feed = dict(background='media-1111111111111111.png', icons=[], posts=posts,
-                banners=[dict(image=banner, title='', url='')])
+    shortcut = 'media-3333333333333333.png'
+    Image.new('RGB', (48, 48), mint).save(cache / shortcut)
+    feed = dict(backgrounds=[dict(image='media-1111111111111111.png',
+                                  highlight=dict(image=shortcut, title='版本亮点', url='https://example.invalid/version'))],
+                shortcuts=[dict(image=shortcut, title='米游社', url='https://example.invalid/community')],
+                icons=[], posts=posts, banners=[dict(image=banner, title='', url='')])
     (cache / 'genshin.json').write_text(json.dumps(feed), encoding='utf-8')
     album = profile / '0' / 'ScreenShot'
     album.mkdir(parents=True)
@@ -57,6 +61,15 @@ def main():
             user.PostMessageW(hwnd, 0x200, 0, (y << 16) | x)
             time.sleep(.45)
         return move
+
+    def wheel_at(hwnd, x, y):
+        # WM_MOUSEWHEEL 的坐标相对于屏幕，仅向测试窗口投递消息。
+        point = w.POINT(x, y)
+        assert user.ClientToScreen(hwnd, c.byref(point))
+        user.PostMessageW(hwnd, 0x200, 0, (y << 16) | x)
+        time.sleep(.1)
+        user.PostMessageW(hwnd, 0x20a, (-120 & 0xffff) << 16, (point.y << 16) | (point.x & 0xffff))
+        time.sleep(.35)
 
     def wait_for_poster(_, hwnd):
         # 限制 CPU 时海报的解码与模糊可能晚于窗口首帧。
@@ -83,9 +96,9 @@ def main():
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         size=None, delay=2.8, open=[], steps=steps))
 
-    def get(name):
+    def get(name, size=(1184, 668)):
         with Image.open(shots / (name + '.png')) as shot:
-            assert shot.size == (1184, 668), (name, shot.size)
+            assert shot.size == size, (name, shot.size)
             return shot.convert('RGB')
 
     def measure(shot, area, color, expected):
@@ -106,11 +119,11 @@ def main():
         # 面板向左展开，右侧头像区只允许投影带来的轻微色差。
         width = before.width
         diff = ImageChops.difference(before, after)
-        assert diff.crop((width - 399, 136, width - 94, 248)).getbbox()
+        assert diff.crop((width - 399, 180, width - 100, 290)).getbbox()
         rail = diff.crop((width - 70, top, width - 34, bottom))
         assert max(high for _, high in rail.getextrema()) <= 3, rail.getextrema()
 
-    check_flyout(home, get('daily'), 143, 275)
+    check_flyout(home, get('daily'), 228, 440)
     assert not ImageChops.difference(home, get('daily-closed')).crop((740, 70, 1160, 340)).getbbox()
     for name in ['rail-open', 'rail-label', 'rail-gap']:
         opened = get(name)
@@ -138,11 +151,14 @@ def main():
     for edge, y, direction in [(445, 576, 1), (885, 593, -1)]:
         blue = [home.getpixel((edge + direction * dx, y))[2] for dx in (-36, -8, 8, 36)]
         assert blue[0] < blue[1] < blue[2] < blue[3] and blue[3] - blue[0] >= 35, (edge, blue)
-    measure(home, (1106, 133, 1158, 187), '#a78bfa', (1110, 139, 1154, 183))
-    for y in [161, 209, 257]:
-        assert home.crop((1114, y-18, 1150, y+18)).convert('L').getextrema()[1] > 195, y
+    # 快捷入口与游戏栏共用一条中线。三款游戏加「＋」的总高度为 224 像素。
+    measure(home, (1105, 79, 1151, 118), mint, (1115, 85, 1141, 111))
+    assert home.crop((1118, 129, 1138, 151)).convert('L').getextrema()[1] > 210
+    measure(home, (1099, 222, 1157, 285), '#a78bfa', (1102, 228, 1154, 280))
+    for y in [254, 310, 366, 418]:
+        assert home.crop((1106, y-22, 1150, y+22)).convert('L').getextrema()[1] > 195, y
     assert home.getpixel((83, 161)) == (103, 20, 34)
-    assert home.getpixel((1132, 378)) == (20, 57, 148)
+    assert home.getpixel((1128, 199)) == (20, 57, 148)
     assert home.getpixel((839, 550)) == (20, 57, 148)
     for x, width in [(874, 52), (938, 80), (1030, 122)]:
         buttons = get('album')
@@ -164,10 +180,49 @@ def main():
     assert not ImageChops.difference(home.crop(strip), get('back').crop(strip)).getbbox()
     # 没有进行中的任务时，启动区上方不出现额外下载条。
     assert not ImageChops.difference(home, get('no-download')).getbbox()
-    assert home.crop((1050, 452, 1150, 480)).getextrema() == ((103, 103), (20, 20), (34, 34))
+    # 避开居中游戏栏的底部投影。
+    assert home.crop((1050, 468, 1150, 496)).getextrema() == ((103, 103), (20, 20), (34, 34))
     assert storage.download(profile) is None
     for a, b in [('settings', 'gear'), ('library', 'clock')]:
         assert not ImageChops.difference(get(a), get(b)).crop((320, 120, 930, 510)).getbbox(), (a, b)
+
+    # 战绩样例默认打开角色总览。未展开便笺时就应显示树脂 94/200，切换游戏不沿用旧值。
+    backup = Path(__file__).resolve().parents[1] / 'samples/battle.json'
+    run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
+                        client=(1184, 668), delay=2, open=[str(backup)],
+                        steps=['@home', wait_for_poster, 'delay=.6', 'resin',
+                               '@daily', 'delay=.4', 'resin-details', '600,340', '@home-game2',
+                               'delay=.5', 'no-note', '@home-game1', wait_for_poster, 'delay=.6', 'resin-back']))
+    for name in ('resin', 'resin-details', 'resin-back'):
+        # 便笺在入口左侧。首行是树脂与回满时间，下方是委托和宝钱两列数据。
+        measure(get(name), (868, 106, 1081, 118), '#b7eaff', (875, 110, 969, 114))
+        for box in [(980, 84, 1078, 103), (892, 141, 966, 158), (1002, 141, 1079, 158)]:
+            assert get(name).crop(box).convert('L').getextrema()[1] > 210, (name, box)
+    measure(get('resin-details'), (719, 299, 1075, 317), '#b7eaff', (727, 307, 884, 312))
+    measure(get('resin-details'), (807, 362, 890, 393), '#6ee7b7', (826, 378, 864, 382))
+    assert get('no-note').getpixel((910, 112)) != (183, 234, 255)
+    check_flyout(get('resin'), get('resin-details'), 228, 440)
+    diff = ImageChops.difference(home, get('resin'))
+    assert not diff.crop((1104, 74, 1156, 164)).getbbox()
+    assert not diff.crop((1100, 222, 1156, 446)).getbbox()
+
+    # 小窗口内的长便笺只滚动卡片，角色栏和游戏列表留在原位。
+    extra = json.loads(backup.read_text(encoding='utf-8'))
+    note = next(r['data'] for r in extra['roles'][0]['records'] if r['api'] == 'dailyNote')
+    note['archon_quest_progress'] = dict(is_open_archon_quest=True, list=[
+        dict(chapter_num=f'第{i}章', chapter_title=f'测试长任务标题的换行显示 {i}', status='StatusOngoing')
+        for i in range(1, 13)])
+    extended = profile / 'long-note.json'
+    extended.write_text(json.dumps(extra), encoding='utf-8')
+    run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
+                        client=(960, 620), delay=2, open=[str(extended)],
+                        steps=['@home', wait_for_poster, 'delay=.6', '@daily', 'delay=.6', 'long-note',
+                               lambda _, hwnd: wheel_at(hwnd, 705, 367), 'note-scroll']))
+    diff = ImageChops.difference(get('long-note', (960, 620)), get('note-scroll', (960, 620)))
+    assert diff.crop((500, 250, 845, 580)).getbbox()
+    assert not diff.crop((490, 180, 860, 232)).getbbox()
+    assert not diff.crop((882, 202, 925, 418)).getbbox()
+
     # 确保在首页和其他页面都能切换游戏，且菜单关闭时不会触发下方控件。
     def selected():
         return storage.read(profile)['selected']
@@ -215,14 +270,7 @@ def main():
         return check
 
     def wheel(_, hwnd):
-        # WM_MOUSEWHEEL 的坐标相对于屏幕，仅向测试窗口投递消息。
-        x, y = toolbar(hwnd, 'home-game2', games=24)
-        point = w.POINT(x, y)
-        assert user.ClientToScreen(hwnd, c.byref(point))
-        user.PostMessageW(hwnd, 0x200, 0, (y << 16) | x)
-        time.sleep(.1)
-        user.PostMessageW(hwnd, 0x20a, (-120 & 0xffff) << 16, (point.y << 16) | (point.x & 0xffff))
-        time.sleep(.35)
+        wheel_at(hwnd, *toolbar(hwnd, 'home-game2', games=24))
 
     def switch_test(games, steps):
         storage.seed(profile, dict(games=games, selected=0, accounts=[]))
@@ -240,9 +288,10 @@ def main():
     assert storage.download(profile) is None
 
     def choose_eighth(_, hwnd):
-        click(hwnd, *toolbar(hwnd, 'home-next', games=8))
-        time.sleep(.4)
-        click(hwnd, *toolbar(hwnd, 'home-game4', games=8))
+        for _ in range(2):
+            click(hwnd, *toolbar(hwnd, 'home-next', games=8))
+            time.sleep(.4)
+        click(hwnd, *toolbar(hwnd, 'home-game3', games=8))
         # 切换到本地游戏后，等待内置背景解码完成，再比较菜单关闭前后的画面。
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -271,11 +320,11 @@ def main():
 
     switch_test(games, [wait_for_poster, 'many-games', '@home-add24', 'all-games', '@catalog5', check_selection(4),
                         'fifth-game', '@album', '912,593', '808,373', check_selection(3),
-                        'fourth-game', '@home', wheel, check_selection(3), browse('home-game4'), check_selection(5),
-                        browse('home-next'), check_selection(5), browse('home-game4'), check_selection(10),
-                        '@home-add24', 'selected-in-list', '@catalog6', check_selection(11)])
+                        'fourth-game', '@home', wheel, check_selection(3), browse('home-game3'), check_selection(5),
+                        browse('home-next'), check_selection(5), browse('home-game3'), check_selection(9),
+                        '@home-add24', 'selected-in-list', '@catalog8', check_selection(11)])
     with Image.open(shots / 'many-games.png') as before, Image.open(shots / 'all-games.png') as after:
-        check_flyout(before, after, 167, 347)
+        check_flyout(before, after, 180, 440)
     print('Layout, navigation and blur checks passed')
 
 

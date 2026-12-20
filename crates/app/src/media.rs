@@ -245,7 +245,9 @@ impl Ninix {
         })
         .detach();
         self.enter_game(cx);
+        self.battle_enter(cx);
         cx.spawn(async move |this, cx| {
+            let mut last_minute = chrono::Utc::now().timestamp() / 60;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
@@ -265,6 +267,16 @@ impl Ninix {
                             cx.notify();
                         }
                         app.refresh_feed(false, cx);
+                        // 静态背景下也要在跨日和预计回满后更新便笺文案。
+                        let minute = chrono::Utc::now().timestamp() / 60;
+                        if minute != last_minute {
+                            last_minute = minute;
+                            if app.battle.has_timed_note() {
+                                cx.notify();
+                            }
+                        }
+                        // 仅在首页可见时检查便笺是否过期，沿用战绩缓存和在途请求。
+                        app.battle_enter(cx);
                     })
                     .is_err()
                 {
