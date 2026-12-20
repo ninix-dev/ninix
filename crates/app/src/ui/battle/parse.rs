@@ -6,11 +6,16 @@ use std::collections::HashMap;
 
 mod challenges;
 mod combat;
+mod genshin;
 mod income;
 
 pub(super) use income::{currency, month};
 
-type Names = HashMap<String, String>;
+// 挑战接口常省略角色名。战报和头像索引共用这份解析上下文。
+struct Names<'a> {
+    game: GameId,
+    roster: &'a HashMap<String, String>,
+}
 
 pub(super) fn string(value: &Value) -> String {
     match value {
@@ -86,6 +91,7 @@ fn hero_name(item: &Value) -> String {
         &item["name"],
         &item["name_mi18n"],
         &item["full_name_mi18n"],
+        &item["avatar_name"],
     ]))
 }
 
@@ -111,8 +117,8 @@ fn icon_code(value: &Value) -> Option<&str> {
     .then_some(role)
 }
 
-pub(super) fn roster(data: &Value) -> Names {
-    let mut out = Names::new();
+pub(super) fn roster(data: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
     for hero in avatars(data).iter().take(512) {
         let name = hero_name(hero);
         if name.is_empty() {
@@ -134,7 +140,7 @@ fn hero(item: &Value, names: &Names) -> String {
         return name;
     }
     let key = id(item);
-    if let Some(name) = names.get(&key) {
+    if let Some(name) = names.roster.get(&key) {
         return name.clone();
     }
     let icon = first(&[
@@ -143,8 +149,18 @@ fn hero(item: &Value, names: &Names) -> String {
         &item["avatar_side_icon"],
         &item["side_icon"],
     ]);
-    if let Some(code) = icon_code(icon) {
-        return names.get(code).cloned().unwrap_or_else(|| code.into());
+    let code = icon_code(icon);
+    if let Some(name) = code.and_then(|c| names.roster.get(c)) {
+        return name.clone();
+    }
+    // 总览只含展示角色，直接打开深渊时也可能完全没有总览。
+    if names.game == GameId::Genshin
+        && let Some(name) = genshin::name(&key)
+    {
+        return name.to_owned();
+    }
+    if let Some(code) = code {
+        return code.to_owned();
     }
     if key.is_empty() {
         String::new()
@@ -154,7 +170,12 @@ fn hero(item: &Value, names: &Names) -> String {
 }
 
 // 挑战接口通常只返回角色编号和图标。只接受官方图片地址，不为补头像请求战绩总览。
-pub(super) fn battle_icons(data: &Value, names: &Names) -> HashMap<String, String> {
+pub(super) fn battle_icons(
+    game: GameId,
+    data: &Value,
+    roster: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let names = &Names { game, roster };
     let mut pending = vec![data];
     let mut icons = HashMap::new();
     // 队伍、排名、候选和往期数据可能反复出现同一角色。优先使用队伍正面头像，
@@ -224,8 +245,12 @@ pub(super) fn snapshot(
     role: &Identity,
     key: Query,
     data: &Value,
-    names: &Names,
+    roster: &HashMap<String, String>,
 ) -> Result<Snapshot> {
+    let names = &Names {
+        game: role.game,
+        roster,
+    };
     ensure!(data.is_object(), "战绩缺少有效的 data 对象");
     for uid in [&data["uid"], &data["game_uid"], &data["role_id"]] {
         ensure!(
@@ -270,7 +295,7 @@ pub(super) fn snapshot(
         }
     } else {
         let report = match key.tab {
-            Tab::Overview => overview(data, role.game),
+            Tab::Overview => overview(data, names),
             Tab::Notes => notes(data, role.game, names),
             Tab::Assault => challenges::assault(data, names),
             Tab::Abyss => combat::abyss(data, names),
@@ -281,7 +306,8 @@ pub(super) fn snapshot(
     Ok(result)
 }
 
-fn overview(data: &Value, game: GameId) -> Report {
+fn overview(data: &Value, names: &Names) -> Report {
+    let game = names.game;
     let mut report = Report::default();
     let stats = &data["stats"];
     let active = first(&[
@@ -368,7 +394,7 @@ fn overview(data: &Value, game: GameId) -> Report {
     report.group(general);
     let mut characters = Group::new("展示角色");
     for item in avatars(data).iter().take(512) {
-        let name = hero(item, &Names::new());
+        let name = hero(item, names);
         let level = number(&item["level"]).map_or(String::new(), |n| format!("Lv.{n}"));
         let rank = first(&[&item["actived_constellation_num"], &item["rank"]]);
         let unit = match game {

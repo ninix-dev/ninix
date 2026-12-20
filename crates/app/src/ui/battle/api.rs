@@ -203,7 +203,7 @@ pub(super) fn record(
     )?;
     let mut snapshot = parse::snapshot(role, query, &raw, names)?;
     if !query.tab.monthly() && query.tab != Tab::Notes {
-        snapshot.icons = parse::battle_icons(&raw, names);
+        snapshot.icons = parse::battle_icons(role.game, &raw, names);
     }
     snapshot.fetched = Some(Local::now());
     let mut roster = Default::default();

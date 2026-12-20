@@ -23,7 +23,7 @@ fn team_portraits_use_the_games_own_image_fields_and_ignore_url_secrets() {
         {"id":1011,"role_square_url":"https://act-webstatic.mihoyo.com/anby.png"},
         {"avatar_id":5,"name":"乙","avatar_icon":"https://webstatic.mihoyo.com/page.html","image":"https://webstatic.mihoyo.com/valid.png"}
     ]}]});
-    let icons = parse::battle_icons(&raw, &HashMap::new());
+    let icons = parse::battle_icons(GameId::Genshin, &raw, &HashMap::new());
     assert_eq!(
         icons.get("胡桃").map(String::as_str),
         Some("https://act-webstatic.mihoyo.com/hu.png")
@@ -50,7 +50,7 @@ fn theater_prefers_team_portraits_across_rounds_and_rankings() {
         ]}
     ]}}]});
     let names = HashMap::from([("10000046".to_owned(), "胡桃".to_owned())]);
-    let icons = parse::battle_icons(&raw, &names);
+    let icons = parse::battle_icons(GameId::Genshin, &raw, &names);
     assert_eq!(icons.len(), 2);
     assert_eq!(icons["胡桃"], "https://act-webstatic.mihoyo.com/hu.PNG");
     assert_eq!(
@@ -67,7 +67,7 @@ fn challenge_icons_are_public_and_scoped_to_this_response() {
         {"avatar_id":3, "avatar_icon":"https://upload-bbs.mihoyo.com/avatar.webp"},
         {"avatar_id":4, "avatar_icon":"https://webstatic.mihoyo.com/page.html"}
     ]}]});
-    let urls = parse::battle_icons(&data, &HashMap::new());
+    let urls = parse::battle_icons(GameId::Genshin, &data, &HashMap::new());
     assert_eq!(urls.len(), 2);
     assert_eq!(urls["甲"], "https://webstatic.mihoyo.com/role.png");
     assert_eq!(urls["#3"], "https://upload-bbs.mihoyo.com/avatar.webp");
@@ -289,6 +289,75 @@ fn ledger_uses_server_months_currency_and_page_boundaries() {
     assert_eq!(page.reports[0].groups[0].rows.len(), 100);
     let last = parse::snapshot(&genshin(), key, &json!({"list":[]}), &Default::default()).unwrap();
     assert!(!last.more && last.reports[0].empty.is_some());
+}
+
+#[test]
+fn abyss_resolves_rankings_and_both_teams_without_an_overview() {
+    let raw = json!({
+        "reveal_rank":[
+            {"avatar_id":10000030,"value":10,"avatar_icon":"https://act-webstatic.mihoyo.com/30.png"},
+            {"avatar_id":"10000127","value":10},
+            {"avatar_id":10000035,"value":10},
+            {"avatar_id":10000149,"value":10}
+        ],
+        "defeat_rank":[{"avatar_id":10000126,"value":24}],
+        "damage_rank":[{"avatar_id":10000126,"value":582281}],
+        "take_damage_rank":[{"avatar_id":10000058,"value":40927}],
+        "normal_skill_rank":[{"avatar_id":10000058,"value":81}],
+        "floors":[{"index":12,"levels":[{"index":3,"battles":[
+            {"index":1,"avatars":[{"id":10000030,"level":90},{"id":"10000149","level":90}]},
+            {"index":2,"avatars":[{"id":10000058,"level":90,"icon":"https://act-webstatic.mihoyo.com/UI_AvatarIcon_Yae.png"}]}
+        ]}]}]
+    });
+    let data = sample(Tab::Abyss, raw.clone());
+    let report = &data.reports[0];
+    let ranks = &report.groups[0].rows;
+    assert_eq!(
+        ranks
+            .iter()
+            .map(|row| row.note.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "钟离",
+            "叶洛亚",
+            "七七",
+            "安娜丝塔夏",
+            "兹白",
+            "兹白",
+            "八重神子",
+            "八重神子"
+        ]
+    );
+    assert_eq!(ranks[5].value, "582281");
+    assert_eq!(
+        report.detail[0].rows[0].note,
+        "钟离 Lv.90   ·   安娜丝塔夏 Lv.90"
+    );
+    assert_eq!(report.detail[0].rows[1].note, "八重神子 Lv.90");
+    let icons = parse::battle_icons(GameId::Genshin, &raw, &HashMap::new());
+    assert_eq!(icons["钟离"], "https://act-webstatic.mihoyo.com/30.png");
+    assert!(icons["八重神子"].ends_with("/UI_AvatarIcon_Yae.png"));
+    let other = parse::battle_icons(GameId::StarRail, &raw, &HashMap::new());
+    assert_eq!(other["#10000030"], icons["钟离"]);
+}
+
+#[test]
+fn abyss_prefers_supplied_names_and_preserves_unknown_ids() {
+    let roles = read_roles(
+        &json!([{"game_biz":"hk4e_cn","game_uid":"123","region":"cn_gf01","records":[
+            {"api":"spiralAbyss","data":{"reveal_rank":[
+                {"avatar_id":10000075,"value":5},
+                {"avatar_id":10000005,"name":"玩家昵称","value":4},
+                {"avatar_id":10009999,"value":3}
+            ]}},
+            {"api":"index","data":{"avatars":[{"id":10000075,"name":"角色自定义名"}]}}
+        ]}]),
+    )
+    .unwrap();
+    let rows = &roles[0].records[&roles[0].preferred(Tab::Abyss)].reports[0].groups[0].rows;
+    assert_eq!(rows[0].note, "角色自定义名");
+    assert_eq!(rows[1].note, "玩家昵称");
+    assert_eq!(rows[2].note, "#10009999");
 }
 
 #[test]
