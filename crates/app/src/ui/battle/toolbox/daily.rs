@@ -2,11 +2,30 @@
 use super::*;
 use chrono::Local;
 
-fn energy_style(game: GameId) -> (&'static str, u32) {
+// GPUI 的 svg() 只绘制透明度蒙版。彩色资源用 img() 加载，保留原有渐变。
+enum NoteIcon {
+    Tinted(&'static str),
+    Color(&'static str),
+}
+
+impl NoteIcon {
+    fn render(self, side: f32, tone: u32) -> gpui::AnyElement {
+        match self {
+            Self::Tinted(name) => icon(name, side, tone).into_any_element(),
+            Self::Color(path) => img(path)
+                .size(px(side))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+        }
+    }
+}
+
+fn energy_style(game: GameId) -> (NoteIcon, u32) {
     match game {
-        GameId::Genshin => ("resin", 0xb7eaff),
-        GameId::StarRail => ("sparkle", 0xc9a6ff),
-        GameId::Zenless => ("battery", 0xe8ff7f),
+        GameId::Genshin => (NoteIcon::Tinted("resin"), 0xb7eaff),
+        GameId::StarRail => (NoteIcon::Color("icons/trailblaze-power.svg"), 0xc9a6ff),
+        GameId::Zenless => (NoteIcon::Color("icons/battery-charge.svg"), 0xe8ff7f),
     }
 }
 
@@ -44,7 +63,7 @@ impl Ninix {
             };
             return card
                 .tooltip(hint(tip))
-                .child(icon(symbol, 22., tone))
+                .child(symbol.render(22., tone))
                 .child(strong(label, 14., 0xffffff));
         };
 
@@ -65,7 +84,7 @@ impl Ninix {
                     .py(px(1.)),
             );
         } else {
-            headline = headline.child(icon(symbol, 20., tone));
+            headline = headline.child(symbol.render(20., tone));
         }
         if let Some((current, max)) = energy.progress {
             headline = headline
@@ -260,7 +279,7 @@ fn summary_metric(metric: &Metric) -> Div {
         .flex_1()
         .min_w_0()
         .gap(px(5.))
-        .child(icon(glyph, 16., color))
+        .child(glyph.render(16., color))
         .child(
             col()
                 .min_w_0()
@@ -311,7 +330,7 @@ fn energy_card(game: GameId, energy: &Metric, eta: Option<String>) -> Div {
                         .justify_center()
                         .rounded_full()
                         .bg(rgba(tint(tone, 0x1c)))
-                        .child(icon(symbol, 25., tone)),
+                        .child(symbol.render(25., tone)),
                 )
                 .child(info)
                 .child(space())
@@ -323,27 +342,28 @@ fn energy_card(game: GameId, energy: &Metric, eta: Option<String>) -> Div {
     card
 }
 
-fn metric_style(label: &str) -> (&'static str, u32) {
+fn metric_style(label: &str) -> (NoteIcon, u32) {
+    use NoteIcon::{Color, Tinted};
     match label {
-        "每日委托" | "每日实训" | "今日活跃度" => ("check", colors().success),
-        "洞天宝钱" | "长效历练点" | "后备开拓力" => ("circle-dot", colors().warning),
-        "征讨领域" | "历战余响" | "悬赏委托" => ("trophy", 0xffb59a),
-        "探索派遣" | "委托" => ("orbit", colors().secondary),
-        "录像店" => ("video", colors().secondary),
-        "参量质变仪" | "差分宇宙" => ("sparkles", colors().secondary),
-        "报刊亭" => ("news", colors().warning),
-        _ => ("calendar", colors().primary),
+        "每日委托" | "每日实训" | "今日活跃度" => (Tinted("check"), colors().success),
+        "后备开拓力" => (Color("icons/reserved-trailblaze-power.svg"), 0x7ee9f0),
+        "洞天宝钱" | "长效历练点" => (Tinted("circle-dot"), colors().warning),
+        "征讨领域" | "历战余响" | "悬赏委托" => (Tinted("trophy"), 0xffb59a),
+        "探索派遣" | "委托" => (Tinted("orbit"), colors().secondary),
+        "录像店" => (Tinted("video"), colors().secondary),
+        "参量质变仪" | "差分宇宙" => (Tinted("sparkles"), colors().secondary),
+        "报刊亭" => (Tinted("news"), colors().warning),
+        _ => (Tinted("calendar"), colors().primary),
     }
 }
 
 fn tile(label: &str, value: &str, caption: &str, progress: Option<(usize, usize)>) -> Div {
     let (symbol, tone) = metric_style(label);
     let mut heading = row().gap(px(5.)).flex_wrap().child(
-        row().gap(px(5.)).child(icon(symbol, 15., tone)).child(text(
-            label,
-            13.,
-            colors().subtle_text(),
-        )),
+        row()
+            .gap(px(5.))
+            .child(symbol.render(15., tone))
+            .child(text(label, 13., colors().subtle_text())),
     );
     if !caption.is_empty() {
         heading = heading

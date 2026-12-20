@@ -7,6 +7,10 @@ Ninix 0.1.0
 部分图标来自 Lucide 和 Feather，随附的 LICENSE-LUCIDE 保留其许可和版权声明。
 源码中的对应文件位于 crates/app/assets/icons 目录。SDK 和其他依赖的许可随各自源码提供。
 
+实时便笺中的开拓力、后备开拓力和电量图标由 Ninix 绘制为 SVG，造型参考
+Starward.Assets 0.6.5 所示的游戏物品。相关游戏和美术资源的权利归各自权利人所有。
+https://www.nuget.org/packages/Starward.Assets/0.6.5
+
 米游社战绩窗口的布局和交互参考 Starward 0.19.6 的 BBSWebBridgeWindow 与 WindowBase。
 crates/app/src/login/device/ 以 Rust 适配了 Starward.Core 的 Android 设备模板和注册请求。
 游戏安装组件基于 Starward 0.19.6 的 Starward.Core 与 GameInstall 分块安装和热更新步骤。

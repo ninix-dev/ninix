@@ -70,7 +70,9 @@ embed!(
     "icons/theater.svg",
     "icons/onslaught.svg",
     "icons/resin.svg",
-    "icons/battery.svg",
+    "icons/trailblaze-power.svg",
+    "icons/reserved-trailblaze-power.svg",
+    "icons/battery-charge.svg",
 );
 
 impl AssetSource for Assets {

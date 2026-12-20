@@ -212,16 +212,36 @@ def main():
     note['archon_quest_progress'] = dict(is_open_archon_quest=True, list=[
         dict(chapter_num=f'第{i}章', chapter_title=f'测试长任务标题的换行显示 {i}', status='StatusOngoing')
         for i in range(1, 13)])
+    extra['roles'].extend([
+        dict(game_biz='hkrpg_cn', game_uid='123', region='prod_gf_cn', records=[dict(
+            api='note', data=dict(current_stamina=120, max_stamina=300, current_train_score=100,
+                                  max_train_score=500, current_reserve_stamina=900))]),
+        dict(game_biz='nap_cn', game_uid='123', region='prod_gf_cn', records=[dict(
+            api='note', data=dict(energy=dict(progress=dict(current=100, max=240))))]),
+    ])
     extended = profile / 'long-note.json'
     extended.write_text(json.dumps(extra), encoding='utf-8')
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         client=(960, 620), delay=2, open=[str(extended)],
                         steps=['@home', wait_for_poster, 'delay=.6', '@daily', 'delay=.6', 'long-note',
-                               lambda _, hwnd: wheel_at(hwnd, 705, 367), 'note-scroll']))
+                               lambda _, hwnd: wheel_at(hwnd, 705, 367), 'note-scroll', '336,388',
+                               '@home-game2', '@daily', 'delay=.6', 'trailblaze', '336,388',
+                               '@home-game3', '@daily', 'delay=.6', 'battery', '336,388', '@home-game1']))
     diff = ImageChops.difference(get('long-note', (960, 620)), get('note-scroll', (960, 620)))
     assert diff.crop((500, 250, 845, 580)).getbbox()
     assert not diff.crop((490, 180, 860, 232)).getbbox()
     assert not diff.crop((882, 202, 925, 418)).getbbox()
+
+    # 彩色 SVG 若误用单色蒙版绘制，会丢失开拓力的紫蓝渐变、后备开拓力的青色和电池的黄色闪电。
+    rail = get('trailblaze', (960, 620))
+    battery = get('battery', (960, 620))
+    def color_count(shot, box, matches):
+        return sum(n for n, rgb in shot.crop(box).getcolors(1024) if matches(*rgb))
+
+    resource = (510, 263, 536, 289)
+    assert color_count(rail, resource, lambda r, g, b: b > 205 and r < 160 and g < 160) > 8
+    assert color_count(rail, (824, 128, 844, 149), lambda r, g, b: r < 140 and g > 170 and b > 180) > 8
+    assert color_count(battery, resource, lambda r, g, b: r > 215 and g > 145 and b < 85) > 8
 
     # 确保在首页和其他页面都能切换游戏，且菜单关闭时不会触发下方控件。
     def selected():
