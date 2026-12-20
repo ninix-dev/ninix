@@ -1,0 +1,3 @@
+[build]
+# 给桌面应用保留处理器时间，手动构建时可用 cargo build -j 覆盖。
+jobs = 3
