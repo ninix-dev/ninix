@@ -11,7 +11,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from window_test import click, capture, run
+from window_test import toolbar, click, capture, run
 from workspace import copy_probe
 
 
@@ -22,9 +22,49 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
     let base = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
     let case = std::fs::read_to_string(base.join("fixture-case"))?;
     let payload = if url.path() == "/binding/api/getUserGameRolesByCookieToken" {
-        if case == "expired-login" { json!({"retcode":-100}) } else {
+        if case == "expired-login" {
+            std::fs::write(base.join("expired-binding"), b"")?;
+            json!({"retcode":-100})
+        } else if url.query() == Some("game_biz=hk4e_cn") {
+            json!({"retcode":0,"data":{"list":[{"game_biz":"hk4e_cn","game_uid":"100000001",
+                "region":"cn_gf01","region_name":"天空岛","nickname":"测试旅行者","level":56}]}})
+        } else {
             json!({"retcode":0, "data":{"list":[]}})
         }
+    } else if url.path() == "/game_record/app/genshin/api/spiralAbyss" {
+        let field = |key: &str| headers.iter().find(|(k,_)| k.eq_ignore_ascii_case(key)).map(|(_,v)| *v);
+        anyhow::ensure!(field("x-rpc-device_id") == Some("site-id") && field("x-rpc-device_fp") == Some("site-fp"));
+        anyhow::ensure!(field("Cookie").is_some_and(|v| v.contains("cookie_token_v2=fixture") && !v.contains("site-")));
+        std::fs::write(base.join("device-on-record"), b"")?;
+        if base.join("records-opened").exists() {
+            std::fs::write(base.join("abyss-reloaded"), b"")?;
+            json!({"retcode":0,"data":{"max_floor":"11-3","total_star":27,"total_battle_times":12}})
+        } else {
+            std::fs::write(base.join("abyss-restricted"), b"")?;
+            json!({"retcode":5003})
+        }
+    } else if url.path() == "/game_record/app/genshin/api/role_combat" {
+        let avatar = json!({"avatar_id":1,"name":"甲","level":90,"image":"https://act-webstatic.mihoyo.com/test.png?strip=1"});
+        let team = json!([avatar,{"avatar_id":2,"name":"乙","level":80,"image":"https://act-webstatic.mihoyo.com/test.png"}]);
+        json!({"retcode":0,"data":{"data":[{"has_data":true,
+            "stat":{"difficulty_id":4,"max_round_id":8,"medal_num":8,"coin_num":1335},
+            "detail":{"rounds_data":[{"round_id":1,"avatars":team},{"round_id":2,"avatars":team}]}}]}})
+    } else if url.as_str() == "https://act-webstatic.mihoyo.com/test.png" {
+        anyhow::ensure!(headers.is_empty());
+        if std::fs::File::create_new(base.join("avatar-fetched")).is_err() {
+            std::fs::write(base.join("avatar-refetched"), b"")?;
+            anyhow::bail!("unexpected repeat avatar request");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(96,96,image::Rgba([28,219,191,255])).write_to(&mut out,image::ImageFormat::Png)?;
+        return Ok(out.into_inner());
+    } else if case == "portrait" && url.path() == "/game_record/app/genshin/api/index" {
+        std::fs::write(base.join("overview-request"), b"")?;
+        json!({"retcode":0,"data":{"stats":{"active_day_number":20},"avatars":[]}})
+    } else if url.path().starts_with("/game_record/") {
+        std::fs::write(base.join("unexpected-records"), b"")?;
+        anyhow::bail!("unexpected records query")
     } else if url.path() == "/user/wapi/getUserFullInfo" {
         json!({"retcode":0, "data":{"user_info":{"uid":"101", "nickname":"星海旅人"}}})
     } else if url.path() == "/gacha_info/api/getBeyondGachaLog" {
@@ -74,6 +114,40 @@ def prepare(root):
           'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) { if std::env::var_os("NINIX_DATA_DIR").is_some() {return;}')
     patch(src/'login.rs', 'std::fs::create_dir_all(dir)?;',
           'if dir.ends_with("OfficialWeb") { return Ok(Some("account_id_v2=101; cookie_token_v2=fixture".into())); }\nstd::fs::create_dir_all(dir)?;')
+    # 在创建 WinUI 子进程以前检查实际传入的角色与会话，模拟授权不得出测试目录。
+    patch(src/'login/records.rs', 'if !component_available() {', 'if !component_available() && std::env::var_os("NINIX_DATA_DIR").is_none() {')
+    patch(src/'login/winui.rs', 'let mut child = match warm.and_then(WarmWindow::take) {', r'''
+    if let Some(dir_name) = std::env::var_os("NINIX_DATA_DIR") {
+        let base = std::path::PathBuf::from(dir_name);
+        anyhow::ensure!(dir == base.join("OfficialRecords") && active.strong_count() != 0);
+        let init = initial(game, &session, role, &profile, None);
+        anyhow::ensure!(init["Cookies"]["cookie_token_v2"] == "fixture");
+        anyhow::ensure!(init["Url"] == "https://webstatic.mihoyo.com/app/community-game-records/?game_id=2");
+        let user = &init["Replies"]["getUserInfo"]["data"];
+        anyhow::ensure!(user["id"] == 100000001 && user["nickname"] == "测试旅行者");
+        let marker = base.join("records-opened");
+        let count = std::fs::read_to_string(&marker).ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        std::fs::write(marker, (count + 1).to_string())?;
+        return Ok(());
+    }
+    let mut child = match warm.and_then(WarmWindow::take) {''')
+    # 只替换设备初始化和网络，自动注册、复用和加密缓存仍执行实际代码。
+    patch(src/'login/device.rs', 'fn new_profile() -> Result<Value> {', r'''
+fn new_profile() -> Result<Value> {
+    Ok(serde_json::json!({"app_name":"bbs_cn", "platform":"2","bbs_device_id":"site-id",
+        "device_fp":"initial","ext_fields":serde_json::json!({"deviceInfo":"brand/product/phone:17/BUILD/1",
+        "manufacturer":"brand","model":"test","osVersion":"17","deviceName":"Test"}).to_string()}))
+}
+#[allow(dead_code)]
+fn disabled_profile() -> Result<Value> {''')
+    patch(src/'login/device.rs', 'fn register(body: &[u8]) -> Result<Vec<u8>> {', r'''
+fn register(_: &[u8]) -> Result<Vec<u8>> {
+    let dir = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
+    std::fs::File::create_new(dir.join("device-registered"))?;
+    Ok(br#"{"retcode":0,"data":{"code":200,"device_fp":"site-fp"}}"#.to_vec())
+}
+#[allow(dead_code)]
+fn disabled_register(body: &[u8]) -> Result<Vec<u8>> {''')
     # Windows 可能调用第三方文件选择器。直接模拟选取结果，仍由应用登记游戏并检查授权。
     patch(src/'main.rs','        let folder = matches!(kind, Pick::Folder);',r'''
         if matches!(kind, Pick::History(_)) {
@@ -114,15 +188,15 @@ def first_update(root):
         if variant not in ('delayed', 'build-tag'):
             open_history()
         def first(_, hwnd):
-            click(hwnd,28,173)
+            click(hwnd,*toolbar(hwnd, 'gacha'))
             time.sleep(.55)
             capture(hwnd).save(profile/'before.png')
             if variant == 'select-game':
-                click(hwnd,532,507)
+                click(hwnd,568,480)
             elif variant == 'empty-button':
-                click(hwnd,515,485)
+                click(hwnd,551,458)
             else:
-                click(hwnd,1122,77)
+                click(hwnd,1122,90)
             time.sleep(.5)
             capture(hwnd).save(profile/'clicked.png')
             if variant != 'unregistered':
@@ -135,11 +209,11 @@ def first_update(root):
                 time.sleep(3.0)
             else:
                 # 若误弹出模态窗口，下面两次点击就无法切换页面。
-                click(hwnd,28,85)
+                click(hwnd,*toolbar(hwnd, 'home'))
                 time.sleep(.4)
                 from PIL import ImageChops, ImageStat
                 before = capture(hwnd)
-                click(hwnd,28,173)
+                click(hwnd,*toolbar(hwnd, 'gacha'))
                 time.sleep(.5)
                 delta = ImageStat.Stat(ImageChops.difference(before,capture(hwnd))).mean
                 results['no-prompt'] = max(delta) > 3
@@ -185,8 +259,8 @@ def game_pages(root):
         capture(hwnd).save(profile/(name+'.png'))
     def exercise_games(_, hwnd):
         open_history(0,'expired')
-        step(hwnd,28,173,'first')
-        step(hwnd,1122,77,'grant')
+        step(hwnd,*toolbar(hwnd, 'gacha'),'first')
+        step(hwnd,1122,90,'grant')
         step(hwnd,730,450,'waiting-for-fresh',1.4)
         check()
         open_history(0,'renewed')
@@ -194,35 +268,35 @@ def game_pages(root):
         check(genshin=2)
         # 授权过期后，自动续期只能接受当前 UID。
         case.write_text('expired')
-        step(hwnd,28,85,'leave')
-        step(hwnd,28,173,'renewal',.85)
+        step(hwnd,*toolbar(hwnd, 'home'),'leave')
+        step(hwnd,*toolbar(hwnd, 'gacha'),'renewal',.85)
         case.write_text('5')
         open_history(0,'B')
         time.sleep(2)
         check(genshin=2)
         capture(hwnd).save(profile/'rejected-other-uid.png')
         open_history(0,'A')
-        step(hwnd,934,76,'restore',2.5)
+        step(hwnd,934,90,'restore',2.5)
         check(genshin=5)
         # 等待星铁历史页时切到绝区零，应取消原来的等待。
-        step(hwnd,142,28,'rail')
-        step(hwnd,1122,77,'rail-confirm')
+        step(hwnd,*toolbar(hwnd, 'game2'),'rail')
+        step(hwnd,1122,90,'rail-confirm')
         step(hwnd,730,450,'rail-wait')
-        step(hwnd,188,28,'switch-to-zenless')
+        step(hwnd,*toolbar(hwnd, 'game3'),'switch-to-zenless')
         open_history(1,'A')
         open_history(2,'A')
         case.write_text('3')
-        step(hwnd,1122,77,'zenless-confirm')
+        step(hwnd,1122,90,'zenless-confirm')
         step(hwnd,730,450,'zenless',3.1)
         check(genshin=5,zenless=3)
         case.write_text('4')
         # 本次运行已授权访问星铁，切回后应自动更新。
-        step(hwnd,142,28,'rail-done',3.1)
+        step(hwnd,*toolbar(hwnd, 'game2'),'rail-done',3.1)
         check(genshin=5,zenless=3,star_rail=4)
         # 颂愿和祈愿共用原神客户端，但历史页、存储和统计各自独立。
         with pages[0][0].open('ab') as stream:
             stream.write(b'\0https://webstatic.mihoyo.com/hk4e/event/e20250716gacha/index.html?authkey=fixture-ode\0')
-        step(hwnd,28,303,'odes')
+        step(hwnd,*toolbar(hwnd, 'odes'),'odes')
         step(hwnd,1201,78,'odes-confirm')
         step(hwnd,730,450,'odes-done',1.9)
         odes = json.loads((profile/'beyond.json').read_text('utf8'))
@@ -268,51 +342,105 @@ def exercise(root):
         capture(hwnd).save(profile/'screens'/(name+'.png'))
     print('Testing isolated responses at',profile,flush=True)
     a,b = '100000001','200000002'
+    def check_team(hwnd, name):
+        # 两幕中的四个位置共用一张测试图，不应重复下载或只显示首字。
+        team = capture(hwnd)
+        team.save(profile/'screens'/(name+'.png'))
+        for x in (565,641):
+            for y in (343,527):
+                r,g,b = team.getpixel((x,y))
+                assert r < 45 and g > 205 and 175 < b < 205, (name,x,y,r,g,b)
+        assert (profile/'avatar-fetched').exists() and not (profile/'avatar-refetched').exists()
+        assert len(list((profile/'RecordAvatars').glob('*.png'))) == 1
+
     def initial(_, hwnd):
-        step(hwnd,28,645,'login')
-        step(hwnd,730,450,'connected',.9)
+        step(hwnd,*toolbar(hwnd, 'profile'),'login')
+        step(hwnd,*toolbar(hwnd, 'web-login'),'connected',.9)
         assert session.exists()
-        step(hwnd,28,173,'gacha')
-        step(hwnd,1122,77,'consent')
+        step(hwnd,*toolbar(hwnd, 'gacha'),'gacha')
+        step(hwnd,1122,90,'consent')
         assert not grant.exists() and not totals()
         step(hwnd,730,450,'refresh')
         check({a:2})
         assert grant.exists()
         capture(hwnd).save(profile/'screens/initial.png')
+    def rejected(_, hwnd):
+        step(hwnd,*toolbar(hwnd, 'profile'),'login-first')
+        step(hwnd,*toolbar(hwnd, 'web-login'),'expired-login',1.0)
+        assert (profile/'expired-binding').exists() and not session.exists()
+    case.write_text('expired-login')
+    session_run(rejected)
+    case.write_text('2')
     seed('A')
     session_run(initial)
     case.write_text('4')
     seed('B')
     def restart(_, hwnd):
-        step(hwnd,28,173,'automatic')
+        step(hwnd,*toolbar(hwnd, 'gacha'),'automatic')
         check({a:4})
-        step(hwnd,938,75,'other-consent')
+        step(hwnd,938,90,'other-consent')
         step(hwnd,730,450,'other')
         check({a:4,b:4})
         case.write_text('6')
-        step(hwnd,86,31,'same')
-        step(hwnd,28,85,'home')
-        click(hwnd,28,173)
-        click(hwnd,140,31)
+        step(hwnd,*toolbar(hwnd, 'game1'),'same')
+        step(hwnd,*toolbar(hwnd, 'home'),'home')
+        click(hwnd,*toolbar(hwnd, 'gacha'))
+        click(hwnd,*toolbar(hwnd, 'game2'))
         check({a:4,b:4})
-        step(hwnd,86,31,'return')
+        step(hwnd,*toolbar(hwnd, 'game1'),'return')
         check({a:4,b:6})
         case.write_text('mismatch')
-        step(hwnd,761,75,'choose')
-        step(hwnd,761,82,'mismatch',2.1)
+        step(hwnd,761,90,'choose')
+        step(hwnd,761,96,'mismatch',2.1)
         check({a:4,b:6},.1)
         case.write_text('expired')
-        click(hwnd,28,85)
-        step(hwnd,28,173,'expired',1.4)
+        click(hwnd,*toolbar(hwnd, 'home'))
+        step(hwnd,*toolbar(hwnd, 'gacha'),'expired',1.4)
         check({a:4,b:6},.1)
         case.write_text('8')
-        click(hwnd,28,85)
-        step(hwnd,28,173,'revoked')
+        click(hwnd,*toolbar(hwnd, 'home'))
+        step(hwnd,*toolbar(hwnd, 'gacha'),'revoked')
         check({a:4,b:6})
-        case.write_text('expired-login')
-        step(hwnd,28,218,'expired-login',1.0)
-        assert not session.exists()
+        before = session.read_bytes()
+        step(hwnd,*toolbar(hwnd, 'battle'),'records-toolbox',.7)
+        assert not (profile/'records-opened').exists() and session.read_bytes() == before
+        assert not (profile/'device-registered').exists()
+        assert not (profile/'abyss-restricted').exists()
+        step(hwnd,125,241,'abyss-restricted',.6)
+        assert (profile/'device-on-record').exists() and (profile/'device-registered').exists()
+        assert (profile/'abyss-restricted').exists() and not (profile/'records-opened').exists()
+        step(hwnd,1036,625,'official-records',1.0)
+        assert (profile/'records-opened').exists() and session.read_bytes() == before
+        assert not (profile/'abyss-reloaded').exists()
+        step(hwnd,377,110,'abyss-reloaded',.6)
+        assert (profile/'abyss-reloaded').exists() and session.read_bytes() == before
+        step(hwnd,143,694,'empty-sidebar',.4)
+        assert session.read_bytes() == before
+        step(hwnd,125,281,'team-loading',.2)
+        time.sleep(1.1)
+        check_team(hwnd,'team')
+        # 在创建 WinUI 子进程前验证四个入口都传递了相同的授权和当前角色。
+        opened = profile / 'records-opened'
+        assert opened.read_text() == '1'
+        case.write_text('portrait')
+        before = session.read_bytes()
+        step(hwnd,125,159,'official-sidebar',.7)
+        assert opened.read_text() == '2'
+        step(hwnd,212,98,'role-menu')
+        step(hwnd,192,286,'official-portrait',.7)
+        assert opened.read_text() == '3'
+        step(hwnd,212,98,'role-menu-again')
+        step(hwnd,192,252,'overview',.7)
+        assert (profile/'overview-request').exists()
+        step(hwnd,400,628,'official-overview',.7)
+        assert opened.read_text() == '4' and session.read_bytes() == before
+        assert not (profile/'unexpected-records').exists()
     session_run(restart)
+    def cached_team(_, hwnd):
+        step(hwnd,*toolbar(hwnd, 'battle'),'team-reopened',.6)
+        step(hwnd,125,281,'team-reopening',.7)
+        check_team(hwnd,'team-cached')
+    session_run(cached_team)
     print('Login, first sync, saved grant, selecting another UID, cancellation, wrong UID, expiry passed')
 
 

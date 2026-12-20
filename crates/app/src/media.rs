@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use gpui::{AppContext as _, Context, Window};
-use ninix_core::GameId;
+use ninix_hoyo_sdk::catalog::LauncherGame;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -33,31 +33,36 @@ struct Preferences {
     offline: bool,
     #[serde(default)]
     theme: Theme,
+    #[serde(default)]
+    records_collapsed: bool,
+    #[serde(default)]
+    news_collapsed: bool,
 }
 
 #[derive(Default)]
 pub struct Media {
     prefs: Preferences,
-    pub feeds: HashMap<GameId, Feed>,
-    pub refreshing: HashSet<GameId>,
-    checked: HashMap<GameId, Instant>,
-    pub failed: HashSet<GameId>,
-    pub downloading: HashSet<GameId>,
+    preview_modes: HashMap<LauncherGame, Mode>,
+    pub feeds: HashMap<LauncherGame, Feed>,
+    pub refreshing: HashSet<LauncherGame>,
+    checked: HashMap<LauncherGame, Instant>,
+    pub failed: HashSet<LauncherGame>,
+    pub downloading: HashSet<LauncherGame>,
     pub category: &'static str,
     pub slide: usize,
     pub expanded: bool,
     last_slide: Option<Instant>,
     pub poster: Option<PathBuf>,
-    pub frame: Option<Art>,
+    pub frame: Option<gpui::Entity<Art>>,
     pub overlay: Option<Overlay>,
     theme: Option<PathBuf>,
-    player: Option<video::Player>,
+    decoder: video::Decoder,
+    player: Option<gpui::Task<()>>,
     movie: Option<PathBuf>,
     playing: Option<PathBuf>,
     pub movie_error: Option<String>,
     visible: bool,
     video_size: u32,
-    session: u64,
     selection: u64,
 }
 
@@ -79,6 +84,32 @@ impl Media {
     }
     pub fn ui_theme(&self) -> Theme {
         self.prefs.theme
+    }
+    pub fn records_collapsed(&self) -> bool {
+        self.prefs.records_collapsed
+    }
+    pub fn news_collapsed(&self) -> bool {
+        self.prefs.news_collapsed
+    }
+    pub fn toggle_news(&mut self, dir: &Path) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                news_collapsed: !self.prefs.news_collapsed,
+                ..self.prefs.clone()
+            },
+        )?;
+        self.last_slide = Some(Instant::now());
+        Ok(())
+    }
+    pub fn toggle_records_pane(&mut self, dir: &Path) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                records_collapsed: !self.prefs.records_collapsed,
+                ..self.prefs.clone()
+            },
+        )
     }
     pub fn set_ui_theme(&mut self, dir: &Path, theme: Theme) -> Result<()> {
         if self.ui_theme() != theme {
@@ -106,11 +137,20 @@ fn is_movie(path: &Path) -> bool {
 
 impl Ninix {
     pub fn current_feed(&self) -> Option<&Feed> {
-        self.media.feeds.get(&self.lib.data.selected_game()?)
+        self.media.feeds.get(&self.lib.data.launcher_game()?)
     }
     pub fn mode(&self) -> Mode {
         let data = &self.lib.data;
-        if let Some(game) = data.games.get(data.selected)
+        if let Some(product) = data.preview {
+            // 未安装时默认用官方图片，避免与游戏安装争用带宽。
+            return self
+                .media
+                .preview_modes
+                .get(&product)
+                .copied()
+                .unwrap_or(Mode::Picture);
+        }
+        if let Some(game) = data.current()
             && let Some(mode) = self.media.prefs.modes.get(&game.path)
             && (*mode != Mode::Local || data.cover().is_some())
         {
@@ -159,10 +199,11 @@ impl Ninix {
                         if app.page != Page::Home || !app.media.visible {
                             return;
                         }
-                        if app
-                            .media
-                            .last_slide
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(7))
+                        if !app.media.news_collapsed()
+                            && app
+                                .media
+                                .last_slide
+                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(7))
                             && let Some(count) = app.current_feed().map(|f| f.banners.len())
                             && count > 1
                         {
@@ -186,13 +227,16 @@ impl Ninix {
         self.media.category = "活动";
         self.select_slide(0);
         self.reset_scene(cx);
-        if let Some(game) = self.lib.data.selected_game() {
+        if let Some(game) = self.lib.data.launcher_game() {
             if !self.media.feeds.contains_key(&game)
                 && let Some(cache) = feed::cached(&self.lib.dir, game)
             {
+                self.downloads.sync_directory(&cache);
                 self.media.feeds.insert(game, cache);
             }
             self.refresh_feed(false, cx);
+        } else {
+            self.load_game_icons(cx);
         }
         self.apply_scene(cx);
     }
@@ -216,7 +260,7 @@ impl Ninix {
         Ok(())
     }
     pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) {
-        let Some(game) = self.lib.data.selected_game() else {
+        let Some(game) = self.lib.data.launcher_game() else {
             return;
         };
         if self.media.offline() {
@@ -248,7 +292,7 @@ impl Ninix {
             let result = work.await;
             let _ = this.update(cx, |app, cx| {
                 app.media.refreshing.remove(&game);
-                let current = app.lib.data.selected_game() == Some(game);
+                let current = app.lib.data.launcher_game() == Some(game);
                 match result {
                     Ok(data) => {
                         let different = app
@@ -256,6 +300,7 @@ impl Ninix {
                             .feeds
                             .get(&game)
                             .is_none_or(|prev| prev.video_url != data.video_url);
+                        app.downloads.sync_directory(&data);
                         app.media.feeds.insert(game, data);
                         if current {
                             if different {
@@ -305,7 +350,9 @@ impl Ninix {
         Ok(())
     }
     fn remember_mode(&mut self, mode: Mode) -> Result<()> {
-        if let Some(game) = self.lib.data.games.get(self.lib.data.selected) {
+        if let Some(product) = self.lib.data.preview {
+            self.media.preview_modes.insert(product, mode);
+        } else if let Some(game) = self.lib.data.current() {
             let mut next = self.media.prefs.clone();
             next.modes.insert(game.path.clone(), mode);
             self.media.save(&self.lib.dir, next)?;
@@ -324,6 +371,9 @@ impl Ninix {
         Ok(())
     }
     pub fn pick_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.lib.data.preview.is_some() {
+            return self.message("安装完成后可设置自定义背景", false, cx);
+        }
         let Ok(path) = std::path::absolute(&path) else {
             return self.message("找不到本地背景", true, cx);
         };
@@ -367,7 +417,7 @@ impl Ninix {
     }
     fn apply_scene(&mut self, cx: &mut Context<Self>) {
         let mode = self.mode();
-        let game = self.lib.data.selected_game();
+        let game = self.lib.data.launcher_game();
         let theme = self
             .current_feed()
             .filter(|_| mode == Mode::Video)
@@ -397,42 +447,6 @@ impl Ninix {
             .cover()
             .filter(|_| mode == Mode::Local)
             .cloned();
-        let picture = custom
-            .as_ref()
-            .filter(|p| !is_movie(p))
-            .cloned()
-            .or_else(|| self.current_feed()?.background.clone());
-        if self.media.poster != picture {
-            self.art_version += 1;
-            let version = self.art_version;
-            self.media.poster = picture.clone();
-            if let Some(path) = picture {
-                let work = cx.background_spawn(async move { Art::load(&path) });
-                cx.spawn(async move |this, cx| {
-                    let result = work.await;
-                    let _ = this.update(cx, |app, cx| {
-                        if app.art_version != version {
-                            return;
-                        }
-                        match result {
-                            Ok(pair) => app.art.replace(pair.into(), cx),
-                            Err(e) => {
-                                app.media.poster = None;
-                                app.art
-                                    .replace(Art::builtin(app.lib.data.selected_game()), cx);
-                                if mode == Mode::Local {
-                                    app.message(format!("{e:#}"), true, cx);
-                                }
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            } else {
-                self.art.replace(Art::builtin(game), cx);
-            }
-        }
         self.media.movie = custom.filter(|p| is_movie(p));
         if mode == Mode::Video
             && let Some(game) = game
@@ -454,7 +468,7 @@ impl Ninix {
                     let result = work.await;
                     let _ = this.update(cx, |app, cx| {
                         app.media.downloading.remove(&game);
-                        if app.lib.data.selected_game() != Some(game) || app.mode() != Mode::Video {
+                        if app.lib.data.launcher_game() != Some(game) || app.mode() != Mode::Video {
                             return;
                         }
                         if app.current_feed().is_some_and(|f| f.video_url != url) {
@@ -475,63 +489,119 @@ impl Ninix {
             }
         }
         self.sync_playback(cx);
+        self.sync_poster(cx);
         cx.notify();
     }
-    pub fn artwork(&self) -> &Art {
-        self.media.frame.as_ref().unwrap_or(&self.art)
+    fn sync_poster(&mut self, cx: &mut Context<Self>) {
+        // 解码器预热或失败时显示海报。播放期间无需在视频帧背后再保留整张海报。
+        let local = self.mode() == Mode::Local;
+        let picture = if self.media.frame.is_some() {
+            None
+        } else {
+            self.lib
+                .data
+                .cover()
+                .filter(|p| local && !is_movie(p))
+                .cloned()
+                .or_else(|| self.current_feed()?.background.clone())
+        };
+        if self.media.poster == picture {
+            return;
+        }
+        self.art_version += 1;
+        let version = self.art_version;
+        self.media.poster = picture.clone();
+        let Some(path) = picture else {
+            self.art
+                .replace(Art::builtin(self.lib.data.selected_game()), cx);
+            return;
+        };
+        let work = cx.background_spawn(async move { Art::load(&path) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.art_version != version {
+                    return;
+                }
+                match result {
+                    Ok(pair) => app.art.replace(pair.into(), cx),
+                    Err(e) => {
+                        app.media.poster = None;
+                        app.art
+                            .replace(Art::builtin(app.lib.data.selected_game()), cx);
+                        if local {
+                            app.message(format!("{e:#}"), true, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn artwork<'a>(&'a self, cx: &'a gpui::App) -> &'a Art {
+        self.media
+            .frame
+            .as_ref()
+            .map_or(&self.art, |frame| frame.read(cx))
     }
     fn stop_player(&mut self, cx: &mut Context<Self>) {
-        self.media.session += 1;
+        // 取消接收任务会同时丢弃 Player，唤醒等待中的解码线程。
         self.media.player = None;
         self.media.playing = None;
         if let Some(old) = self.media.frame.take() {
-            old.release(cx);
+            old.update(cx, |art, cx| art.release(cx));
             cx.notify();
         }
     }
     pub fn sync_playback(&mut self, cx: &mut Context<Self>) {
         // 页面切换和游戏启动状态只影响画面展示，播放器、解码时钟和当前帧均保持不变。
         let should_play = self.media.visible && self.media.movie_error.is_none();
-        let next = self.media.movie.clone().filter(|_| should_play);
-        if next == self.media.playing {
+        let next = self.media.movie.as_ref().filter(|_| should_play);
+        if next.is_none() {
+            self.media.decoder = video::Decoder::default();
+        }
+        if next == self.media.playing.as_ref() {
             return;
         }
+        let next = next.cloned();
         self.stop_player(cx);
         let Some(path) = next else { return };
-        let session = self.media.session;
-        match video::start(path.clone(), self.media.video_size) {
-            Ok(player) => {
-                self.media.player = Some(player);
-                self.media.playing = Some(path);
-            }
+        let player = match self
+            .media
+            .decoder
+            .start(path.clone(), self.media.video_size)
+        {
+            Ok(player) => player,
             Err(e) => {
                 self.media.movie_error = Some(e.to_string());
+                self.sync_poster(cx);
                 return;
             }
-        }
-        cx.spawn(async move |this, cx| {
+        };
+        self.media.playing = Some(path);
+        self.media.player = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                let frame = player.next_frame().await;
                 let keep = this.update(cx, |app, cx| {
-                    if app.media.session != session {
-                        return false;
-                    }
-                    let Some(player) = app.media.player.as_ref() else {
-                        return false;
-                    };
-                    match player.next_frame() {
-                        Ok(Some(frame)) => {
-                            if let Some(old) = app.media.frame.replace(frame.into()) {
-                                old.release(cx);
+                    match frame {
+                        Ok(frame) => {
+                            if let Some(current) = &app.media.frame {
+                                current.update(cx, |art, cx| {
+                                    art.replace(frame.into(), cx);
+                                    cx.notify();
+                                });
+                            } else {
+                                app.media.frame = Some(cx.new(|_| frame.into()));
+                                app.sync_poster(cx);
+                                cx.notify();
                             }
-                            cx.notify();
                         }
-                        Ok(None) => (),
                         Err(err) => {
                             app.stop_player(cx);
+                            app.media.decoder = video::Decoder::default();
                             app.media.movie_error = Some(format!("视频解码失败 · {err}"));
+                            app.sync_poster(cx);
                             cx.notify();
                             return false;
                         }
@@ -542,7 +612,6 @@ impl Ninix {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
     }
 }

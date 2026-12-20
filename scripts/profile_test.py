@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 
 from PIL import ImageChops, ImageStat
-from window_test import capture, click, run, user
+from window_test import toolbar, capture, click, run, user
 
 
 class Blob(c.Structure):
@@ -35,7 +35,7 @@ def protected_fixture(filename, payload):
 def sample(uid, name, full):
     return dict(id=uid, nickname=name, avatar=None, enabled=False,
                 records=f'account_id_v2={uid}; cookie_token_v2=sample',
-                passport='mid=demo; stoken=sample' if full else '')
+                launch='mid=demo; stoken=sample' if full else '', selected_roles={}, bindings=[])
 
 
 def main():
@@ -46,7 +46,7 @@ def main():
     root = Path(mkdtemp(prefix='profile-qa-', dir=Path('target').resolve()))
     print('Profile test directory', root, flush=True)
     opts = dict(exe=args.exe, profile=root, output=root/'screens', client=(1184, 668), reference=None, delay=1.6, open=[])
-    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Animula', modes={})))
+    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
     account = root / 'miyoushe.bin'
     authorization = root / 'gacha-authorization.bin'
     authorization.write_bytes(protected_fixture(authorization.name, {}))
@@ -63,12 +63,12 @@ def main():
         frames[name].save(root / 'screens' / (name + '.png'))
 
     def open_card(hwnd, name):
-        click(hwnd, 28, 597)
+        click(hwnd, *toolbar(hwnd, 'profile'))
         shot(hwnd, name)
 
     def enable(_, hwnd):
         open_card(hwnd, 'off')
-        click(hwnd, 96, 586)
+        click(hwnd, 236, 516)
         shot(hwnd, 'on')
         assert account.read_bytes() != before, 'Switch did not commit'
         assert b'123456789' not in account.read_bytes()
@@ -82,37 +82,47 @@ def main():
     def logout(_, hwnd):
         open_card(hwnd, 'restored')
         assert account.read_bytes() == stable
-        box = (62, 567, 280, 607)
+        box = (195, 501, 412, 541)
         diff = lambda a, b: max(ImageStat.Stat(ImageChops.difference(frames[a].crop(box), frames[b].crop(box))).mean)
         assert diff('off', 'on') > 1
         assert diff('on', 'return') < 1 and diff('on', 'restored') < 1
-        click(hwnd, 262, 420)
+        click(hwnd, 398, 362)
         shot(hwnd, 'logout')
         assert not account.exists() and not authorization.exists(), 'Logout left a saved session'
 
     run(SimpleNamespace(**opts, steps=[logout]))
     run(SimpleNamespace(**opts, steps=[lambda _, hwnd: open_card(hwnd, 'signed-out')]))
     assert not account.exists() and not (root/'OfficialWeb').exists()
-    assert max(ImageStat.Stat(ImageChops.difference(frames['restored'], frames['signed-out'])).mean) > 5
+    menu_box = (184, 338, 364, 420)
+    assert max(ImageStat.Stat(ImageChops.difference(frames['restored'].crop(menu_box),
+                                                    frames['signed-out'].crop(menu_box))).mean) > 5
     data = protected_fixture(account.name, dict(current=0, members=[first, second]))
     account.write_bytes(data)
 
     def change(_, hwnd):
         open_card(hwnd, 'accounts')
-        click(hwnd, 154, 589)
+        click(hwnd, 304, 574)
         open_card(hwnd, 'switched')
         assert account.read_bytes() != data, 'Switching failed'
         saved = account.read_bytes()
-        click(hwnd, 100, 520)
+        # 仅有战绩权限时不展示登录开关，下一账号上移。点账号 ID 下方，避免选回其他账号。
+        toggle = (213, 515, 253, 537)
+        before_toggle = frames['off'].crop(toggle)
+        assert max(ImageStat.Stat(ImageChops.difference(before_toggle, frames['accounts'].crop(toggle))).mean) < 1
+        assert max(ImageStat.Stat(ImageChops.difference(before_toggle, frames['switched'].crop(toggle))).mean) > 10
+        click(hwnd, 224, 502)
         shot(hwnd, 'limited')
         assert account.read_bytes() == saved, 'A record-only session was granted launch access'
-        click(hwnd, 229, 356)
+        click(hwnd, 364, 362)
         shot(hwnd, 'add')
-        dialog = (350, 195, 835, 472)
-        assert max(ImageStat.Stat(ImageChops.difference(frames['signed-out'].crop(dialog),
-                                                        frames['add'].crop(dialog))).mean) < 1
-        click(hwnd, 785, 448)
+        assert max(ImageStat.Stat(ImageChops.difference(frames['signed-out'].crop(menu_box),
+                                                        frames['add'].crop(menu_box))).mean) < 1
+        click(hwnd, *toolbar(hwnd, 'cookie-login'))
+        shot(hwnd, 'manual')
+        assert max(ImageStat.Stat(ImageChops.difference(frames['manual'], frames['add'])).mean) > 5
+        click(hwnd, 753, 450)
         shot(hwnd, 'cancel-add')
+        assert max(ImageStat.Stat(ImageChops.difference(frames['manual'], frames['cancel-add'])).mean) > 5
         assert account.read_bytes() == saved and not (root / 'OfficialWeb').exists()
 
     run(SimpleNamespace(**opts, steps=[change]))

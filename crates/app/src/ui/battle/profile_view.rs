@@ -32,7 +32,7 @@ impl Battle {
 }
 
 impl Ninix {
-    pub(in crate::ui) fn profile_card(&self, cx: &Cx) -> Div {
+    pub(in crate::ui) fn profile_card(&self, cx: &Cx, height: f32) -> Div {
         let profile = &self.battle.profile;
         let (selected, users) = profile.labels();
         let mut tools = row()
@@ -64,11 +64,7 @@ impl Ninix {
                 "power",
                 "退出当前账号并清除所有抽卡临时授权，保留记录",
             ));
-            let avatar = self.battle.profile_image().or_else(|| {
-                self.battle
-                    .portrait(self.lib.data.selected_game())
-                    .filter(|_| self.battle.session.is_some())
-            });
+            let avatar = self.battle.profile_image();
             let portrait = div()
                 .mt(px(24.))
                 .mb(px(8.))
@@ -109,11 +105,6 @@ impl Ninix {
                 } else {
                     0xeeeeee
                 })));
-            let help = if user.available {
-                "仅限受支持的米哈游国服官服，验证失败将停止启动"
-            } else {
-                "当前只有战绩权限，需重新连接支持游戏登录的通行证"
-            };
             card = card
                 .child(
                     col()
@@ -130,28 +121,24 @@ impl Ninix {
                                 .mb(px(13.)),
                         ),
                 )
-                .child(
-                    press(cx, action(Event::Toggle))
-                        .w_full()
-                        .h(px(40.))
-                        .gap(px(10.))
-                        .rounded(px(6.))
-                        .bg(rgba(0xffffff0e))
-                        .hover(|s| s.bg(rgba(0xffffff1f)))
-                        .tooltip(hint(help))
-                        .child(switch)
-                        .child(text("使用当前账号登录游戏", 13., colors().text)),
-                );
-            if !user.available {
-                card = card.child(
-                    text("仅获战绩权限，点 ＋ 重新授权", 12., colors().subtle_text())
-                        .text_center()
-                        .mt(px(7.)),
-                );
-            }
+                .when(user.available, |card| {
+                    card.child(
+                        press(cx, action(Event::Toggle))
+                            .w_full()
+                            .h(px(40.))
+                            .gap(px(10.))
+                            .rounded(px(6.))
+                            .bg(rgba(0xffffff0e))
+                            .hover(|s| s.bg(rgba(0xffffff1f)))
+                            .tooltip(hint("仅限受支持的米哈游国服官服，验证失败将停止启动"))
+                            .child(switch)
+                            .child(text("使用当前账号登录游戏", 13., colors().text)),
+                    )
+                });
         } else {
             card = card.child(strong("选择米游社账号", 14., colors().text).m(px(8.)));
         }
+        let login_menu = profile.adding || users.is_empty();
         if users.len() > usize::from(selected.is_some()) {
             let mut choices = col()
                 .id("account-choices")
@@ -184,6 +171,20 @@ impl Ninix {
             }
             card = card.child(choices);
         }
+        let card = if login_menu {
+            super::toolbox::login_options(cx)
+                .id("profile-login")
+                .occlude()
+                .w(px(180.))
+                .p(px(5.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(rgba(0xffffff24))
+                .bg(rgb(colors().elevated))
+                .shadow_lg()
+        } else {
+            card.child(tools)
+        };
         layer()
             .child(
                 layer()
@@ -192,11 +193,10 @@ impl Ninix {
                     .on_click(cx.listener(|app, _, _, cx| app.dispatch(action(Event::Open), cx))),
             )
             .child(
-                div()
-                    .absolute()
-                    .bottom(px(52.))
-                    .left(px(51.))
-                    .child(motion::enter(card.child(tools), "profile-in", 7., 160)),
+                gpui::anchored()
+                    .position(navigation::profile_anchor(height))
+                    .snap_to_window_with_margin(px(12.))
+                    .child(motion::enter(card, "profile-in", 7., 160)),
             )
     }
 }

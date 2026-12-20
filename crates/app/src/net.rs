@@ -79,6 +79,7 @@ mod tests {
             &[
                 ("Referer", "https://act.mihoyo.com/"),
                 ("Accept", "application/json"),
+                ("User-Agent", ninix_hoyo_sdk::records::user_agent()),
             ],
         )?;
         let obj: serde_json::Value = serde_json::from_slice(&data)?;

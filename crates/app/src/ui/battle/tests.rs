@@ -15,6 +15,65 @@ fn sample(tab: Tab, data: Value) -> Snapshot {
 }
 
 #[test]
+fn team_portraits_use_the_games_own_image_fields_and_ignore_url_secrets() {
+    let raw = json!({"rounds_data":[{"avatars":[
+        {"avatar_id":10000046,"name":"胡桃","level":90,"image":"https://act-webstatic.mihoyo.com/hu.png?token=test"},
+        {"avatar_id":10000025,"name":"行秋","image":"https://invalid.example/other.png"},
+        {"id":1001,"icon":"https://act-webstatic.mihoyo.com/march.webp"},
+        {"id":1011,"role_square_url":"https://act-webstatic.mihoyo.com/anby.png"},
+        {"avatar_id":5,"name":"乙","avatar_icon":"https://webstatic.mihoyo.com/page.html","image":"https://webstatic.mihoyo.com/valid.png"}
+    ]}]});
+    let icons = parse::battle_icons(&raw, &HashMap::new());
+    assert_eq!(
+        icons.get("胡桃").map(String::as_str),
+        Some("https://act-webstatic.mihoyo.com/hu.png")
+    );
+    assert!(!icons.contains_key("行秋"));
+    assert_eq!(
+        icons["#1001"],
+        "https://act-webstatic.mihoyo.com/march.webp"
+    );
+    assert_eq!(icons["#1011"], "https://act-webstatic.mihoyo.com/anby.png");
+    assert_eq!(icons["乙"], "https://webstatic.mihoyo.com/valid.png");
+}
+
+#[test]
+fn theater_prefers_team_portraits_across_rounds_and_rankings() {
+    let raw = json!({"data":[{"detail":{"rounds_data":[
+        {"avatars":[
+            {"avatar_id":10000046,"name":"胡桃","image":"https://act-webstatic.mihoyo.com/hu.PNG?size=100"},
+            {"avatar_type":3,"name":"行秋","image":"https://act-webstatic.mihoyo.com/xingqiu.webp"}
+        ]},
+        {"avatars":[
+            {"avatar_id":10000046,"avatar_side_icon":"https://webstatic.mihoyo.com/side.png"},
+            {"avatar_id":10000025,"name":"行秋","image":"https://invalid.example/test.png"}
+        ]}
+    ]}}]});
+    let names = HashMap::from([("10000046".to_owned(), "胡桃".to_owned())]);
+    let icons = parse::battle_icons(&raw, &names);
+    assert_eq!(icons.len(), 2);
+    assert_eq!(icons["胡桃"], "https://act-webstatic.mihoyo.com/hu.PNG");
+    assert_eq!(
+        icons["行秋"],
+        "https://act-webstatic.mihoyo.com/xingqiu.webp"
+    );
+}
+
+#[test]
+fn challenge_icons_are_public_and_scoped_to_this_response() {
+    let data = json!({"floors":[{"avatars":[
+        {"id":1, "name":"甲", "icon":"https://webstatic.mihoyo.com/role.png?tmp=private#extra"},
+        {"id":2, "name":"乙", "icon":"https://example.org/role.png"},
+        {"avatar_id":3, "avatar_icon":"https://upload-bbs.mihoyo.com/avatar.webp"},
+        {"avatar_id":4, "avatar_icon":"https://webstatic.mihoyo.com/page.html"}
+    ]}]});
+    let urls = parse::battle_icons(&data, &HashMap::new());
+    assert_eq!(urls.len(), 2);
+    assert_eq!(urls["甲"], "https://webstatic.mihoyo.com/role.png");
+    assert_eq!(urls["#3"], "https://upload-bbs.mihoyo.com/avatar.webp");
+}
+
+#[test]
 fn avatar_download_requires_a_trusted_host_and_strips_private_parameters() {
     assert!(avatar_url("http://webstatic.mihoyo.com/icon.png").is_none());
     assert!(avatar_url("https://webstatic.mihoyo.com.invalid/icon.png").is_none());
@@ -28,7 +87,7 @@ fn avatar_download_requires_a_trusted_host_and_strips_private_parameters() {
 #[test]
 fn login_only_expires_for_typed_sdk_session_errors() {
     for code in [
-        -100, -101, 10001, 10002, -110, 10101, 10102, 1034, 10035, 10041, 503,
+        -100, -101, 10001, 10002, -110, 10101, 10102, 1034, 5003, 10035, 10041, 10053, 503,
     ] {
         let err = records::check_response(&json!({"retcode":code})).unwrap_err();
         assert_eq!(
@@ -40,16 +99,76 @@ fn login_only_expires_for_typed_sdk_session_errors() {
 }
 
 #[test]
+fn verification_uses_only_typed_sdk_errors_for_all_games() {
+    for code in [5003, 1034, 10035, 10041, 10053] {
+        let err = records::check_response(&json!({"retcode":code}))
+            .unwrap_err()
+            .into();
+        let (message, recovery) = verification_hint(&err).unwrap();
+        assert!(message.contains("验证账号") && matches!(recovery, Recovery::Official));
+    }
+    let (hint, action) = verification_hint(&records::Error::MissingDevice.into()).unwrap();
+    assert!(hint.contains("稍后刷新") && matches!(action, Recovery::Official));
+    let (hint, _) = verification_hint(&records::Error::Restricted.into()).unwrap();
+    assert!(!hint.contains("设备信息"));
+    for err in [
+        anyhow!("5003"),
+        records::Error::Expired.into(),
+        records::Error::Private.into(),
+    ] {
+        assert!(verification_hint(&err).is_none());
+    }
+}
+
+#[test]
+fn rejected_submission_does_not_request_verification_or_expire_the_session() {
+    let error = records::check_response(&json!({"retcode":10306}))
+        .unwrap_err()
+        .into();
+    assert!(verification_hint(&error).is_none());
+    assert!(error.to_string().contains("10306"));
+    assert!(!is_expired(&error));
+}
+
+#[test]
+fn opening_records_dismisses_only_the_previous_verification_prompt() {
+    let mut b = Battle::default();
+    b.record_error(&records::Error::MissingDevice.into());
+    b.dismiss_verification();
+    assert!(b.error.is_none() && matches!(b.recovery, Recovery::None));
+    assert!(!b.loading && b.cached().is_none());
+    b.record_error(&records::Error::Network.into());
+    b.dismiss_verification();
+    assert!(b.error.is_some());
+}
+
+#[test]
+fn official_window_survives_tab_changes_until_the_session_is_cancelled() {
+    use std::sync::Arc;
+    let mut b = Battle {
+        loading: true,
+        official: Some(Arc::default()),
+        recovery: Recovery::Official,
+        ..Default::default()
+    };
+    let original = Arc::downgrade(b.official.as_ref().unwrap());
+    b.select_tab(Tab::Notes);
+    assert!(original.upgrade().is_some() && matches!(b.recovery, Recovery::None));
+    b.cancel_pending();
+    assert!(original.upgrade().is_none() && !b.loading);
+}
+
+#[test]
 fn backup_keys_map_to_the_same_queries_as_live_requests() {
     for game in GameId::ALL {
         for &tab in Tab::for_game(game) {
             let mut key = Query::new(tab);
-            if tab == Tab::Diary {
-                key.period = 9;
+            if tab.monthly() {
+                key.period = if tab == Tab::Diary { 9 } else { 202609 };
             }
             let api = key.request().api(hoyo::game(game)).unwrap();
             assert_eq!(
-                import_query(game, &json!({"api":api,"month":9})).unwrap(),
+                import_query(game, &json!({"api":api,"month":key.period})).unwrap(),
                 key
             );
         }
@@ -240,4 +359,198 @@ fn star_rail_and_zenless_read_different_official_shapes() {
     let raw = json!({"hadal_info_v2":{"brief":{"score":61000},"fitfh_layer_detail":{"layer_challenge_info_list":[{"rating":"S","battle_time":88}]}}});
     let report = parse::snapshot(&id, Query::new(Tab::Shiyu), &raw, &Default::default()).unwrap();
     assert_eq!(report.reports[0].groups[0].rows[0].label, "S");
+}
+
+#[test]
+fn trailblaze_calendar_keeps_years_and_sparse_pages_separate() {
+    let entries = vec![
+        json!({"uid":"123","time":"2026-01-03 10:00:00","action":"daily_reward","action_name":"每日实训","num":5});
+        100
+    ];
+    let roles = read_roles(&json!([{
+        "game_biz":"hkrpg_cn", "game_uid":123, "region":"prod_gf_cn", "records":[
+            {"api":"month_info","data":{"uid":123,"region":"prod_gf_cn","data_month":"202601","optional_month":["202511","202512","202601"],
+                "month_data":{"current_hcoin":1100,"last_hcoin":1000,"current_rails_pass":2,"last_rails_pass":0,
+                    "group_by":[{"action_name":"活动奖励","num":550,"percent":50}]},
+                "day_data":{"current_hcoin":65,"last_hcoin":60}}},
+            {"api":"month_detail","type":1,"data":{"data_month":"202601","current_page":1,"total":400,"list":entries}},
+            {"api":"month_detail","type":1,"month":202601,"page":4,"data":{"total":400,"list":entries}},
+            {"api":"month_detail","type":2,"month":202601,"page":2,"data":{"list":[]}},
+            {"api":"month_detail","type":1,"month":202501,"page":3,"data":{"list":[]}}
+        ]
+    }])).unwrap();
+    let role = &roles[0];
+    assert_eq!(role.months(), [202601, 202501]);
+    let key = role.preferred(Tab::Calendar);
+    assert_eq!(key.request(), records::Query::Calendar { month: 202601 });
+    let summary = &role.records[&key];
+    assert_eq!(summary.months, [202601, 202512, 202511]);
+    let report = &summary.reports[0];
+    assert_eq!(report.metrics[0].value, "1100");
+    assert_eq!(report.metrics[3].value, "0");
+    assert_eq!(report.groups[0].rows[0].percent, Some(50));
+    assert_eq!(report.groups[1].rows[0].note, "昨日 60");
+    let first = Query { currency: 1, ..key };
+    let last = Query { page: 4, ..first };
+    assert_eq!(role.adjacent_pages(first), (None, Some(4)));
+    assert_eq!(role.adjacent_pages(last), (Some(1), None));
+    assert!(role.records[&first].more && !role.records[&last].more);
+    let groups = &role.records[&first].reports[0].groups;
+    assert_eq!(groups[0].rows[0].label, "每日实训");
+    assert_eq!(groups[1].rows[0].value, "500");
+    let mut offline = Battle {
+        roles,
+        selected: Some(0),
+        query: key,
+        ..Default::default()
+    };
+    offline.switch_ledger(202601, 2);
+    assert_eq!(offline.query.page, 2);
+    offline.switch_ledger(202501, 1);
+    assert_eq!(offline.query.page, 3);
+    offline.switch_ledger(202601, 1);
+    assert_eq!(offline.query.page, 1);
+}
+
+#[test]
+fn inter_knot_report_maps_named_currencies_and_converts_seconds_to_china_time() {
+    let roles = read_roles(&json!([{
+        "game_biz":"nap_cn","game_uid":123,"region":"prod_gf_cn","records":[
+            {"api":"month_info","data":{"data_month":"202401","month_data":{
+                "list":[{"data_type":"BooponsData","count":1},{"data_type":"PolychromesData","count":640},{"data_type":"MatserTapeData","count":8}],
+                "income_components":[{"action":"shiyu_rewards","num":640,"percent":100}]
+            }}},
+            {"api":"month_detail","data":{"data_month":"202401","current_page":2,"data_type":"BooponsData","list":[{"time":"1704038400","action":"event_rewards","num":1}]}}
+        ]
+    }])).unwrap();
+    let role = &roles[0];
+    let key = role.preferred(Tab::Monthly);
+    let report = &role.records[&key].reports[0];
+    assert_eq!(report.metrics[0].label, "菲林");
+    assert_eq!(report.metrics[1].value, "8");
+    assert_eq!(report.groups[0].rows[0].label, "式舆防卫战奖励");
+    let detail = Query {
+        currency: 3,
+        page: 2,
+        ..key
+    };
+    assert_eq!(
+        detail.request(),
+        records::Query::MonthlyDetail {
+            month: 202401,
+            currency: 3,
+            page: 2
+        }
+    );
+    let group = &role.records[&detail].reports[0].groups[0];
+    assert_eq!(group.title, "邦布券收入明细");
+    assert_eq!(group.rows[0].note, "2024-01-01 00:00:00");
+}
+
+#[test]
+fn new_backup_keys_and_returned_identity_must_agree() {
+    for invalid in [
+        json!({"api":"month_info","month":202600,"data":{}}),
+        json!({"api":"month_info","month":202602,"data":{"data_month":"202603"}}),
+        json!({"api":"month_detail","month":202602,"type":2,"data":{"data_type":"BooponsData"}}),
+        json!({"api":"month_detail","month":202602,"type":1,"page":2,"data":{"current_page":3}}),
+        json!({"api":"month_detail","month":202602,"type":"unknown","data":{}}),
+        json!({"api":"month_detail","month":202602,"type":1,"data":{"list":[{"uid":"456"}]}}),
+        json!({"api":"hadal_mem_detail_v2","schedule":0,"data":{}}),
+        json!({"api":"challenge_peak","data":{}}),
+    ] {
+        assert!(
+            read_roles(
+                &json!([{"game_biz":"nap_cn","game_uid":"123","region":"cn","records":[invalid]}])
+            )
+            .is_err()
+        );
+    }
+    for invalid in [
+        json!({"api":"month_detail","month":202602,"type":3,"data":{}}),
+        json!({"api":"month_info","month":202602,"data":{"region":"other"}}),
+        json!({"api":"challenge_peak","data":{"role":{"role_id":456}}}),
+        json!({"api":"rogue","data":{"role":{"server":"other"}}}),
+    ] {
+        assert!(
+            read_roles(
+                &json!([{"game_biz":"hkrpg_cn","game_uid":"123","region":"cn","records":[invalid]}])
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn universe_and_peak_preserve_periods_teams_blessings_and_stage_identity() {
+    let roles = read_roles(&json!([{
+        "game_biz":"hkrpg_cn","game_uid":123,"region":"prod_gf_cn","records":[
+            {"api":"rogue","data":{
+                "basic_info":{"unlocked_buff_num":50,"unlocked_miracle_num":32,"unlocked_skill_points":10},
+                "current_record":{"basic":{"finish_cnt":2,"schedule_begin":{"year":2026,"month":1,"day":2},"schedule_end":{"year":2026,"month":1,"day":9}},
+                    "records":[{"name":"第三世界","difficulty":2,"score":5000,"final_lineup":[{"id":7,"level":80}],"cached_avatars":[{"id":8}],
+                        "buffs":[{"base_type":{"name":"存护"},"items":[{"name":"祝福甲","is_evoluted":true}]}],"miracles":[{"name":"奇物甲"}]}]},
+                "last_record":{"has_data":false}
+            }},
+            {"api":"challenge_peak","data":{"challenge_peak_records":[
+                {"group":{"group_id":9},"has_challenge_record":false},
+                {"group":{"group_id":11,"game_version":"4.0"},"boss_stars":3,"mob_stars":6,"battle_num":4,
+                    "boss_info":{"name_mi18n":"首领甲"},"boss_record":{"avatars":[{"id":7}],"round_num":3,"star_num":3,"buff":{"name_mi18n":"增益甲"}},
+                    "mob_infos":[{"maze_id":22,"name":"骑士二"},{"maze_id":21,"name":"骑士一"}],
+                    "mob_records":[{"maze_id":21,"is_fast":true,"star_num":3},{"maze_id":22,"avatars":[{"id":8}]}]},
+                {"group":{"group_id":10},"has_challenge_record":false}
+            ]}},
+            {"api":"index","data":{"avatar_list":[{"id":7,"name":"甲"},{"id":8,"name":"乙"}]}}
+        ]
+    }])).unwrap();
+    let records = &roles[0].records;
+    let universe = &records[&Query::new(Tab::Universe)].reports;
+    assert_eq!(universe.len(), 2);
+    assert!(universe[0].caption.contains("2026.01.02"));
+    assert_eq!(universe[0].groups[0].rows[0].note, "甲 Lv.80");
+    assert_eq!(universe[0].groups[0].rows[1].note, "乙");
+    assert_eq!(universe[0].detail[0].rows[0].value, "已强化");
+    assert_eq!(universe[0].detail[0].rows[1].note, "奇物甲");
+    assert!(universe[1].empty.is_some());
+    let peak = &records[&Query::new(Tab::Peak)].reports;
+    assert_eq!(peak.len(), 3);
+    assert_eq!(peak[0].caption, "4.0");
+    assert_eq!(peak[0].groups[0].rows[1].note, "增益甲");
+    assert_eq!(peak[0].groups[1].rows[0].note, "乙");
+    assert_eq!(peak[0].groups[2].rows[0].label, "快速通关");
+    assert!(peak[1].empty.is_some());
+    let single = parse::snapshot(
+        &roles[0].id,
+        Query::new(Tab::Peak),
+        &json!({"challenge_peak_records":[{"mob_stars":0}], "challenge_peak_best_record_brief":{"total_battle_num":7,"mob_stars":9}}),
+        &roles[0].names,
+    ).unwrap();
+    assert_eq!(single.reports[0].metrics[0].value, "0");
+    assert_eq!(single.reports[0].metrics[1].value, "7");
+}
+
+#[test]
+fn assault_keeps_trial_and_adversity_scores_and_ranks_distinct() {
+    let roles = read_roles(&json!([{
+        "game_biz":"nap_cn","game_uid":123,"region":"prod_gf_cn","records":[
+            {"api":"hadal_mem_detail_v2","schedule":2,"data":{
+                "has_data":true,"total_score":20000,"total_star":3,"rank_percent":105,
+                "list":[{"score":20000,"star":3,"total_star":3,"boss":[{"name":"首领甲"}],"avatar_list":[{"id":7,"level":60}],"buddy":{"id":42,"level":50},"buffer":[{"name":"增益甲"}]}],
+                "has_hard":true,"hard_rank_percent":8,"hard_list":[{"score":1234,"star":2},{"score":2000,"star":1}]
+            }}
+        ]
+    }])).unwrap();
+    let role = &roles[0];
+    let key = role.preferred(Tab::Assault);
+    assert_eq!(key.request(), records::Query::Assault { schedule: 2 });
+    let report = &role.records[&key].reports[0];
+    assert_eq!(report.metrics[2].value, "前 1.05%");
+    assert_eq!(report.metrics[3].value, "3234");
+    assert_eq!(report.metrics[4].value, "3");
+    assert_eq!(report.metrics[5].value, "前 0.08%");
+    assert_eq!(report.groups.len(), 3);
+    assert!(report.groups[0].title.contains("首领甲"));
+    assert_eq!(report.groups[0].rows[0].note, "#7 Lv.60");
+    assert_eq!(report.groups[0].rows[1].note, "#42");
+    assert_eq!(report.groups[0].rows[2].note, "增益甲");
 }

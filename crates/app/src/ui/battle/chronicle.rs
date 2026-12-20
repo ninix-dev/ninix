@@ -86,7 +86,7 @@ pub(super) fn open(index: usize, generation: u64, cx: &mut Cx) {
 
 impl Chronicle {
     fn load_icons(&mut self, app: &Ninix, cx: &Context<Self>) {
-        if self.fetching_icons || app.media.offline() {
+        if self.fetching_icons || app.media.offline() || app.battle.is_backup() {
             return;
         }
         let Some(role) = app.battle.role() else {
@@ -107,6 +107,7 @@ impl Chronicle {
             .map(|r| r.label.clone())
             .collect();
         let game = role.id.game;
+        let dir = app.lib.dir.clone();
         self.fetching_icons = true;
         cx.spawn(async move |this, cx| {
             let Some(catalog) = cx
@@ -128,8 +129,9 @@ impl Chronicle {
                 ) {
                     break;
                 }
+                let root = dir.clone();
                 let Some(icon) = cx
-                    .background_spawn(async move { crate::art::official_icon(&url, 80) })
+                    .background_spawn(async move { super::portraits::load(&root, &url) })
                     .await
                 else {
                     continue;
@@ -155,10 +157,10 @@ impl Chronicle {
         let (Some(role), Some(session)) = (battle.role(), battle.session.as_ref()) else {
             return;
         };
-        if app.media.offline() {
+        if app.media.offline() || battle.official.is_some() {
             return;
         }
-        for (tab, ttl) in [(Tab::Overview, 900), (Tab::Notes, 120)] {
+        for (tab, ttl) in [(Tab::Overview, 900), (Tab::Notes, super::NOTE_TTL_SECONDS)] {
             let key = Query::new(tab);
             if (battle.loading && battle.query == key)
                 || role
@@ -172,8 +174,12 @@ impl Chronicle {
             let id = role.id.clone();
             let names = role.names.clone();
             let weak = Arc::downgrade(session);
+            let dir = app.lib.dir.join("OfficialRecords");
             let task = cx.background_spawn(async move {
-                weak.upgrade().map(|s| api::record(&s, &id, key, &names))
+                let device = crate::login::record_device(&dir).ok();
+                weak.upgrade().map(|s| {
+                    api::record(&crate::net::Official, device.as_ref(), &s, &id, key, &names)
+                })
             });
             cx.spawn(async move |this, cx| {
                 let Some(result) = task.await else { return };
@@ -247,7 +253,7 @@ impl Render for Chronicle {
         // 每次渲染时从主窗口获取当前背景纹理。竖版窗口不缓存也不释放它，只有文字层随页面滚动。
         let size = window.viewport_size();
         let root = root.child(blurred_background(
-            app,
+            app.artwork(cx),
             size.width.into(),
             size.height.into(),
         ));

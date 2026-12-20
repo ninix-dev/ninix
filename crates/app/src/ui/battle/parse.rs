@@ -4,7 +4,11 @@ use ninix_core::GameId;
 use serde_json::Value;
 use std::collections::HashMap;
 
+mod challenges;
 mod combat;
+mod income;
+
+pub(super) use income::{currency, month};
 
 type Names = HashMap<String, String>;
 
@@ -149,6 +153,62 @@ fn hero(item: &Value, names: &Names) -> String {
     }
 }
 
+// 挑战接口通常只返回角色编号和图标。只接受官方图片地址，不为补头像请求战绩总览。
+pub(super) fn battle_icons(data: &Value, names: &Names) -> HashMap<String, String> {
+    let mut pending = vec![data];
+    let mut icons = HashMap::new();
+    // 队伍、排名、候选和往期数据可能反复出现同一角色。优先使用队伍正面头像，
+    // 避免后遍历到的侧脸或无效地址取代剧诗的 image。
+    const FIELDS: [&str; 6] = [
+        "role_square_url",
+        "image",
+        "avatar_icon",
+        "icon",
+        "avatar_side_icon",
+        "side_icon",
+    ];
+    for _ in 0..16_384 {
+        let Some(item) = pending.pop() else { break };
+        match item {
+            Value::Array(items) => pending.extend(items.iter().take(512)),
+            Value::Object(obj) => {
+                if (obj.contains_key("avatar_id")
+                    || obj.contains_key("id")
+                    || obj.contains_key("avatar_icon")
+                    || obj.contains_key("avatar_type")
+                    || obj.contains_key("role_square_url"))
+                    && let Some((rank, url)) = FIELDS.iter().enumerate().find_map(|(rank, key)| {
+                        let url = super::api::avatar_url(obj.get(*key)?.as_str()?)?;
+                        let (_, ext) = url.rsplit_once('.')?;
+                        ["png", "webp", "jpg", "jpeg"]
+                            .iter()
+                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                            .then_some((rank, url))
+                    })
+                {
+                    let name = hero(item, names);
+                    if !name.is_empty() && icons.get(&name).is_none_or(|(old, _)| rank < *old) {
+                        icons.insert(name, (rank, url));
+                        if icons.len() == 256 {
+                            break;
+                        }
+                    }
+                }
+                pending.extend(
+                    obj.values()
+                        .filter(|v| v.is_object() || v.is_array())
+                        .take(128),
+                );
+            }
+            _ => (),
+        }
+    }
+    icons
+        .into_iter()
+        .map(|(name, (_, url))| (name, url))
+        .collect()
+}
+
 fn team(items: &Value, names: &Names) -> String {
     join(list(items).iter().take(12).map(|entry| {
         let name = hero(entry, names);
@@ -173,20 +233,25 @@ pub(super) fn snapshot(
             "返回的战绩 UID 与所选角色不符"
         );
     }
-    if key.tab == Tab::Diary {
+    if matches!(key.tab, Tab::Universe | Tab::Peak) {
+        let profile = &data["role"];
         ensure!(
-            data["region"].is_null() || string(&data["region"]) == role.region,
-            "札记服务器与当前角色不符"
+            profile["role_id"].is_null() || string(&profile["role_id"]) == role.uid,
+            "返回的战绩 UID 与所选角色不符"
         );
-        if let Some(month) = number(&data["data_month"]) {
-            ensure!(
-                key.period == 0 || month == key.period as usize,
-                "札记月份与请求不符"
-            );
-        }
+        ensure!(
+            profile["server"].is_null() || string(&profile["server"]) == role.region,
+            "战绩服务器与当前角色不符"
+        );
     }
     let mut result = Snapshot::default();
-    if key.tab.bundled() {
+    if key.tab.monthly() {
+        return income::snapshot(data, role, key);
+    } else if key.tab == Tab::Universe {
+        result.reports = challenges::universe(data, names);
+    } else if key.tab == Tab::Peak {
+        result.reports = challenges::peak(data, names);
+    } else if key.tab.bundled() {
         let mut periods = list(&data["data"]).iter().collect::<Vec<_>>();
         periods.sort_by_key(|r| std::cmp::Reverse(number(&r["schedule"]["schedule_id"])));
         for record in periods.into_iter().take(2) {
@@ -207,7 +272,7 @@ pub(super) fn snapshot(
         let report = match key.tab {
             Tab::Overview => overview(data, role.game),
             Tab::Notes => notes(data, role.game, names),
-            Tab::Diary => diary(data, key, &mut result),
+            Tab::Assault => challenges::assault(data, names),
             Tab::Abyss => combat::abyss(data, names),
             _ => combat::challenge(data, key, names),
         };
@@ -552,74 +617,5 @@ fn notes(data: &Value, game: GameId, names: &Names) -> Report {
         }
         r.group(quests);
     }
-    r
-}
-
-fn diary(data: &Value, key: Query, result: &mut Snapshot) -> Report {
-    let mut r = Report::default();
-    for m in [&data["data_month"], &data["month"]]
-        .into_iter()
-        .chain(list(&data["optional_month"]).iter().rev())
-    {
-        if let Some(month) = number(m).filter(|m| (1..=12).contains(m))
-            && !result.months.contains(&(month as u8))
-        {
-            result.months.push(month as u8);
-        }
-    }
-    if key.currency != 0 {
-        let entries = list(&data["list"]);
-        result.more = entries.len() >= 100 && key.page < 1000;
-        let mut history = Group::new(if key.currency == 1 {
-            "原石收入明细"
-        } else {
-            "摩拉收入明细"
-        });
-        for entry in entries.iter().take(100) {
-            history.add(
-                string(&entry["action"]),
-                string(&entry["time"]),
-                string(&entry["num"]),
-            );
-        }
-        r.group(history);
-        if entries.is_empty() {
-            r.empty = Some("这一页没有收入记录，可切换月份或返回上一页。");
-        }
-        return r;
-    }
-    let month = &data["month_data"];
-    r.metric("当月原石", string(&month["current_primogems"]));
-    r.metric("当月摩拉", string(&month["current_mora"]));
-    r.metric("前月原石", string(&month["last_primogems"]));
-    r.metric("前月摩拉", string(&month["last_mora"]));
-    let mut income = Group::new("原石来源");
-    for entry in list(&month["group_by"]).iter().take(50) {
-        income.add(
-            string(&entry["action"]),
-            suffix(&entry["percent"], "%"),
-            string(&entry["num"]),
-        );
-        if let Some(row) = income.rows.last_mut() {
-            row.percent = number(&entry["percent"]);
-        }
-    }
-    r.group(income);
-    let day = &data["day_data"];
-    let mut recent = Group::new(join(["每日收入".into(), string(&data["date"])]));
-    for (title, now, prev) in [
-        ("原石", "current_primogems", "last_primogems"),
-        ("摩拉", "current_mora", "last_mora"),
-    ] {
-        if !day[now].is_null() {
-            let note = if day[prev].is_null() {
-                String::new()
-            } else {
-                format!("昨日 {}", string(&day[prev]))
-            };
-            recent.add(title, note, string(&day[now]));
-        }
-    }
-    r.group(recent);
     r
 }

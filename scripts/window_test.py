@@ -76,6 +76,40 @@ def resize_client(hwnd, width=1280, height=720):
         raise c.WinError()
 
 
+def toolbar(hwnd, target, games=6):
+    """定位侧栏、标题栏和游戏头像。首页用 home-game1，其他页面用 game1。"""
+    rect = w.RECT()
+    if not user.GetClientRect(hwnd, c.byref(rect)):
+        raise c.WinError()
+    width = rect.right
+    if target == 'game-settings':
+        return width - 62, rect.bottom - 62
+    if target == 'menu':
+        return 58, 27
+    tab = min(46, max(32, (rect.bottom - 347) // 8))
+    if target in ('settings', 'profile', 'web-login', 'cookie-login'):
+        account_top = 98 + 6 * tab
+        if target.endswith('-login'):
+            return 274, account_top + (24 if target == 'web-login' else 59)
+        return 45, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
+    if target.startswith(('game', 'home-game')):
+        home = target.startswith('home-')
+        slot = int(target.split('game')[-1])
+        # 超出一排时，数字对应当前可见的第几个头像。
+        pitch = 48 if home else 40
+        grid = 46 if games > 3 else 0
+        right = width - (36 if home else 28) - grid
+        room = width - (518 if home else 320) - grid
+        visible = games
+        if games > min(12, room // pitch):
+            visible = min(12, (room - 48) // pitch)
+            right -= 24
+        assert 1 <= slot <= visible, (target, visible)
+        return right - pitch // 2 - (visible - slot) * pitch, rect.bottom - (118 if home else 27)
+    tabs = ('home', 'album', 'gacha', 'battle', 'ledger', 'odes')
+    return 45, 73 + tabs.index(target) * (tab + 2) + tab // 2
+
+
 def click(hwnd, x, y):
     pt = (y << 16) | x
     for message, keys in [(0x200,0), (0x201,1), (0x202,0)]:
@@ -153,6 +187,11 @@ def run(opts):
                 choose(proc,step[5:])
             elif step.startswith('delay='):
                 time.sleep(float(step[6:]))
+            elif step.startswith('@'):
+                click(hwnd, *toolbar(hwnd, step[1:]))
+                # 移出侧栏，避免展开的文字遮住下一页的内容。
+                user.PostMessageW(hwnd, 0x200, 0, (310 << 16) | 8)
+                time.sleep(.25)
             elif ',' in step:
                 click(hwnd,*map(int,step.split(',')))
                 time.sleep(.25)

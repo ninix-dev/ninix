@@ -1,4 +1,4 @@
-use ninix_core::{GachaAccount, PoolAnalysis, rules, uigf};
+use ninix_core::{GachaAccount, PoolAnalysis, uigf};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -14,9 +14,7 @@ pub(super) fn timelines(account: &GachaAccount, pools: &[PoolAnalysis]) -> Vec<T
     let records = &account.records;
     let mut grouped: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, record) in records.iter().enumerate() {
-        let code = rules::rule_for(account.game, &record.pool)
-            .map_or(record.pool.as_str(), |rule| rule.code);
-        grouped.entry(code).or_default().push(index);
+        grouped.entry(&record.pool).or_default().push(index);
     }
     pools
         .iter()
@@ -39,7 +37,7 @@ pub(super) fn timelines(account: &GachaAccount, pools: &[PoolAnalysis]) -> Vec<T
             for index in indices {
                 timeline.since_four += 1;
                 timeline.four_scale = timeline.four_scale.max(timeline.since_four);
-                if records[index].analysis_rank(account.game) == 4 {
+                if records[index].rank == 4 {
                     timeline.four.push((index, timeline.since_four));
                     timeline.since_four = 0;
                 }
@@ -73,9 +71,12 @@ mod tests {
                 assert_eq!(history.four.len(), pool.four_stars);
                 let completed: usize = history.four.iter().map(|(_, interval)| interval).sum();
                 assert_eq!(completed + history.since_four, pool.total_pulls);
-                assert!(history.four.iter().all(|&(index, _)| {
-                    account.records[index].analysis_rank(account.game) == 4
-                }));
+                assert!(
+                    history
+                        .four
+                        .iter()
+                        .all(|&(index, _)| { account.records[index].rank == 4 })
+                );
             }
         }
     }

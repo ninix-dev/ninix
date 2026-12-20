@@ -12,10 +12,15 @@ pub(crate) enum Tab {
     Abyss,
     Theater,
     Onslaught,
+    Calendar,
+    Universe,
     Hall,
     Fiction,
     Shadow,
+    Peak,
+    Monthly,
     Shiyu,
+    Assault,
 }
 
 impl Tab {
@@ -23,8 +28,10 @@ impl Tab {
         use Tab::*;
         match game {
             GameId::Genshin => &[Overview, Notes, Diary, Abyss, Theater, Onslaught],
-            GameId::StarRail => &[Overview, Notes, Hall, Fiction, Shadow],
-            GameId::Zenless => &[Overview, Notes, Shiyu],
+            GameId::StarRail => &[
+                Overview, Notes, Calendar, Universe, Hall, Fiction, Shadow, Peak,
+            ],
+            GameId::Zenless => &[Overview, Notes, Monthly, Shiyu, Assault],
         }
     }
 
@@ -36,30 +43,51 @@ impl Tab {
             Self::Abyss => "深境螺旋",
             Self::Theater => "幻想真境剧诗",
             Self::Onslaught => "幽境危战",
+            Self::Calendar => "开拓月历",
+            Self::Universe => "模拟宇宙",
             Self::Hall => "忘却之庭",
             Self::Fiction => "虚构叙事",
             Self::Shadow => "末日幻影",
+            Self::Peak => "异相仲裁",
+            Self::Monthly => "绳网月报",
             Self::Shiyu => "式舆防卫战",
+            Self::Assault => "危局强袭战",
+        }
+    }
+
+    pub fn monthly(self) -> bool {
+        matches!(self, Self::Diary | Self::Calendar | Self::Monthly)
+    }
+
+    pub fn currencies(self) -> &'static [&'static str] {
+        match self {
+            Self::Diary => &["原石", "摩拉"],
+            Self::Calendar => &["星琼", "星轨票"],
+            Self::Monthly => &["菲林", "母带", "邦布券"],
+            _ => &[],
         }
     }
 
     pub fn scheduled(self) -> bool {
         matches!(
             self,
-            Self::Abyss | Self::Hall | Self::Fiction | Self::Shadow | Self::Shiyu
+            Self::Abyss | Self::Hall | Self::Fiction | Self::Shadow | Self::Shiyu | Self::Assault
         )
     }
 
     pub fn bundled(self) -> bool {
-        matches!(self, Self::Theater | Self::Onslaught)
+        matches!(
+            self,
+            Self::Theater | Self::Onslaught | Self::Universe | Self::Peak
+        )
     }
 }
 
-// 幻想真境剧诗和幽境危战的接口一次返回两期战绩。切换期数只更新显示内容，请求键保持不变。
+// 合并返回多期的玩法只切换显示内容。月报用 0 表示最新，札记用月号，其余月报用 YYYYMM。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Query {
     pub tab: Tab,
-    pub period: u8,
+    pub period: u32,
     pub currency: u8,
     pub page: u16,
 }
@@ -68,19 +96,31 @@ impl Query {
     pub fn new(tab: Tab) -> Self {
         Self {
             tab,
-            period: u8::from(tab.scheduled()),
+            period: u32::from(tab.scheduled()),
             currency: 0,
             page: 1,
         }
     }
 
     pub fn request(self) -> Request {
-        let schedule = self.period;
+        let schedule = u8::try_from(self.period).unwrap_or(u8::MAX);
         match self.tab {
             Tab::Overview => Request::Overview,
             Tab::Notes => Request::Notes,
-            Tab::Diary if self.currency == 0 => Request::MonthInfo { month: self.period },
+            Tab::Diary if self.currency == 0 => Request::MonthInfo { month: schedule },
             Tab::Diary => Request::MonthDetail {
+                month: schedule,
+                currency: self.currency,
+                page: self.page,
+            },
+            Tab::Calendar if self.currency == 0 => Request::Calendar { month: self.period },
+            Tab::Calendar => Request::CalendarDetail {
+                month: self.period,
+                currency: self.currency,
+                page: self.page,
+            },
+            Tab::Monthly if self.currency == 0 => Request::Monthly { month: self.period },
+            Tab::Monthly => Request::MonthlyDetail {
                 month: self.period,
                 currency: self.currency,
                 page: self.page,
@@ -88,10 +128,13 @@ impl Query {
             Tab::Abyss => Request::Abyss { schedule },
             Tab::Theater => Request::Theater,
             Tab::Onslaught => Request::Onslaught,
+            Tab::Universe => Request::Universe,
             Tab::Hall => Request::Hall { schedule },
             Tab::Fiction => Request::Fiction { schedule },
             Tab::Shadow => Request::Shadow { schedule },
+            Tab::Peak => Request::Peak,
             Tab::Shiyu => Request::Shiyu { schedule },
+            Tab::Assault => Request::Assault { schedule },
         }
     }
 }
@@ -102,7 +145,7 @@ impl Default for Query {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) struct Identity {
     pub game: GameId,
     pub uid: String,
@@ -132,15 +175,19 @@ impl Role {
             .unwrap_or(default)
     }
 
-    pub fn months(&self) -> Vec<u8> {
+    pub fn months(&self) -> Vec<u32> {
         let mut months = vec![];
-        if let Some(latest) = self.records.get(&Query::new(Tab::Diary)) {
+        if let Some((_, latest)) = self
+            .records
+            .iter()
+            .find(|(key, _)| key.tab.monthly() && key.period == 0 && key.currency == 0)
+        {
             months.extend_from_slice(&latest.months);
         }
         let mut known: Vec<_> = self
             .records
             .keys()
-            .filter(|key| key.tab == Tab::Diary && key.period != 0)
+            .filter(|key| key.tab.monthly() && key.period != 0)
             .map(|key| key.period)
             .collect();
         known.sort_unstable_by(|a, b| b.cmp(a));
@@ -151,13 +198,27 @@ impl Role {
         }
         months
     }
+
+    pub fn adjacent_pages(&self, query: Query) -> (Option<u16>, Option<u16>) {
+        let pages = self
+            .records
+            .keys()
+            .filter(|key| {
+                key.tab == query.tab && key.period == query.period && key.currency == query.currency
+            })
+            .map(|key| key.page);
+        let previous = pages.clone().filter(|&page| page < query.page).max();
+        let next = pages.filter(|&page| page > query.page).min();
+        (previous, next)
+    }
 }
 
 // 快照只缓存展示所需的数据，不保存 Cookie、完整接口响应或链接。
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub fetched: Option<DateTime<Local>>,
-    pub months: Vec<u8>,
+    pub icons: HashMap<String, String>,
+    pub months: Vec<u32>,
     pub reports: Vec<Report>,
     pub more: bool,
 }

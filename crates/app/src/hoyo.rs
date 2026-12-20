@@ -45,8 +45,7 @@ impl HistoryView for History {
 
     fn install(self, data: &crate::store::Data) -> Result<&Path> {
         if let Some(game) = data
-            .games
-            .get(data.selected)
+            .current()
             .filter(|g| cache::matches_install(&g.path, self))
         {
             return Ok(&game.path);
@@ -61,7 +60,7 @@ impl HistoryView for History {
             .with_context(|| format!("请先添加{title}的游戏主程序"))?;
         ensure!(
             installs.next().is_none(),
-            "有多个{title}安装，请在顶部选中要更新的游戏"
+            "有多个{title}安装，请在右下角选中要更新的游戏"
         );
         Ok(&first.path)
     }

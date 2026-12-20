@@ -7,7 +7,7 @@ pub enum Theme {
     #[serde(rename = "PhiLia093")]
     Philia093,
     Castorice,
-    Animula,
+    Furina,
     Shorekeeper,
     Miyabi,
     Aemeath,
@@ -91,7 +91,7 @@ const CASTORICE: Palette = Palette {
     ..LV_999
 };
 
-const ANIMULA: Palette = Palette {
+const FURINA: Palette = Palette {
     primary: 0x83abf5,
     secondary: 0xd4e4f8,
     accent: 0xc0cde3,
@@ -185,7 +185,7 @@ impl Theme {
         (Self::Lv999, "LV.999", "银狼·狼尊"),
         (Self::Philia093, "PhiLia093", "昔涟"),
         (Self::Castorice, "Castorice", "遐蝶"),
-        (Self::Animula, "Animula", "芙宁娜"),
+        (Self::Furina, "Furina", "芙宁娜"),
         (Self::Shorekeeper, "Shorekeeper", "守岸人"),
         (Self::Miyabi, "Miyabi", "星见雅"),
         (Self::Aemeath, "Aemeath", "爱弥斯"),
@@ -197,7 +197,7 @@ impl Theme {
             Self::Lv999 => &LV_999,
             Self::Philia093 => &PHILIA_093,
             Self::Castorice => &CASTORICE,
-            Self::Animula => &ANIMULA,
+            Self::Furina => &FURINA,
             Self::Shorekeeper => &SHOREKEEPER,
             Self::Miyabi => &MIYABI,
             Self::Aemeath => &AEMEATH,

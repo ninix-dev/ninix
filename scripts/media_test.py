@@ -31,7 +31,7 @@ def main():
         run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                             client=(1280, 720), delay=delay, steps=steps, open=[]))
 
-    def diff(a, b, box=(555, 137, 1190, 597)):
+    def diff(a, b, box=(555, 137, 1190, 520)):
         with Image.open(shots / f'{a}.png') as first, Image.open(shots / f'{b}.png') as second:
             assert first.size == second.size == (1280, 720), 'Use 100% scaling and a larger desktop'
             error = ImageChops.difference(first.crop(box), second.crop(box))
@@ -41,29 +41,30 @@ def main():
 
     wait = f'delay={args.delay}'
     session(args.delay, ['genshin', 'delay=1.1', 'genshin2', 'delay=1.4', 'genshin3',
-                         '27,127', 'delay=.6', 'gallery', 'delay=.75', 'gallery2',
-                         '27,215', 'delay=.4', 'battle', 'delay=.8', 'battle2',
-                         '27,83', 'delay=1.2', 'return', 'delay=.75', 'return2',
-                         '27,29', '215,187', 'delay=0.7', 'picture', 'delay=1', 'picture2',
-                         '27,127', 'delay=.6', 'poster-blur', 'delay=.6', 'poster-blur2', '27,83', 'delay=.45',
-                         '200,576', 'delay=.4', 'notice', '256,576', 'delay=.4', 'news',
-                         '140,30', wait, 'rail', 'delay=1.2', 'rail2',
-                         '191,30', wait, 'zzz', 'delay=1.2', 'zzz2',
-                         '88,31', 'delay=1', 'back', '28,689', 'delay=.4',
-                         '1160,396', 'delay=.4', 'offline-settings'])
+                         '@album', 'delay=.6', 'gallery', 'delay=.75', 'gallery2',
+                         '@battle', 'delay=.4', 'toolbox', 'delay=.8', 'toolbox2',
+                         '@ledger', 'delay=.4', 'ledger', 'delay=.8', 'ledger2',
+                         '@home', 'delay=1.2', 'return', 'delay=.75', 'return2',
+                         '@menu', '162,238', 'delay=0.7', 'picture', 'delay=1', 'picture2',
+                         '@album', 'delay=.6', 'poster-blur', 'delay=.6', 'poster-blur2', '@home', 'delay=.45',
+                         '340,592', 'delay=.4', 'notice', '386,592', 'delay=.4', 'news',
+                         '@home-game2', wait, 'rail', 'delay=1.2', 'rail2',
+                         '@home-game3', wait, 'zzz', 'delay=1.2', 'zzz2',
+                         '@home-game1', 'delay=1', 'back', '@settings', 'delay=.4',
+                         '1176,396', 'delay=.4', 'offline-settings'])
     prefs = json.loads((profile / 'appearance.json').read_text('utf-8'))
     assert prefs['modes'][games[0]['path']] == 'Picture' and prefs['offline']
     for key in ['genshin', 'rail', 'zzz']:
         assert diff(key, key+'2') > .2, 'No motion detected. Check VP9 support or increase --delay.'
     assert diff('return', 'return2') > .2
-    for page in ('gallery', 'battle'):
-        assert diff(page, page+'2', (285, 7, 1090, 47)) > .1, 'Blurred video stopped on '+page
+    for page in ('gallery', 'toolbox', 'ledger'):
+        assert diff(page, page+'2', (285, 55, 1090, 67)) > .1, 'Blurred video stopped on '+page
     assert diff('poster-blur', 'poster-blur2') == 0, 'Picture mode must remain static'
     assert diff('picture', 'picture2') == 0 and diff('picture', 'back') == 0
-    assert diff('notice', 'news', (124, 560, 485, 676)) > 2
+    assert diff('notice', 'news', (278, 578, 598, 682)) > 2
     cache = profile / 'feed'
     stamps = {path: path.stat().st_mtime_ns for path in cache.rglob('*') if path.is_file()}
-    session(2, ['offline', '140,30', 'delay=2', 'cached', 'delay=1', 'cached2', '27,29', '130,109', 'media'])
+    session(2, ['offline', '@home-game2', 'delay=2', 'cached', 'delay=1', 'cached2', '@menu', '114,160', 'media'])
     assert stamps == {path: path.stat().st_mtime_ns for path in cache.rglob('*') if path.is_file()}
     assert diff('picture', 'offline') == 0 and diff('cached', 'cached2') > .2
     print('Media checks passed. Captures:', shots)

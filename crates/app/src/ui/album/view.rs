@@ -6,7 +6,7 @@ const BAR: f32 = 32.;
 const FIRST_ROW: f32 = BAR + 10.;
 const OPTIONS: f32 = BAR + GAP;
 const DAY: f32 = 48.;
-const RADIUS: f32 = 4.;
+const RADIUS: f32 = 11.;
 const PHOTO_W: f32 = 206.;
 const PHOTO_H: f32 = 116.;
 
@@ -25,10 +25,10 @@ fn tool(cx: &Cx, event: Option<Event>, label: &'static str) -> Stateful<Div> {
     control
         .w(px(24. + 14. * label.chars().count() as f32))
         .h(px(BAR))
-        .rounded(px(5.))
-        .bg(rgba(0xffffff0e))
+        .rounded(px(9.))
+        .bg(rgba(0xffffff15))
         .border_1()
-        .border_color(rgba(0xffffff07))
+        .border_color(rgba(0xffffff1c))
         .child(text(label, 14., 0xffffff))
 }
 
@@ -138,7 +138,7 @@ impl Ninix {
         }
         let grid = Grid::layout(
             &gallery.index.days,
-            (width - 80. - 24.).max(1.),
+            width.max(1.),
             height,
             -f32::from(album.scroll.offset().y),
             gallery.multi,

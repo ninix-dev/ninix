@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod art;
+mod cutscenes;
+mod download;
 mod feed;
 mod game_login;
 mod hoyo;
@@ -24,7 +26,7 @@ use ninix_core::{AccountAnalysis, GachaAccount, GameId, PityInput, analysis, rul
 use std::{
     fs::{self, File},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use store::Library;
 
@@ -92,9 +94,17 @@ enum Counter {
     Copies,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    App,
+    Games,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Action {
-    Menu,
+    Download(ui::downloads::Event),
+    GameSettings(ui::game_settings::Event),
+    Menu(Menu),
     Profile(ui::battle::ProfileEvent),
     Go(Page),
     Album(ui::album::Event),
@@ -105,6 +115,8 @@ enum Action {
     Connect(Connect),
     Prompt(ui::connect::Event),
     ChangeGame(usize),
+    Preview(ninix_hoyo_sdk::catalog::LauncherGame),
+    BrowseGames(usize),
     Mode(Mode),
     Theme(theme::Theme),
     News(&'static str),
@@ -115,6 +127,7 @@ enum Action {
     Refresh,
     Offline,
     ExpandNews,
+    ToggleNews,
     Pick(Pick),
     ResetArt,
     Select(usize),
@@ -139,10 +152,13 @@ enum Action {
 }
 
 struct Ninix {
+    downloads: ui::downloads::Downloads,
     lib: Library,
     _lock: File,
     page: Page,
-    menu_open: bool,
+    menu: Option<Menu>,
+    game_strip_start: Option<usize>,
+    game_list_scroll: gpui::UniformListScrollHandle,
     hovered: Option<ui::motion::Hot>,
     theme_transition: Option<theme::Transition>,
     art: Art,
@@ -153,6 +169,7 @@ struct Ninix {
     battle: ui::battle::Battle,
     ledger: ui::ledger::Ledger,
     wish: ui::wish::Wish,
+    game_settings: Option<ui::game_settings::Dialog>,
     prompt: Option<ui::connect::Prompt>,
     signing_in: bool,
     stats: Vec<AccountAnalysis>,
@@ -179,10 +196,7 @@ fn fresh_plan(game: GameId) -> PityInput {
 
 impl Ninix {
     fn open() -> Result<Self> {
-        let dir = store::data_dir(
-            ["NINIX_DATA_DIR", "ANIMULA_DATA_DIR", "LUMEN_DATA_DIR"].map(std::env::var_os),
-            dirs::data_local_dir(),
-        )?;
+        let dir = store::data_dir(std::env::var_os("NINIX_DATA_DIR"), dirs::data_local_dir())?;
         Self::open_at(dir)
     }
 
@@ -196,8 +210,12 @@ impl Ninix {
             .write(true)
             .open(dir.join("session.lock"))?;
         lock.try_lock()
-            .context("数据目录已被占用，请检查 Ninix、Animula 或 Lumen 是否正在运行")?;
-        let lib = Library::open(dir)?;
+            .context("数据目录已被占用，请检查 Ninix 是否正在运行")?;
+        let mut lib = Library::open(dir)?;
+        let downloads = ui::downloads::Downloads::open(&lib.dir);
+        if lib.data.games.is_empty() {
+            lib.data.preview = Some(downloads.initial_game());
+        }
         let stats = analysis::analyses(&lib.data.accounts);
         let initial = lib
             .data
@@ -219,10 +237,13 @@ impl Ninix {
         let media = Media::open(&lib.dir);
         media.ui_theme().apply();
         let mut app = Self {
+            downloads,
             lib,
             _lock: lock,
             page: Page::Home,
-            menu_open: false,
+            menu: None,
+            game_strip_start: None,
+            game_list_scroll: gpui::UniformListScrollHandle::new(),
             hovered: None,
             theme_transition: None,
             art,
@@ -233,6 +254,7 @@ impl Ninix {
             battle,
             ledger: Default::default(),
             wish: Default::default(),
+            game_settings: None,
             prompt: None,
             signing_in: false,
             stats,
@@ -251,6 +273,9 @@ impl Ninix {
 
     fn switch_plan(&mut self, game: GameId) {
         if game != self.plan.game {
+            if self.lib.data.selected_game().is_none() {
+                self.battle.close_records();
+            }
             let next = self.plans.remove(&game).unwrap_or_else(|| fresh_plan(game));
             self.plans
                 .insert(self.plan.game, std::mem::replace(&mut self.plan, next));
@@ -258,7 +283,10 @@ impl Ninix {
     }
 
     fn follow_game(&mut self, cx: &mut Context<Self>) {
+        self.game_settings = None;
+        self.game_strip_start = None;
         self.hovered = None;
+        self.battle.close_records();
         self.wish.cancel();
         let current = self.lib.data.selected_game();
         if let Some(game) = current {
@@ -269,8 +297,14 @@ impl Ninix {
     }
 
     fn enter_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.menu_open = false;
+        self.game_settings = None;
+        self.menu = None;
         self.battle.close_profile();
+        if self.page == Page::Battle && page != self.page {
+            self.battle.leave_panel();
+        } else if self.page != page {
+            self.battle.clear_panel();
+        }
         if self.page == Page::Gacha && page != Page::Gacha {
             self.gacha_leave(cx);
         }
@@ -282,9 +316,11 @@ impl Ninix {
         }
         if self.page != page {
             self.notice = None;
-            self.hovered = None;
+            self.hovered = self.hovered.filter(|hot| *hot == ui::motion::Hot::Sidebar);
         }
         self.page = page;
+        self.game_strip_start = None;
+        self.downloads.close_dialog();
         match page {
             Page::Album => self.album_refresh(cx),
             Page::Gacha => self.gacha_enter(cx),
@@ -323,18 +359,28 @@ impl Ninix {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) -> Result<()> {
-        if !matches!(action, Action::Menu) {
-            self.menu_open = false;
+        if !matches!(action, Action::Menu(_)) {
+            self.menu = None;
         }
         if !matches!(action, Action::Profile(_)) {
             self.battle.close_profile();
+        }
+        if !matches!(action, Action::Battle(_) | Action::Dismiss) {
+            self.battle.dismiss_flyouts();
         }
         if !matches!(action, Action::Remove(_)) {
             self.removing = None;
         }
         match action {
-            Action::Menu => self.menu_open = !self.menu_open,
+            Action::Menu(menu) => {
+                self.menu = (self.menu != Some(menu)).then_some(menu);
+                if self.menu == Some(Menu::Games) {
+                    self.reveal_selected_game();
+                }
+            }
             Action::Profile(event) => self.profile_event(event, cx)?,
+            Action::Download(event) => self.download_event(event, cx)?,
+            Action::GameSettings(event) => self.game_settings_event(event, cx)?,
             Action::Go(page) => self.enter_page(page, cx),
             Action::Album(event) => self.album_event(event, cx)?,
             Action::Gacha(event) => self.gacha_event(event, cx)?,
@@ -368,6 +414,9 @@ impl Ninix {
             Action::Refresh => self.refresh_feed(true, cx),
             Action::Offline => {
                 self.toggle_offline(cx)?;
+                if self.media.offline() {
+                    self.downloads.pause();
+                }
                 self.wish.cancel();
                 self.battle.cancel_pending();
                 if !self.media.offline() {
@@ -378,12 +427,34 @@ impl Ninix {
                 }
             }
             Action::ExpandNews => self.media.expanded = !self.media.expanded,
+            Action::ToggleNews => self.media.toggle_news(&self.lib.dir)?,
             Action::ResetArt => {
                 self.lib.set_cover(None)?;
                 self.choose_mode(Mode::Video, cx)?;
                 self.message("已恢复默认背景", false, cx);
             }
+            Action::BrowseGames(first) => {
+                self.game_strip_start = Some(first);
+                self.hovered = None;
+            }
+            Action::Preview(game) => {
+                if let Some(i) = self
+                    .lib
+                    .data
+                    .games
+                    .iter()
+                    .position(|g| g.product() == Some(game))
+                {
+                    return self.act(Action::ChangeGame(i), cx);
+                }
+                if self.lib.data.preview != Some(game) {
+                    self.lib.data.preview = Some(game);
+                    self.follow_game(cx);
+                    self.enter_page(self.page, cx);
+                }
+            }
             Action::Select(i) | Action::ChangeGame(i) => {
+                self.game_strip_start = None;
                 ensure!(i < self.lib.data.games.len(), "游戏已移除");
                 let last = self.lib.data.selected;
                 self.lib.data.selected = i;
@@ -391,16 +462,23 @@ impl Ninix {
                     self.lib.data.selected = last;
                     return Err(e);
                 }
-                if last != i {
+                let changed = self.lib.data.preview.take().is_some() || last != i;
+                if changed {
                     self.follow_game(cx);
                 }
                 if matches!(action, Action::Select(_)) {
                     self.enter_page(Page::Home, cx);
-                } else if last != i {
+                } else if changed {
                     self.enter_page(self.page, cx);
                 }
             }
             Action::Launch(i) => {
+                if let Some(game) = self.lib.data.games.get(i) {
+                    ensure!(
+                        !self.downloads.blocks(&game.path),
+                        "请先完成当前游戏的下载任务"
+                    );
+                }
                 let login = self.battle.game_login(
                     &self.lib.dir,
                     self.lib.data.games.get(i),
@@ -416,8 +494,9 @@ impl Ninix {
                     let outcome = launch.wait().await;
                     let _ = this.update(cx, |app, cx| {
                         let tracking = app.lib.active();
-                        if let Err(e) = app.lib.finish_launch(outcome) {
-                            app.message(format!("{e:#}"), true, cx);
+                        match app.lib.finish_launch(outcome) {
+                            Ok(save) => Self::watch_save(save, cx),
+                            Err(e) => app.message(format!("{e:#}"), true, cx),
                         }
                         // 即使保存启动记录失败，已经启动的游戏仍需计时。
                         if !tracking && app.lib.active() {
@@ -435,9 +514,12 @@ impl Ninix {
             }
             Action::Remove(i) => self.removing = Some(i),
             Action::Confirm(i) => {
-                let changed = self.lib.data.selected == i;
+                let changed = self.lib.data.preview.is_none() && self.lib.data.selected == i;
                 self.lib.remove(i)?;
                 if changed {
+                    if self.lib.data.games.is_empty() {
+                        self.lib.data.preview = Some(self.downloads.initial_game());
+                    }
                     self.follow_game(cx);
                 }
                 self.message("已从游戏库移除，本地文件保留", false, cx);
@@ -503,17 +585,35 @@ impl Ninix {
         Ok(())
     }
 
+    fn watch_save(save: store::PendingSave, cx: &Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = save.wait().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.message(format!("游玩记录保存失败 · {e:#}"), true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn track(&self, cx: &Context<Self>) {
         // 只跟踪已启动的子进程，无需扫描系统进程。最后一款游戏退出后停止计时和定期重绘。
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                // Windows 定时器可能略早唤醒，越过整秒边界再更新按秒取整的计时器。
+                let due = Instant::now() + Duration::from_secs(1);
+                while let Some(delay) = due.checked_duration_since(Instant::now()) {
+                    cx.background_executor()
+                        .timer(delay.max(Duration::from_millis(1)))
+                        .await;
+                }
                 let active = this.update(cx, |app, cx| {
                     match app.lib.tick() {
-                        Ok(true) => cx.notify(),
+                        Ok(Some(save)) => Self::watch_save(save, cx),
                         Err(e) => app.message(format!("{e:#}"), true, cx),
-                        _ => (),
+                        Ok(None) => (),
                     }
+                    cx.notify();
                     app.lib.active()
                 });
                 if !matches!(active, Ok(true)) {
@@ -560,10 +660,17 @@ impl Ninix {
     }
 
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.prompt.is_some() {
+        if self.prompt.is_some() || self.game_settings.is_some() {
             return;
         }
         let kind = if path.is_dir() {
+            if self.downloads.choosing_folder() {
+                if let Err(e) = self.download_folder(&path, cx) {
+                    self.message(format!("{e:#}"), true, cx);
+                }
+                cx.notify();
+                return;
+            }
             Pick::Folder
         } else {
             match path
@@ -604,9 +711,19 @@ impl Ninix {
                     let _ = this.update(cx, |app, cx| {
                         let result = paths.and_then(|paths| {
                             let count = paths.len();
-                            let empty = app.lib.data.games.is_empty();
+                            let was_empty = app.lib.data.games.is_empty();
                             let added = app.lib.add_folder(paths)?;
-                            if empty {
+                            let preview = app.lib.data.preview;
+                            if let Some(i) = app
+                                .lib
+                                .data
+                                .games
+                                .iter()
+                                .position(|g| preview.is_some() && g.product() == preview)
+                            {
+                                app.act(Action::ChangeGame(i), cx)?;
+                            } else if was_empty && added != 0 {
+                                app.lib.data.preview = None;
                                 app.follow_game(cx);
                             }
                             app.enter_page(Page::Games, cx);
@@ -767,7 +884,7 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    cx.new(|cx| {
+                    let content = cx.new(|cx| {
                         app.setup_media(window, cx);
                         app.profile_avatar(cx);
                         // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
@@ -778,7 +895,8 @@ fn main() {
                             }
                         }
                         app
-                    })
+                    });
+                    cx.new(|_| ui::MainWindow(content))
                 },
             )
             .detach_and_log_err(cx);

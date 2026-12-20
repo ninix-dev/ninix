@@ -1,7 +1,7 @@
 use super::*;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
-fn date(v: &Value) -> Option<String> {
+pub(super) fn date(v: &Value) -> Option<String> {
     if let Some(seconds) = number(v) {
         let timestamp = DateTime::from_timestamp(seconds.try_into().ok()?, 0)?;
         return Some(
@@ -19,13 +19,18 @@ fn date(v: &Value) -> Option<String> {
     Some(day.format("%Y.%m.%d").to_string())
 }
 
-fn period(v: &Value) -> String {
+pub(super) fn period(v: &Value) -> String {
     let start = date(first(&[
         &v["start_date_time"],
         &v["start_time"],
         &v["begin_time"],
+        &v["schedule_begin"],
     ]));
-    let end = date(first(&[&v["end_date_time"], &v["end_time"]]));
+    let end = date(first(&[
+        &v["end_date_time"],
+        &v["end_time"],
+        &v["schedule_end"],
+    ]));
     let dates = if let (Some(start), Some(end)) = (start, end) {
         format!("{start} – {end}")
     } else {

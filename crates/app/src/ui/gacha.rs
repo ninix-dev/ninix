@@ -64,7 +64,7 @@ fn chevron(angle: f32) -> Svg {
 }
 
 fn compact(control: Stateful<Div>) -> Stateful<Div> {
-    control.h(px(32.)).px(px(11.)).rounded(px(5.))
+    control.h(px(32.)).px(px(11.)).rounded(px(9.))
 }
 
 fn column_width(width: f32, pools: usize) -> f32 {
@@ -108,7 +108,7 @@ fn distribution(pool: &PoolAnalysis, high: &str) -> Div {
                     div()
                         .w_full()
                         .h(px(3. + (value as f32 / max) * 72.))
-                        .rounded(px(5.))
+                        .rounded(px(9.))
                         .bg(if value > 0 {
                             fade(
                                 180.,
@@ -203,7 +203,7 @@ impl Ninix {
                 .size_full()
                 .gap(px(6.))
                 .px(px(10.))
-                .rounded(px(5.))
+                .rounded(px(9.))
                 .bg(rgba(tint(colors().accent, 0x26)))
                 .border_1()
                 .border_color(rgb(colors().border))
@@ -244,7 +244,7 @@ impl Ninix {
                         .w_full()
                         .h(px(34.))
                         .px(px(8.))
-                        .rounded(px(5.))
+                        .rounded(px(9.))
                         .when(active, |s| s.bg(rgb(colors().selection)))
                         .hover(|s| s.bg(rgb(colors().hover)))
                         .child(
@@ -268,7 +268,7 @@ impl Ninix {
                         .w_full()
                         .h(px(32.))
                         .px(px(8.))
-                        .rounded(px(5.))
+                        .rounded(px(9.))
                         .justify_start()
                         .hover(|s| s.bg(rgb(colors().hover)))
                         .child(text(label, 13., colors().text)),
@@ -301,7 +301,7 @@ impl Ninix {
                 head = head.child(
                     press(cx, Action::Gacha(Event::Shift(direction * step)))
                         .size(px(29.))
-                        .rounded(px(5.))
+                        .rounded(px(9.))
                         .bg(rgba(tint(colors().accent, 0x26)))
                         .hover(|s| s.bg(rgb(colors().hover)))
                         .tooltip(super::home::hint(if direction < 0. {

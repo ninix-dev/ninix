@@ -1,0 +1,783 @@
+use super::*;
+use crate::media::Mode;
+use gpui::{KeyDownEvent, Transformation, radians};
+
+pub(in crate::ui) fn size(n: u64) -> String {
+    let mib = n as f64 / 1048576.;
+    if n == 0 {
+        "0 B".into()
+    } else if mib >= 1024. {
+        format!("{:.2} GiB", mib / 1024.)
+    } else if mib < 1. {
+        format!("{:.0} KiB", mib * 1024.)
+    } else {
+        format!("{mib:.1} MiB")
+    }
+}
+
+fn tab(cx: &Cx, e: Event, label: impl Into<String>, active: bool) -> Stateful<Div> {
+    press(cx, action(e))
+        .px(px(15.))
+        .h(px(34.))
+        .rounded(px(10.))
+        .when(active, |s| s.bg(rgba(tint(colors().primary, 0x35))))
+        .when(!active, |s| s.hover(|s| s.bg(rgba(0xffffff14))))
+        .child(strong(
+            label,
+            14.,
+            if active {
+                colors().text
+            } else {
+                colors().subtle_text()
+            },
+        ))
+}
+
+fn tile() -> Div {
+    col()
+        .w_full()
+        .px(px(20.))
+        .py(px(16.))
+        .rounded(px(14.))
+        .bg(rgba(0xffffff0c))
+        .border_1()
+        .border_color(rgba(0xffffff1c))
+        .gap(px(12.))
+}
+
+impl Dialog {
+    pub(in crate::ui) fn render(
+        &self,
+        app: &Ninix,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        let supported = cutscenes::supported(&self.exe);
+        let name = &app.lib.data.games[app.lib.data.selected].name;
+        let header = row()
+            .w_full()
+            .h(px(74.))
+            .flex_none()
+            .gap(px(12.))
+            .child(app.game_icon(name, 38.))
+            .child(strong("游戏设置", 21., colors().text))
+            .child(
+                text(name, 14., colors().subtle_text())
+                    .truncate()
+                    .max_w(px(218.)),
+            )
+            .child(space())
+            .when(supported && !self.review && self.progress.is_none(), |s| {
+                s.child(
+                    row()
+                        .bg(rgba(0x00000028))
+                        .p(px(3.))
+                        .rounded(px(12.))
+                        .child(tab(cx, Event::Overview, "基本信息", !self.resources))
+                        .child(tab(cx, Event::Resources, "资源管理", self.resources)),
+                )
+            })
+            .when(self.progress.is_none(), |s| {
+                s.child(small(cx, action(Event::Close), "x"))
+            });
+        let body = if !self.resources {
+            self.overview(app, cx)
+        } else if let Some(lib) = &self.library {
+            self.resources(app, lib, cx)
+        } else {
+            col()
+                .flex_1()
+                .gap(px(16.))
+                .items_center()
+                .justify_center()
+                .child(icon("video", 36., colors().primary))
+                .child(strong("过往游戏资源", 18., colors().text))
+                .child(
+                    text(
+                        self.error
+                            .as_deref()
+                            .unwrap_or("正在核对本机清单和任务名称…"),
+                        14.,
+                        colors().subtle_text(),
+                    )
+                    .max_w(px(670.)),
+                )
+                .when(self.error.is_some(), |s| {
+                    s.child(button(
+                        cx,
+                        action(Event::Refresh),
+                        "refresh-cw",
+                        "重新扫描",
+                        false,
+                    ))
+                })
+        };
+        let bounds = window.viewport_size();
+        let poster = gpui::Bounds::new(gpui::point(px(0.), px(0.)), bounds);
+        // 弹窗直接复用海报的高斯模糊纹理，避免把首页控件和版本文案混入弹窗。
+        let dialog = home::frosted_panel(app.artwork(cx), poster, 1.)
+            .flex_col()
+            .items_stretch()
+            .id("game-settings")
+            .occlude()
+            .overflow_hidden()
+            .w(px(844.))
+            .h(px(if supported { 513. } else { 451. }))
+            .px(px(24.))
+            .pb(px(20.))
+            .shadow_lg()
+            .child(layer().rounded(px(R)).bg(fade(
+                135.,
+                tint(colors().surface, 0x4c),
+                tint(colors().background, 0x80),
+            )))
+            .child(header)
+            .child(divider())
+            .child(body)
+            .when_some(self.menu, |s, i| s.child(self.dropdown(cx, i)));
+        layer()
+            .id("game-settings-mask")
+            .flex()
+            .items_center()
+            .justify_center()
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    app.dispatch(action(Event::Close), cx);
+                }
+            }))
+            .child(
+                layer()
+                    .overflow_hidden()
+                    .opacity(0.32)
+                    .child(blurred_background(
+                        app.artwork(cx),
+                        bounds.width.into(),
+                        bounds.height.into(),
+                    )),
+            )
+            .child(
+                layer()
+                    .id("dismiss-game-settings")
+                    .bg(rgba(0x05071858))
+                    .occlude()
+                    .on_click(cx.listener(|app, _, _, cx| app.dispatch(action(Event::Close), cx))),
+            )
+            .child(motion::enter(dialog, "game-settings-in", 8., 160))
+    }
+
+    fn overview(&self, app: &Ninix, cx: &Cx) -> Div {
+        let i = app.lib.data.selected;
+        let game = &app.lib.data.games[i];
+        let path = game
+            .path
+            .parent()
+            .unwrap_or(&game.path)
+            .display()
+            .to_string();
+        let recent = game.last_played.as_deref().unwrap_or("尚未启动");
+        let mut modes = row().gap(px(8.));
+        if app.lib.data.launcher_game().is_some() {
+            for (mode, label) in [(Mode::Video, "官方视频"), (Mode::Picture, "官方图片")] {
+                modes = modes.child(chip(cx, Action::Mode(mode), label, app.mode() == mode));
+            }
+        }
+        if game.cover.is_some() {
+            modes = modes.child(chip(
+                cx,
+                Action::Mode(Mode::Local),
+                "自定义",
+                app.mode() == Mode::Local,
+            ));
+        }
+        let mut body = col()
+            .flex_1()
+            .pt(px(26.))
+            .gap(px(20.))
+            .child(
+                tile()
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(px(12.))
+                            .child(heading("folder-open", "安装目录", colors().primary))
+                            .child(space())
+                            .when(
+                                game.product().is_some_and(|id| app.downloads.released(id)),
+                                |s| {
+                                    s.child(button(
+                                        cx,
+                                        Action::Download(downloads::Event::Manage(i)),
+                                        "download",
+                                        "更新与预下载",
+                                        false,
+                                    ))
+                                },
+                            )
+                            .child(button(
+                                cx,
+                                Action::Reveal(i),
+                                "external-link",
+                                "打开目录",
+                                false,
+                            )),
+                    )
+                    .child(
+                        text(path, 14., colors().text)
+                            .truncate()
+                            .id("exe-path")
+                            .tooltip(home::hint(game.path.display().to_string())),
+                    )
+                    .child(
+                        row()
+                            .gap(px(28.))
+                            .child(subtitle(&format!(
+                                "累计游玩   {}",
+                                duration(app.lib.seconds(i))
+                            )))
+                            .child(subtitle(&format!("最近启动   {recent}"))),
+                    ),
+            )
+            .child(
+                tile().child(
+                    row()
+                        .gap(px(20.))
+                        .child(
+                            img(app.artwork(cx).poster.clone())
+                                .w(px(160.))
+                                .h(px(90.))
+                                .rounded(px(9.))
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .child(
+                            col()
+                                .gap(px(12.))
+                                .child(heading("image", "游戏背景", colors().primary))
+                                .child(modes),
+                        )
+                        .child(space())
+                        .child(button(
+                            cx,
+                            Action::Pick(Pick::Wallpaper),
+                            "image",
+                            "选择图片或视频",
+                            false,
+                        )),
+                ),
+            );
+        if cutscenes::supported(&self.exe) {
+            body = body.child(
+                tile().child(
+                    row()
+                        .gap(px(12.))
+                        .child(
+                            col()
+                                .gap(px(6.))
+                                .child(heading("video", "过往游戏资源", colors().primary))
+                                .child(subtitle(
+                                    "按版本、任务或主角选择过场动画，移除后可重新下载。",
+                                )),
+                        )
+                        .child(space())
+                        .child(button(
+                            cx,
+                            action(Event::Resources),
+                            "arrow-right",
+                            "管理资源",
+                            true,
+                        )),
+                ),
+            );
+        } else {
+            body = body.child(
+                row()
+                    .gap(px(8.))
+                    .child(icon("info", 16., colors().muted))
+                    .child(subtitle("过往游戏资源管理目前仅支持《原神》正式服。")),
+            );
+        }
+        body
+    }
+
+    fn resources(&self, app: &Ninix, lib: &Library, cx: &Cx) -> Div {
+        let mut installed = 0;
+        let mut total = 0;
+        let mut known = 0;
+        let mut missing = 0;
+        for m in &lib.movies {
+            total += m.asset.size;
+            if m.status == Status::Installed {
+                installed += m.asset.size;
+            }
+            if m.status == Status::Missing {
+                missing += 1;
+            }
+            if !m.label.version.is_empty() {
+                known += 1;
+            }
+        }
+        let remove = self.op == Operation::Remove;
+        let verb = if remove { "移除" } else { "恢复" };
+        let chosen = self.total(lib);
+        let count = self.selected.len();
+        if let Some(p) = &self.progress {
+            let cancelled = p.cancelled.load(Ordering::Relaxed);
+            return col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(20.))
+                .child(icon("video", 36., colors().primary))
+                .child(strong(
+                    if cancelled {
+                        "正在停止…"
+                    } else if remove {
+                        "正在校验并移除过场动画"
+                    } else {
+                        "正在从官方服务器恢复过场动画"
+                    },
+                    19.,
+                    colors().text,
+                ))
+                .child(
+                    col()
+                        .w(px(460.))
+                        .gap(px(12.))
+                        .child(meter(
+                            "resource-progress",
+                            p.bytes as usize,
+                            p.total as usize,
+                            colors().primary,
+                        ))
+                        .child(
+                            row()
+                                .child(subtitle(&format!("{count} 个文件")))
+                                .child(space())
+                                .child(subtitle(&format!("{} / {}", size(p.bytes), size(p.total)))),
+                        ),
+                )
+                .when(!cancelled, |s| {
+                    s.child(button(cx, action(Event::Cancel), "x", "停止", false))
+                });
+        }
+        if self.review {
+            let note = if remove {
+                "文件将直接从磁盘删除。未完成的剧情或其他账号可能需要这些动画，游戏更新或修复时也可能重新下载。"
+            } else {
+                "将从米哈游官方服务器下载当前版本的动画，按流量计费的网络可能产生费用。"
+            };
+            let list = col()
+                .id("selected-resources")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(2.))
+                .children(self.selected.iter().map(|&i| {
+                    let m = &lib.movies[i];
+                    row()
+                        .flex_none()
+                        .h(px(30.))
+                        .gap(px(10.))
+                        .child(text(m.asset.name(), 13., colors().text).flex_1().truncate())
+                        .child(text(size(m.asset.size), 13., colors().subtle_text()))
+                }));
+            return col()
+                .flex_1()
+                .min_h_0()
+                .pt(px(24.))
+                .gap(px(16.))
+                .child(strong(
+                    format!("确认{verb} {count} 个过场动画？"),
+                    21.,
+                    colors().text,
+                ))
+                .child(text(note, 14., colors().subtle_text()))
+                .child(tile().flex_1().min_h_0().child(list))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(px(10.))
+                        .child(strong(
+                            format!(
+                                "{} {}",
+                                if remove {
+                                    "预计释放"
+                                } else {
+                                    "需要空间"
+                                },
+                                size(chosen)
+                            ),
+                            16.,
+                            colors().text,
+                        ))
+                        .child(space())
+                        .child(
+                            button(
+                                cx,
+                                action(Event::Apply),
+                                if remove { "trash" } else { "refresh-cw" },
+                                &format!("确认{verb}"),
+                                true,
+                            )
+                            .when(remove, |s| {
+                                s.bg(rgb(colors().error)).border_color(rgb(colors().error))
+                            }),
+                        )
+                        .child(button(cx, action(Event::Cancel), "", "返回", false).w(px(112.))),
+                );
+        }
+        let mut filters = row()
+            .h(px(34.))
+            .w_full()
+            .gap(px(8.))
+            .flex_none()
+            .child(tab(
+                cx,
+                Event::Show(Operation::Remove),
+                format!("本地  {}", lib.movies.len() - missing),
+                remove,
+            ))
+            .child(tab(
+                cx,
+                Event::Show(Operation::Restore),
+                format!("待恢复  {missing}"),
+                !remove,
+            ))
+            .child(space());
+        if known > 0 {
+            for i in 0..3 {
+                filters = filters.child(
+                    press(cx, action(Event::Filter(i)))
+                        .w(px(124.))
+                        .h(px(32.))
+                        .px(px(10.))
+                        .gap(px(5.))
+                        .bg(rgba(0xffffff14))
+                        .rounded(px(9.))
+                        .hover(|s| s.bg(rgba(0xffffff24)))
+                        .child(
+                            text(&self.options[i][self.filters[i]], 13., colors().text)
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .child(
+                            icon("chevron-right", 14., colors().subtle_text()).with_transformation(
+                                Transformation::rotate(radians(std::f32::consts::FRAC_PI_2)),
+                            ),
+                        ),
+                );
+            }
+        }
+        let list = gpui::uniform_list(
+            format!("cutscenes-{:?}-{:?}", self.op, self.filters),
+            self.visible.len(),
+            cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
+                let Some(d) = app.game_settings.as_ref() else {
+                    return Vec::new();
+                };
+                let Some(lib) = &d.library else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|r| {
+                        let i = *d.visible.get(r)?;
+                        Some(movie_row(cx, &lib.movies[i], i, d.selected.contains(&i)))
+                    })
+                    .collect()
+            }),
+        )
+        .size_full();
+        let empty = if remove {
+            "没有符合条件的本地动画"
+        } else if missing == 0 && installed != total {
+            "本地文件大小异常，请使用官方启动器修复"
+        } else if missing == 0 {
+            "当前版本的过场动画已全部安装"
+        } else {
+            "没有符合条件的待恢复动画"
+        };
+        let rows = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(12.))
+            .bg(rgba(0x00000020))
+            .when(!self.visible.is_empty(), |s| s.child(list))
+            .when(self.visible.is_empty(), |s| {
+                s.flex()
+                    .items_center()
+                    .justify_center()
+                    .child(subtitle(empty))
+            });
+        let allowed = self.available(app, lib);
+        let desc = if !allowed && !remove && app.media.offline() {
+            "恢复需在左侧设置中启用联网"
+        } else if !allowed {
+            "请退出游戏后刷新清单"
+        } else if known == 0 {
+            "暂无任务名称，按本地文件名显示"
+        } else if known < lib.movies.len() {
+            "部分动画仅显示文件名"
+        } else {
+            "过场动画"
+        };
+        let footer = row()
+            .h(px(38.))
+            .flex_none()
+            .gap(px(12.))
+            .w_full()
+            .child(button(
+                cx,
+                action(Event::ToggleVisible),
+                "",
+                if count == 0 {
+                    "全选当前列表"
+                } else {
+                    "清空选择"
+                },
+                false,
+            ))
+            .child(subtitle(&format!(
+                "已选 {count} / {} 项",
+                self.visible.len()
+            )))
+            .child(space())
+            .child(strong(
+                format!(
+                    "{} {}",
+                    if remove {
+                        "预计释放"
+                    } else {
+                        "需要空间"
+                    },
+                    size(chosen)
+                ),
+                14.,
+                colors().text,
+            ))
+            .when(count > 0 && allowed, |s| {
+                s.child(
+                    button(
+                        cx,
+                        action(Event::Review),
+                        if remove { "trash" } else { "refresh-cw" },
+                        &format!("{verb}所选"),
+                        true,
+                    )
+                    .w(px(112.))
+                    .h(px(36.)),
+                )
+            })
+            .when(count == 0 || !allowed, |s| {
+                s.child(
+                    row()
+                        .w(px(112.))
+                        .h(px(36.))
+                        .rounded(px(9.))
+                        .bg(rgba(0xffffff12))
+                        .justify_center()
+                        .child(text(format!("{verb}所选"), 14., colors().muted)),
+                )
+            });
+        col()
+            .flex_1()
+            .min_h_0()
+            .pt(px(14.))
+            .gap(px(12.))
+            .child(
+                row()
+                    .w_full()
+                    .gap(px(12.))
+                    .h(px(44.))
+                    .flex_none()
+                    .child(
+                        col()
+                            .gap(px(2.))
+                            .child(strong("过往游戏资源", 18., colors().text))
+                            .child(text(
+                                format!("{}    ·    {desc}", lib.install.version),
+                                12.,
+                                if !allowed {
+                                    colors().warning
+                                } else {
+                                    colors().subtle_text()
+                                },
+                            )),
+                    )
+                    .child(space())
+                    .child(
+                        col()
+                            .gap(px(8.))
+                            .w(px(238.))
+                            .child(
+                                row()
+                                    .w_full()
+                                    .child(subtitle("已安装"))
+                                    .child(space())
+                                    .child(num(
+                                        format!("{}  /  {}", size(installed), size(total)),
+                                        14.,
+                                        colors().text,
+                                    )),
+                            )
+                            .child(meter(
+                                "movie-size",
+                                installed as usize,
+                                total as usize,
+                                colors().primary,
+                            )),
+                    )
+                    .child(
+                        small(cx, action(Event::Refresh), "refresh-cw")
+                            .tooltip(home::hint("重新扫描")),
+                    ),
+            )
+            .child(filters)
+            .child(rows)
+            .child(footer)
+    }
+
+    fn dropdown(&self, cx: &Cx, i: usize) -> Div {
+        let menu = col()
+            .id(("resource-filter", i))
+            .absolute()
+            .right(px(24. + (2 - i) as f32 * 132.))
+            .top(px(184.))
+            .max_h(px(274.))
+            .w(px(143.))
+            .overflow_y_scroll()
+            .occlude()
+            .rounded(px(12.))
+            .shadow_lg()
+            .bg(rgb(colors().elevated))
+            .p(px(5.))
+            .gap(px(2.))
+            .border_1()
+            .border_color(rgba(0xffffff20))
+            .children(self.options[i].iter().enumerate().map(|(n, name)| {
+                press(cx, action(Event::Choose(n)))
+                    .w_full()
+                    .h(px(31.))
+                    .rounded(px(7.))
+                    .px(px(10.))
+                    .when(n == self.filters[i], |s| s.bg(rgb(colors().selection)))
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .child(text(name, 13., colors().text).flex_1().truncate())
+                    .when(n == self.filters[i], |s| {
+                        s.child(icon("check", 15., colors().primary))
+                    })
+            }));
+        layer()
+            .child(
+                layer().id("close-resource-filter").occlude().on_click(
+                    cx.listener(|app, _, _, cx| app.dispatch(action(Event::HideMenu), cx)),
+                ),
+            )
+            .child(menu)
+    }
+}
+
+fn movie_row(cx: &Cx, m: &Movie, i: usize, checked: bool) -> Stateful<Div> {
+    let label = &m.label;
+    let changed = m.status == Status::Changed;
+    let title = if label.quest.is_empty() {
+        m.asset.name()
+    } else {
+        &label.quest
+    };
+    let detail = [&label.category, &label.chapter, &label.act]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    let line = if changed {
+        "文件异常，已跳过"
+    } else if detail.is_empty() {
+        "本地安装清单"
+    } else {
+        &detail
+    };
+    let check = row()
+        .size(px(17.))
+        .justify_center()
+        .rounded(px(5.))
+        .flex_none()
+        .border_1()
+        .border_color(rgba(0xffffff58))
+        .when(checked, |s| {
+            s.bg(rgb(colors().primary))
+                .border_color(rgb(colors().primary))
+                .child(icon("check", 13., colors().on_primary()))
+        });
+    row()
+        .id(("movie-row", i))
+        .w_full()
+        .h(px(50.))
+        .gap(px(15.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(rgba(0xffffff0e))
+        .tooltip(home::hint(format!("{}\n{}", m.asset.name(), line)))
+        .when(!changed, |s| {
+            s.cursor_pointer()
+                .hover(|s| s.bg(rgba(0xffffff10)))
+                .on_click(
+                    cx.listener(move |app, _, _, cx| app.dispatch(action(Event::Toggle(i)), cx)),
+                )
+        })
+        .when(checked, |s| s.bg(rgba(tint(colors().primary, 0x24))))
+        .child(check)
+        .child(
+            num(
+                if label.version.is_empty() {
+                    "—"
+                } else {
+                    &label.version
+                },
+                14.,
+                colors().secondary,
+            )
+            .w(px(38.)),
+        )
+        .child(
+            col()
+                .min_w_0()
+                .flex_1()
+                .gap(px(2.))
+                .child(strong(title, 14., colors().text).truncate())
+                .child(
+                    text(
+                        line,
+                        12.,
+                        if changed {
+                            colors().warning
+                        } else {
+                            colors().subtle_text()
+                        },
+                    )
+                    .truncate(),
+                ),
+        )
+        .child(
+            text(
+                label.character.as_deref().unwrap_or(""),
+                13.,
+                colors().subtle_text(),
+            )
+            .w(px(52.))
+            .text_center()
+            .truncate(),
+        )
+        .child(
+            num(size(m.asset.size), 14., colors().text)
+                .w(px(93.))
+                .text_right(),
+        )
+}

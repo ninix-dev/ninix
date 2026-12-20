@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::rules::{GameId, hard_pity, normalize_pool, pool_label, rules};
+use crate::rules::{GameId, hard_pity, pool_label, rules};
 use crate::uigf::{GachaAccount, PullRecord, record_order};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,7 +31,6 @@ pub struct PoolAnalysis {
     pub total_pulls: usize,
     pub five_stars: usize,
     pub four_stars: usize,
-    #[serde(default)]
     pub unknown_ranks: usize,
     pub current_pity: usize,
     pub average_five: Option<f64>,
@@ -50,7 +49,6 @@ pub struct AccountAnalysis {
     pub total_pulls: usize,
     pub five_stars: usize,
     pub four_stars: usize,
-    #[serde(default)]
     pub unknown_ranks: usize,
     pub average_five: Option<f64>,
     pub pools: Vec<PoolAnalysis>,
@@ -59,10 +57,7 @@ pub struct AccountAnalysis {
 pub fn analyze_account(account: &GachaAccount) -> AccountAnalysis {
     let mut grouped: BTreeMap<&str, Vec<&PullRecord>> = BTreeMap::new();
     for record in &account.records {
-        grouped
-            .entry(normalize_pool(account.game, &record.pool))
-            .or_default()
-            .push(record);
+        grouped.entry(&record.pool).or_default().push(record);
     }
 
     let mut pools = Vec::with_capacity(grouped.len());
@@ -109,7 +104,7 @@ fn analyze_pool(game: GameId, pool: &str, records: &[&PullRecord]) -> PoolAnalys
 
     for (index, record) in records.iter().enumerate() {
         since_five += 1;
-        match record.analysis_rank(game) {
+        match record.rank {
             5 => {
                 five_history.push(FiveStarEntry {
                     name: record.name.clone(),

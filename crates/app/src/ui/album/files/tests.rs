@@ -31,14 +31,21 @@ impl Drop for Temp {
 fn follows_the_selected_installation_and_preserves_both_same_named_shots() -> Result<()> {
     let Temp(ref dir) = Temp::new()?;
     for (exe, game, relative) in [
-        ("YuanShen.exe", GameId::Genshin, "ScreenShot"),
-        ("GenshinImpact.exe", GameId::Genshin, "ScreenShot"),
+        ("YuanShen.exe", LauncherGame::Genshin, "ScreenShot"),
+        ("GenshinImpact.exe", LauncherGame::Genshin, "ScreenShot"),
         (
             "StarRail.exe",
-            GameId::StarRail,
+            LauncherGame::StarRail,
             "StarRail_Data/ScreenShots",
         ),
-        ("ZenlessZoneZero.exe", GameId::Zenless, "ScreenShot"),
+        ("ZenlessZoneZero.exe", LauncherGame::Zenless, "ScreenShot"),
+        ("BH3.exe", LauncherGame::Honkai3, "ScreenShot"),
+        ("PetitPlanet.exe", LauncherGame::PetitPlanet, "PhotoAlbum"),
+        (
+            "NexusAnima.exe",
+            LauncherGame::NexusAnima,
+            "NexusAnima_Data/Screenshots",
+        ),
     ] {
         let root = dir.join(format!("{exe}-install"));
         let folder = root.join(relative);
@@ -64,7 +71,7 @@ fn follows_the_selected_installation_and_preserves_both_same_named_shots() -> Re
         File::create_new(extra.join(name))?;
     }
     fs::create_dir(extra.join("ignored.png"))?;
-    let game = Some(GameId::Genshin);
+    let game = Some(LauncherGame::Genshin);
     update_folder(dir, &a, game, &extra, true)?;
     assert!(update_folder(dir, &a, game, &extra.join("."), true).is_err());
     let album = scan(dir, &a, game);
@@ -101,7 +108,7 @@ fn parses_capture_time_before_falling_back_to_file_metadata() {
 fn corrupt_config_is_preserved_and_builtin_folder_still_works() -> Result<()> {
     let Temp(ref dir) = Temp::new()?;
     let exe = dir.join("StarRail.exe");
-    let game = Some(GameId::StarRail);
+    let game = Some(LauncherGame::StarRail);
     let folder = default_folder(&exe, game).unwrap();
     assert!(!scan(dir, &exe, game).folders[0].available);
     assert!(!folder.exists());

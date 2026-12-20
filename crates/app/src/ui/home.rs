@@ -1,14 +1,20 @@
 use super::*;
 use crate::media::Mode;
-use gpui::ImageSource;
+use gpui::{Bounds, ImageSource, Pixels, Transformation, canvas, point, radians, size};
 use motion::Hot;
 
-const RAIL: f32 = 56.;
-const TOP: f32 = 54.;
-const EDGE: f32 = 40.;
-const NEWS_WIDTH: f32 = 380.;
-const LAUNCH_HEIGHT: f32 = 44.;
-const LAUNCH_WIDTH: f32 = 180.;
+use super::navigation::{FOOTER, SIDE, TOP};
+
+const EDGE: f32 = 28.;
+pub(super) const LAUNCH_HEIGHT: f32 = 44.;
+pub(super) const LAUNCH_WIDTH: f32 = 188.;
+const LAUNCH_GAP: f32 = 12.;
+const NEWS_ROW: f32 = 25.;
+const NEWS_HEADER: f32 = 29.;
+const NEWS_PADDING: f32 = 10.;
+const MAX_POSTS: usize = 6;
+pub(super) const EXPANDED_NEWS: f32 =
+    EDGE + 2. * NEWS_PADDING + NEWS_HEADER + NEWS_ROW * MAX_POSTS as f32;
 
 fn session_clock(seconds: u64) -> String {
     format!(
@@ -26,7 +32,7 @@ fn process_hint(session: &crate::store::Session) -> Div {
         .h(px(43.))
         .px(px(16.))
         .rounded(px(10.))
-        .bg(rgba(0x141821bb))
+        .bg(rgba(0x141821f2))
         .font_family("Segoe UI")
         .whitespace_nowrap()
         .child(
@@ -39,8 +45,8 @@ fn process_hint(session: &crate::store::Session) -> Div {
         });
     row()
         .absolute()
-        .bottom(px(LAUNCH_HEIGHT + 4.))
-        .left(px((LAUNCH_WIDTH - 260.) / 2.))
+        .bottom(px(110.))
+        .right_0()
         .w(px(260.))
         .justify_center()
         .child(motion::enter(info, "process-info", 6., 130))
@@ -68,79 +74,6 @@ pub(super) fn hint(
     move |_, cx| cx.new(|_| Hint(label.clone())).into()
 }
 
-fn rail_item(app: &Ninix, cx: &Cx, page: Page, glyph: &str, label: &str) -> Stateful<Div> {
-    let active = app.page == page;
-    let hot = Hot::Rail(page);
-    let hovered = app.hovered == Some(hot);
-    press_named(cx, Action::Go(page), "rail")
-        .relative()
-        .tooltip(hint(label))
-        .on_hover(hot.watch(cx))
-        .w(px(48.))
-        .h(px(40.))
-        .rounded(px(5.))
-        .child(layer().rounded(px(5.)).bg(rgba(0xffffff14)).with_spring(
-            "rail-fill",
-            motion::spring(if active {
-                1.
-            } else if hovered {
-                0.55
-            } else {
-                0.
-            }),
-            |s, v| s.opacity(v.clamp(0., 1.)),
-        ))
-        .when(active, |s| {
-            s.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(rgb(colors().primary))
-                    .with_animation("rail-accent", motion::ease(205), |s, t| {
-                        s.h(px(3. + 13. * t)).opacity(t)
-                    }),
-            )
-        })
-        .child(icon(glyph, 17., 0xffffff).with_spring(
-            "rail-glyph",
-            motion::spring(if hovered { 1. } else { 0. }),
-            |s, t| s.size(px(17. + 2. * t)),
-        ))
-}
-
-fn controls(window: &Window) -> Div {
-    let mut group = row().h(px(48.)).flex_none().self_start();
-    for (name, area) in [
-        ("minus", WindowControlArea::Min),
-        (
-            if window.is_maximized() {
-                "copy"
-            } else {
-                "square"
-            },
-            WindowControlArea::Max,
-        ),
-        ("x", WindowControlArea::Close),
-    ] {
-        group = group.child(
-            row()
-                .id(name)
-                .size(px(48.))
-                .justify_center()
-                .window_control_area(area)
-                .hover(move |s| s.bg(rgba(if name == "x" { 0xc42b1cff } else { 0xffffff1a })))
-                .child(icon(
-                    name,
-                    if name == "square" { 12. } else { 15. },
-                    0xffffff,
-                )),
-        );
-    }
-    group
-}
-
 fn backdrop(source: impl Into<ImageSource>) -> gpui::Img {
     img(source)
         .absolute()
@@ -150,272 +83,93 @@ fn backdrop(source: impl Into<ImageSource>) -> gpui::Img {
         .object_fit(ObjectFit::Cover)
 }
 
-impl Ninix {
-    fn sidebar(&self, cx: &Cx, width: f32, height: f32) -> Div {
-        let mut rail = col()
-            .relative()
-            .flex_none()
-            .h_full()
-            .w(px(RAIL))
-            .overflow_hidden()
-            .items_center()
-            .pr(px(2.))
-            .pt(px(9.))
-            .pb(px(3.))
-            .gap(px(4.))
-            .when(self.page == Page::Home, |s| {
-                s.child(blurred_background(self, width, height))
-            })
-            .child(
-                press(cx, Action::Menu)
-                    .size(px(40.))
-                    .mb(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgba(0xffffff12))
-                    .hover(|s| s.bg(rgba(0xffffff24)))
-                    .tooltip(hint("游戏库、工具箱与游戏背景"))
-                    .child(icon(
-                        "apps",
-                        21.,
-                        if self.menu_open
-                            || matches!(self.page, Page::Games | Page::Tools | Page::Background)
-                        {
-                            colors().primary
-                        } else {
-                            0xffffff
-                        },
-                    )),
-            );
-        for (page, glyph, label) in [
-            (Page::Home, "house", "首页"),
-            (Page::Album, "image", "游戏截图"),
-            (Page::Gacha, "sparkles", "抽卡记录"),
-            (Page::Battle, "trophy", "战绩与实时便笺"),
-            (Page::Ledger, "ledger", "账号记录"),
-            (Page::Beyond, "beyond", "千星奇域颂愿"),
-        ] {
-            rail = rail.child(rail_item(self, cx, page, glyph, label));
-        }
-        let profile = if self.battle.connected() {
-            self.battle.profile_image()
-        } else {
-            self.battle.portrait(self.lib.data.selected_game())
-        };
-        rail.child(space())
-            .child(
-                press_named(
-                    cx,
-                    Action::Profile(super::battle::ProfileEvent::Open),
-                    "profile",
-                )
-                .size(px(32.))
-                .mb(px(8.))
-                .rounded_full()
-                .overflow_hidden()
-                .bg(rgba(0xffffff15))
+// 与清晰海报使用相同的缩放和偏移。直接从已模糊的同一帧裁出圆角区域，
+// 各面板共用纹理，展开公告或缩放窗口时无需重新做高斯卷积。
+pub(super) fn frosted_panel(art: &crate::Art, poster: Bounds<Pixels>, blur_opacity: f32) -> Div {
+    frosted(art, poster, blur_opacity, R)
+}
+
+fn frosted(art: &crate::Art, poster: Bounds<Pixels>, blur_opacity: f32, radius: f32) -> Div {
+    let image = art.ambient.clone();
+    let rect = ObjectFit::Cover.get_bounds(poster, image.size(0));
+    let blur = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let _ = window.paint_image(bounds, rect, px(radius).into(), image, 0, false);
+        },
+    );
+    row()
+        .relative()
+        .rounded(px(radius))
+        .shadow_md()
+        .child(layer().opacity(blur_opacity).child(blur.size_full()))
+        .child(
+            layer()
+                .rounded(px(radius))
+                .bg(fade(155., 0x10172d38, 0x090f2560))
                 .border_1()
-                .border_color(rgba(0xffffff9a))
-                .hover(|s| s.border_color(rgb(colors().primary)))
-                .tooltip(hint(if self.battle.connected() {
-                    "管理米游社账号"
-                } else {
-                    "连接米游社 · 战绩与便笺"
-                }))
-                .child(match profile {
-                    Some(portrait) => img(portrait.clone())
-                        .size_full()
-                        .rounded_full()
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
-                    None if self.battle.connected() => {
-                        self.battle.profile_initial(16.).into_any_element()
-                    }
-                    None => icon("user", 18., 0xffffff).into_any_element(),
-                }),
-            )
-            .child(rail_item(self, cx, Page::Settings, "settings", "设置"))
-    }
+                .border_color(rgba(0xffffff50)),
+        )
+}
 
-    fn topbar(&self, window: &Window, cx: &Cx, compact: bool) -> Div {
-        let mut bar = row()
-            .w_full()
-            .h(px(TOP))
-            .pl(px(11.))
-            .flex_none()
-            .gap(px(10.));
-        if !self.lib.data.games.is_empty() {
-            let data = &self.lib.data;
-            let limit = if compact { 7 } else { 10 };
-            let first = (data.selected + 1).saturating_sub(limit);
-            for (i, game) in data.games.iter().enumerate().skip(first).take(limit) {
-                let active = data.selected == i;
-                let hot = Hot::Avatar(i);
-                let mut avatar = press_named(cx, Action::ChangeGame(i), "top-game")
-                    .on_hover(hot.watch(cx))
-                    .tooltip(hint(&game.name))
-                    .mt(px(6.))
-                    .size(px(40.))
-                    .rounded(px(8.))
-                    .bg(rgba(0xffffff16));
-                let graphic = self
-                    .media
-                    .feeds
-                    .values()
-                    .flat_map(|feed| feed.icons.iter())
-                    .find(|(g, _)| g.title() == game.name);
-                if let Some((_, path)) = graphic {
-                    avatar = avatar.child(
-                        img(path.clone())
-                            .size(px(40.))
-                            .rounded(px(8.))
-                            .object_fit(ObjectFit::Cover),
-                    );
-                } else {
-                    avatar = avatar.child(strong(
-                        game.name.chars().next().unwrap_or('游').to_string(),
-                        18.,
-                        if active {
-                            colors().primary
-                        } else {
-                            colors().text
-                        },
-                    ));
-                }
-                let hovered = self.hovered == Some(hot);
-                bar = bar.child(avatar.with_spring(
-                    ("avatar", i),
-                    motion::spring(if hovered || active { 1. } else { 0. }),
-                    |s, t| s.opacity(0.56 + 0.44 * t.clamp(0., 1.)),
-                ));
-            }
-        } else {
-            bar = bar.child(
-                press_named(cx, Action::Go(Page::Games), "empty-library")
-                    .size(px(40.))
-                    .mt(px(6.))
-                    .rounded(px(8.))
-                    .bg(rgba(0xffffff12))
-                    .hover(|s| s.bg(rgba(0xffffff25)))
-                    .tooltip(hint("添加游戏"))
-                    .child(icon("plus", 18., 0xffffff)),
+fn chevron(up: bool) -> impl IntoElement {
+    let angle = std::f32::consts::FRAC_PI_2;
+    icon("chevron-right", 16., 0xffffff).with_transformation(Transformation::rotate(radians(
+        if up { -angle } else { angle },
+    )))
+}
+
+impl Ninix {
+    fn news(&self, cx: &Cx, panel: Div) -> Div {
+        if self.media.news_collapsed() {
+            return panel.child(
+                press(cx, Action::ToggleNews)
+                    .h(px(42.))
+                    .px(px(14.))
+                    .gap(px(8.))
+                    .rounded(px(R))
+                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                    .tooltip(hint("显示轮播和公告"))
+                    .child(icon("news", 17., 0xffffff))
+                    .child(strong("公告", 14., 0xffffff))
+                    .child(chevron(true)),
             );
         }
-        bar = bar.child(
-            space()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
-        );
-        bar.child(controls(window))
-    }
-
-    fn app_menu(&self, cx: &Cx) -> Div {
-        let mut items = col()
-            .id("apps-menu")
-            .occlude()
-            .p(px(6.))
-            .gap(px(2.))
-            .w(px(208.))
-            .rounded(px(10.))
-            .bg(rgba(0x191a20f5))
-            .shadow_lg();
-        for (page, glyph, label) in [
-            (Page::Games, "gamepad-2", "游戏库"),
-            (Page::Tools, "wrench", "工具箱"),
-            (Page::Background, "video", "游戏背景"),
-        ] {
-            items = items.child(
-                press_named(cx, Action::Go(page), "apps")
-                    .justify_start()
-                    .px(px(12.))
-                    .gap(px(10.))
-                    .h(px(36.))
-                    .rounded(px(5.))
-                    .when(self.page == page, |s| s.bg(rgba(0xffffff15)))
-                    .hover(|s| s.bg(rgba(0xffffff24)))
-                    .child(icon(glyph, 17., colors().text))
-                    .child(text(label, 14., colors().text)),
-            );
-        }
-        if self.lib.data.selected_game().is_some() {
-            items = items.child(
-                press(cx, Action::Refresh)
-                    .justify_start()
-                    .px(px(12.))
-                    .gap(px(10.))
-                    .h(px(36.))
-                    .rounded(px(5.))
-                    .hover(|s| s.bg(rgba(0xffffff24)))
-                    .child(icon("refresh-cw", 17., colors().text))
-                    .child(text("刷新公告与背景", 14., colors().text)),
-            );
-            let mut switch = row().gap(px(4.)).mt(px(4.));
-            for (mode, glyph, label) in [
-                (Mode::Video, "video", "视频"),
-                (Mode::Picture, "image", "图片"),
-            ] {
-                let active = self.mode() == mode;
-                let color = if active {
-                    colors().on_primary()
-                } else {
-                    colors().text
-                };
-                switch = switch.child(
-                    press_named(cx, Action::Mode(mode), "quick")
-                        .gap(px(5.))
-                        .w(px(96.))
-                        .h(px(32.))
-                        .rounded(px(5.))
-                        .when(active, |s| s.bg(rgb(colors().primary)))
-                        .when(!active, |s| s.hover(|s| s.bg(rgb(colors().hover))))
-                        .child(icon(glyph, 14., color))
-                        .child(strong(label, 12., color)),
-                );
-            }
-            items = items.child(switch);
-        }
-        layer()
-            .child(
-                layer()
-                    .id("close-menu")
-                    .occlude()
-                    .on_click(cx.listener(|app, _, _, cx| app.dispatch(Action::Menu, cx))),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(59.))
-                    .top(px(9.))
-                    .child(motion::enter(items, "apps-in", 5., 145)),
-            )
-    }
-
-    fn news(&self, cx: &Cx, viewport: [f32; 2], left: f32) -> Div {
-        let bottom = viewport[1] - EDGE;
-        let sample = |x, y| {
-            tint(
-                self.artwork().glass_color(viewport, [left + x, bottom - y]),
-                0xf2,
-            )
-        };
         let feed = self.current_feed();
-        let game = self.lib.data.selected_game();
+        let game = self.lib.data.launcher_game();
         let busy = game.is_some_and(|g| self.media.refreshing.contains(&g));
         let offline = self.media.offline() || game.is_some_and(|g| self.media.failed.contains(&g));
-        let mut card = col()
-            .relative()
-            .w(px(NEWS_WIDTH))
-            .flex_none()
-            .rounded(px(8.))
-            .shadow_md()
-            .overflow_hidden()
-            .bg(fade(155., sample(0., 204.), sample(NEWS_WIDTH, 0.)));
+        if feed.is_none_or(|f| f.banners.is_empty() && f.posts.is_empty()) {
+            let label = if busy {
+                "正在获取官方内容…"
+            } else if offline {
+                "暂无公告缓存"
+            } else {
+                "暂无公告"
+            };
+            return panel
+                .h(px(42.))
+                .px(px(14.))
+                .gap(px(8.))
+                .child(icon("news", 17., 0xffffff))
+                .child(text(label, 14., 0xffffff));
+        }
         let banners = feed.map_or(&[][..], |f| &f.banners[..]);
-        if let Some(b) = banners.get(self.media.slide) {
+        let banner = banners.get(self.media.slide);
+        let mut card = panel
+            .min_w_0()
+            .w(px(if banner.is_some() { 584. } else { 352. }))
+            .p(px(NEWS_PADDING))
+            .pr(px(14.))
+            .gap(px(16.));
+        if let Some(b) = banner {
+            // 轮播切图时连同旧控件一起释放解码数据和纹理，避免为所有游戏常驻全部横幅。
+            let path: std::sync::Arc<std::path::Path> = b.image.as_path().into();
             let mut carousel = col()
                 .relative()
                 .group("carousel")
-                .w_full()
-                .h(px(176.))
+                .w(px(224.))
+                .h(px(104.))
                 .flex_none()
                 .overflow_hidden()
                 .child(
@@ -423,11 +177,15 @@ impl Ninix {
                         .size_full()
                         .relative()
                         .when(!b.title.is_empty(), |s| s.tooltip(hint(&b.title)))
-                        .child(backdrop(b.image.clone()).rounded(px(8.)).with_animation(
-                            "banner",
-                            motion::ease(240),
-                            |s, t| s.opacity(t),
-                        )),
+                        .child(
+                            gpui::image_cache(gpui::retain_all(path.clone()))
+                                .size_full()
+                                .child(backdrop(path).rounded(px(12.)).with_animation(
+                                    "banner",
+                                    motion::ease(240),
+                                    |s, t| s.opacity(t),
+                                )),
+                        ),
                 );
             if banners.len() > 1 {
                 let mut dots = row()
@@ -435,8 +193,8 @@ impl Ninix {
                     .bottom(px(4.))
                     .left_0()
                     .w_full()
-                    .invisible()
-                    .group_hover("carousel", |s| s.visible())
+                    .group_hover("carousel", |s| s.opacity(1.))
+                    .opacity(0.85)
                     .justify_center();
                 for i in 0..banners.len() {
                     let selected = i == self.media.slide;
@@ -462,14 +220,16 @@ impl Ninix {
             }
             card = card.child(carousel);
         }
-        let mut head = row().px(px(12.)).h(px(43.)).pt(px(5.)).gap(px(24.));
+        let mut head = row().h(px(NEWS_HEADER)).gap(px(14.)).flex_none();
         for category in ["活动", "公告", "资讯"] {
             let active = category == self.media.category;
             head = head.child(
                 press(cx, Action::News(category))
                     .relative()
-                    .h(px(30.))
+                    .h(px(27.))
                     .w(px(32.))
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(rgba(0xffffff16)))
                     .when(active, |s| {
                         s.child(
                             div()
@@ -478,44 +238,27 @@ impl Ninix {
                                 .w(px(32.))
                                 .h(px(2.))
                                 .rounded_full()
-                                .bg(rgb(0xffffff)),
+                                .bg(rgb(colors().primary)),
                         )
                     })
                     .child(strong(
                         category,
-                        16.,
-                        if active { 0xffffff } else { 0xc6c8cf },
+                        15.,
+                        if active { 0xffffff } else { 0xe0e4f2 },
                     )),
             );
         }
         head = head.child(space());
         if offline {
-            head = head.child(text("离线", 12., 0xdedfe4));
+            head = head.child(text("离线", 12., 0xe3e7f2));
         } else if busy {
             head = head.child(text("更新中", 12., 0xdedfe4));
         }
-        head = head.child(
-            press(cx, Action::ExpandNews)
-                .size(px(32.))
-                .rounded(px(5.))
-                .hover(|s| s.bg(rgba(0xffffff1a)))
-                .child(icon(
-                    if self.media.expanded { "minus" } else { "news" },
-                    22.,
-                    0xe0e2e9,
-                ))
-                .tooltip(hint(if self.media.expanded {
-                    "收起列表"
-                } else {
-                    "展开列表"
-                })),
-        );
         let mut posts = col()
             .id(format!("posts-{game:?}-{}", self.media.category))
             .w_full()
-            .h(px(if self.media.expanded { 162. } else { 81. }))
             .overflow_y_scroll();
-        let mut count = 0;
+        let mut count = 0usize;
         if let Some(f) = feed {
             for (index, p) in f
                 .posts
@@ -527,26 +270,62 @@ impl Ninix {
                 posts = posts.child(
                     press(cx, Action::OpenPost(index))
                         .tooltip(hint(&p.title))
-                        .h(px(27.))
+                        .h(px(NEWS_ROW))
                         .w_full()
-                        .pl(px(12.))
-                        .pr(px(16.))
-                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .gap(px(7.))
                         .hover(|s| s.bg(rgba(0xffffff1c)))
-                        .child(text(&p.title, 13., 0xffffff).flex_1().min_w_0().truncate())
                         .child(
-                            text(&p.date, 13., 0xe3e4e9)
+                            div()
+                                .size(px(4.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(colors().primary)),
+                        )
+                        .child(text(&p.title, 14., 0xffffff).flex_1().min_w_0().truncate())
+                        .child(
+                            text(&p.date, 12., 0xe0e5f4)
                                 .font_family("Segoe UI")
                                 .flex_none(),
                         ),
                 );
             }
         }
+        // 展开时只为实际存在的条目留位，较长列表仍可滚动。
+        let mut controls = row().gap(px(3.)).flex_none();
+        if count > 3 {
+            controls = controls.child(
+                press(cx, Action::ExpandNews)
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                    .child(chevron(!self.media.expanded))
+                    .tooltip(hint(if self.media.expanded {
+                        "收起列表"
+                    } else {
+                        "展开列表"
+                    })),
+            );
+        }
+        head = head.child(
+            controls.child(
+                press(cx, Action::ToggleNews)
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                    .tooltip(hint("收起轮播和公告"))
+                    .child(icon("minus", 16., 0xffffff)),
+            ),
+        );
+        let rows = if self.media.expanded {
+            count.clamp(3, MAX_POSTS)
+        } else {
+            3
+        };
+        posts = posts.h(px(NEWS_ROW * rows as f32));
         if count == 0 {
             let msg = if busy {
                 "正在获取官方内容…"
-            } else if offline && feed.is_none() {
-                "暂无缓存，联网后可刷新"
             } else {
                 "当前分类暂无内容"
             };
@@ -554,239 +333,191 @@ impl Ninix {
                 .justify_center()
                 .items_center()
                 .gap(px(6.))
-                .child(icon("news", 19., colors().muted))
-                .child(subtitle(msg));
+                .child(icon("news", 19., 0xe0e5f4))
+                .child(text(msg, 13., 0xe0e5f4));
         }
-        card.child(head)
-            .child(motion::enter(posts, self.media.category, 6., 165))
-            .pb(px(4.))
+        card.child(col().flex_1().min_w_0().child(head).child(motion::enter(
+            posts,
+            self.media.category,
+            6.,
+            165,
+        )))
     }
 
-    fn launch_area(&self, cx: &Cx, viewport: [f32; 2]) -> Div {
-        let i = self.lib.data.selected;
-        let Some(_) = self.lib.data.games.get(i) else {
-            return row().child(
-                button(cx, Action::Pick(Pick::Game), "plus", "添加游戏", true)
-                    .rounded_full()
-                    .h(px(LAUNCH_HEIGHT))
-                    .w(px(LAUNCH_WIDTH)),
-            );
-        };
+    fn launch_area(&self, cx: &Cx, poster: Bounds<Pixels>) -> Div {
+        // 每个状态都保留同一个主操作位置。只有辅助操作使用毛玻璃。
+        let glass =
+            || frosted(self.artwork(cx), poster, 0.88, LAUNCH_HEIGHT / 2.).h(px(LAUNCH_HEIGHT));
+        let data = &self.lib.data;
+        if self.downloads.inline_task(data) {
+            return self.downloads.home_progress(cx, glass());
+        }
+        if let Some(game) = data.preview {
+            return self.downloads.install_button(cx, game, glass());
+        }
+
+        let i = data.selected;
+        let name = data.current_name().unwrap_or("游戏");
         let session = self.lib.session(i);
-        let starting = self.lib.starting(i);
-        let sample = |offset| {
-            self.artwork().glass_color(
-                viewport,
-                [
-                    viewport[0] - EDGE - offset,
-                    viewport[1] - EDGE - LAUNCH_HEIGHT / 2.,
-                ],
-            )
-        };
-        let foreground = if session.is_some() {
-            0xb7bdc9
+        let hover = self.hovered == Some(Hot::Launch);
+        let fg = colors().on_primary();
+        let mut launch = if session.is_some() {
+            glass()
         } else {
-            colors().on_primary()
-        };
-        let mut launch = row()
-            .relative()
-            .rounded_full()
-            .shadow_md()
-            .h(px(LAUNCH_HEIGHT))
-            .w(px(LAUNCH_WIDTH))
-            .when(session.is_none(), |s| s.bg(rgb(colors().primary)));
+            row()
+                .rounded_full()
+                .shadow_md()
+                .h(px(LAUNCH_HEIGHT))
+                .bg(rgb(colors().primary))
+        }
+        .relative()
+        .w(px(LAUNCH_WIDTH));
+
         if let Some(session) = session {
             launch = launch
-                .bg(fade(
-                    90.,
-                    tint(sample(LAUNCH_WIDTH), 0xf7),
-                    tint(sample(0.), 0xf7),
-                ))
-                .child(layer().rounded_full().bg(rgba(0x10152239)))
                 .child(
                     row()
+                        .id("running-timer")
+                        .on_hover(Hot::Launch.watch(cx))
+                        .flex_1()
+                        .h_full()
+                        .pl(px(10.))
+                        .gap(px(8.))
                         .justify_center()
-                        .w(px(LAUNCH_WIDTH - LAUNCH_HEIGHT))
-                        .pl(px(32.))
+                        .child(div().rounded_full().size(px(7.)).bg(rgb(colors().success)))
                         .child(
-                            text(session_clock(session.seconds()), 14., foreground)
-                                .font_family("Segoe UI")
+                            num(session_clock(session.seconds()), 16., 0xffffff)
                                 .whitespace_nowrap(),
                         ),
                 )
-                .when(self.hovered == Some(Hot::Launch), |s| {
-                    s.child(process_hint(session))
-                });
-        } else if starting {
-            launch = launch.child(
-                row()
-                    .justify_center()
-                    .w(px(LAUNCH_WIDTH - LAUNCH_HEIGHT))
-                    .pl(px(20.))
-                    .gap(px(7.))
-                    .child(icon("circle-dot", 18., foreground).with_animation(
-                        "launch-state",
-                        motion::ease(200),
-                        |s, t| s.size(px(11. + 7. * t)).opacity(t),
-                    ))
-                    .child(strong("正在启动…", 14., foreground)),
-            );
+                .when(hover, |s| s.child(process_hint(session)));
+        } else if self.lib.starting(i) {
+            launch = launch.child(row().flex_1().pl(px(10.)).justify_center().child(strong(
+                "正在启动…",
+                15.,
+                fg,
+            )));
         } else {
-            let hover = if self.hovered == Some(Hot::Launch) {
-                1.
-            } else {
-                0.
-            };
             launch = launch.child(
                 press(cx, Action::Launch(i))
-                    .relative()
-                    .on_hover(Hot::Launch.watch(cx))
+                    .flex_1()
                     .h_full()
-                    .w(px(LAUNCH_WIDTH - LAUNCH_HEIGHT))
-                    .pl(px(32.))
+                    .pl(px(10.))
                     .rounded_full()
-                    .child(layer().rounded_full().bg(rgba(0xffffff45)).with_spring(
-                        "launch-glow",
-                        motion::spring(hover),
-                        |s, t| s.opacity(t.clamp(0., 1.)),
-                    ))
-                    .child(text("开始游戏", 14., foreground).with_spring(
-                        "launch-label",
-                        motion::spring(hover),
-                        |s, t| s.top(px(-t)),
-                    )),
+                    .hover(|s| s.bg(rgba(0xffffff26)))
+                    .tooltip(hint(format!("启动{name}")))
+                    .child(strong("开始游戏", 15., fg)),
             );
         }
-        let launch = launch
-            .id("launch-area")
-            .when(session.is_some(), |s| s.on_hover(Hot::Launch.watch(cx)))
-            .child(
-                press_named(cx, Action::Go(Page::Settings), "launch-settings")
-                    .when(session.is_none(), |s| s.tooltip(hint("游戏设置")))
-                    .size(px(LAUNCH_HEIGHT))
-                    .rounded_full()
-                    .hover(move |s| s.bg(rgba(tint(foreground, 0x30))))
-                    .child(icon("settings", 20., foreground)),
-            );
+        launch = launch.child(
+            press(cx, Action::GameSettings(game_settings::Event::Open))
+                .tooltip(hint(format!("{name} · 游戏设置")))
+                .size(px(LAUNCH_HEIGHT))
+                .rounded_full()
+                .hover(|s| s.bg(rgba(0xffffff38)))
+                .child(icon(
+                    "settings",
+                    18.,
+                    if session.is_some() { 0xffffff } else { fg },
+                )),
+        );
+
         let seconds = self.lib.seconds(i);
         let minutes = seconds.saturating_add(30) / 60;
         let elapsed = format!("{}h {}m", minutes / 60, minutes % 60);
-        let time_bg = sample(LAUNCH_WIDTH + 12. + 59.);
-        row()
-            .gap(px(12.))
+        let mut controls = row().gap(px(10.));
+        if self.downloads.pending() {
+            controls = controls.child(self.downloads.task_shortcut(cx, glass(), data));
+        }
+        controls
             .child(
-                press_named(cx, Action::Go(Page::Games), "time")
-                    .tooltip(hint(format!("累计游玩 {} · 打开游戏库", duration(seconds))))
-                    .rounded_full()
-                    .shadow_md()
-                    .gap(px(8.))
-                    .h(px(LAUNCH_HEIGHT))
-                    .w(px(118.))
-                    .bg(rgba(tint(time_bg, 0xef)))
-                    .hover(|s| s.bg(rgba(0x101524a0)))
-                    .child(icon("clock", 20., 0xf0f1f5))
-                    .child(
-                        strong(elapsed, 14., 0xf0f1f5)
-                            .font_family("Segoe UI")
-                            .max_w(px(82.))
-                            .truncate(),
-                    ),
+                glass().child(
+                    press_named(cx, Action::Go(Page::Games), "time")
+                        .h_full()
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .rounded_full()
+                        .tooltip(hint(format!(
+                            "{name} · 累计游玩 {} · 打开游戏库",
+                            duration(seconds)
+                        )))
+                        .hover(|s| s.bg(rgba(0xffffff20)))
+                        .child(icon("clock", 16., 0xeeeeff))
+                        .child(num(elapsed, 14., 0xffffff).max_w(px(90.)).truncate()),
+                ),
             )
             .child(launch)
     }
 
-    fn home(&self, cx: &Cx, width: f32, height: f32) -> Div {
-        let data = &self.lib.data;
-        let game = data.selected_game();
-        let margin = 60.;
-        let mut scene = col()
-            .relative()
-            .size_full()
-            .pl(px(margin))
-            .pr(px(EDGE))
-            .pb(px(EDGE));
-        let official = game.is_some() && self.mode() != Mode::Local;
+    fn shortcuts(&self, cx: &Cx, panel: Div) -> Div {
+        let daily = self.lib.data.selected_game().is_some();
+        if !daily
+            && self
+                .current_feed()
+                .is_none_or(|feed| feed.shortcuts.is_empty())
+        {
+            return div();
+        }
+        let mut links = panel
+            .absolute()
+            .right(px(EDGE))
+            .top(px(20.))
+            .p(px(4.))
+            .gap(px(2.))
+            .when(daily, |s| s.child(self.daily_button(cx)));
         if let Some(feed) = self.current_feed() {
-            let mut links = col().absolute().right(px(4.)).top(px(-2.)).gap(px(4.));
             for (i, link) in feed.shortcuts.iter().take(2).enumerate() {
                 links = links.child(
                     press(cx, Action::Shortcut(i))
                         .size(px(40.))
-                        .rounded(px(8.))
+                        .rounded(px(11.))
                         .tooltip(hint(&link.title))
-                        .hover(|s| s.bg(rgba(0xffffff1a)))
+                        .hover(|s| s.bg(rgba(0xffffff20)))
                         .child(if link.title == "版本亮点" {
-                            // 服务端为此链接提供的是横版文字标识，方形按钮改用图标。
-                            icon("moon", 27., 0xe1edff).into_any_element()
+                            icon("moon", 23., 0xe1edff).into_any_element()
                         } else {
                             img(link.image.clone())
-                                .size(px(30.))
+                                .size(px(26.))
                                 .object_fit(ObjectFit::Contain)
                                 .into_any_element()
                         }),
                 );
             }
-            scene = scene.child(links);
         }
-        if official && self.media.frame.is_some() {
-            if let Some(logo) = self
+        links
+    }
+
+    fn home(&self, cx: &Cx, width: f32, height: f32, poster: Bounds<Pixels>) -> Div {
+        let data = &self.lib.data;
+        let game = data.launcher_game();
+        let panel = || frosted_panel(self.artwork(cx), poster, 0.80);
+        let mut scene = col()
+            .relative()
+            .size_full()
+            .justify_end()
+            .items_center()
+            .px(px(EDGE))
+            .pb(px(EDGE))
+            .child(self.shortcuts(cx, panel()));
+        if game.is_some()
+            && self.mode() == Mode::Video
+            && self.media.frame.is_some()
+            && let Some(logo) = self
                 .current_feed()
                 .filter(|f| f.theme.is_none())
                 .and_then(|f| f.logo.as_ref())
-            {
-                scene = scene.child(
-                    img(logo.clone())
-                        .absolute()
-                        .left(px(margin))
-                        .top(px(0.))
-                        .w(px(width * 0.077))
-                        .h(px(height * 0.075))
-                        .object_fit(ObjectFit::Contain),
-                );
-            }
-        } else if !official || self.media.poster.is_none() {
-            let label = data
-                .games
-                .get(data.selected)
-                .map_or("Ninix", |g| g.name.as_str());
+        {
             scene = scene.child(
-                col()
-                    .mt(px(35.))
-                    .max_w(relative(0.66))
-                    .gap(px(6.))
-                    .child(strong(label, 38., 0xffffff).truncate())
-                    .when(data.games.is_empty(), |s| {
-                        s.child(text("添加本地游戏或拖入安装目录", 14., 0xedeaf5))
-                    }),
+                img(logo.clone())
+                    .absolute()
+                    .left(px(width * 0.10))
+                    .top(px(10.))
+                    .w(px(width * 0.077))
+                    .h(px(height * 0.075))
+                    .object_fit(ObjectFit::Contain),
             );
         }
-        let mut bottom = row().w_full().items_end().justify_between();
-        if game.is_some() {
-            bottom = bottom.child(self.news(cx, [width, height], RAIL + margin));
-        } else if data.games.is_empty() {
-            bottom = bottom.child(
-                button(
-                    cx,
-                    Action::Pick(Pick::Folder),
-                    "folder-open",
-                    "扫描游戏目录",
-                    false,
-                )
-                .bg(rgba(tint(colors().surface, 0xd9))),
-            );
-        } else {
-            bottom = bottom.child(
-                button(
-                    cx,
-                    Action::Pick(Pick::Wallpaper),
-                    "image",
-                    "更换背景",
-                    false,
-                )
-                .bg(rgba(tint(colors().surface, 0xd9))),
-            );
-        }
-        let mut right = col().items_end().gap(px(12.));
+        let mut launch = col().flex_none().items_end().gap(px(LAUNCH_GAP));
         if let Some(game) = game
             && self.mode() == Mode::Video
             && !(self.hovered == Some(Hot::Launch) && self.lib.running(data.selected))
@@ -795,37 +526,64 @@ impl Ninix {
                 Some("视频不可用 · 已回退至图片")
             } else if self.media.downloading.contains(&game) {
                 Some("正在缓存背景视频…")
-            } else if self.current_feed().is_some_and(|f| f.video_url.is_none()) {
-                Some("当前版本仅提供图片")
-            } else if self.media.offline() && self.media.frame.is_none() {
-                Some("离线图片")
             } else {
                 None
             };
             if let Some(label) = status {
-                right = right.child(
+                launch = launch.child(
                     press_named(cx, Action::Go(Page::Background), "status")
-                        .rounded_full()
-                        .bg(rgba(tint(colors().surface, 0xd9)))
+                        .rounded(px(10.))
+                        .bg(rgba(tint(colors().surface, 0x98)))
                         .px(px(12.))
                         .py(px(6.))
                         .child(text(label, 12., colors().text)),
                 );
             }
         }
-        scene
-            .child(space())
-            .child(bottom.child(right.child(self.launch_area(cx, [width, height]))))
+        let left = if game.is_some() {
+            self.news(cx, panel())
+        } else {
+            panel()
+                .p(px(8.))
+                .gap(px(8.))
+                .child(button(
+                    cx,
+                    Action::Pick(Pick::Wallpaper),
+                    "image",
+                    "更换背景",
+                    false,
+                ))
+                .child(button(
+                    cx,
+                    Action::Reveal(data.selected),
+                    "folder-open",
+                    "安装目录",
+                    false,
+                ))
+        };
+        // 单独给游戏切换预留宽度，公告区在最小窗口仍能显示轮播和标题。
+        let strip_width = width - 2. * EDGE - 418. - 28.;
+        let launch = launch
+            .pr(px(8.))
+            .pb(px(12.))
+            .child(self.game_switcher(cx, strip_width, true))
+            .child(self.launch_area(cx, poster).mr(px(4.)));
+        scene.child(
+            row()
+                .w_full()
+                .items_end()
+                .justify_between()
+                .gap(px(28.))
+                .child(left)
+                .child(launch),
+        )
     }
 
     fn backgrounds(&self, cx: &Cx) -> Div {
         let data = &self.lib.data;
-        let current = data
-            .games
-            .get(data.selected)
-            .map_or("本地游戏", |g| g.name.as_str());
+        let current = data.current_name().unwrap_or("本地游戏");
         let mut modes = row().gap(px(10.)).flex_wrap();
-        if data.selected_game().is_some() {
+        if data.launcher_game().is_some() {
             for (mode, label) in [(Mode::Video, "官方视频"), (Mode::Picture, "官方图片")] {
                 modes = modes.child(chip(cx, Action::Mode(mode), label, self.mode() == mode));
             }
@@ -838,13 +596,15 @@ impl Ninix {
                 self.mode() == Mode::Local,
             ));
         }
-        let mut actions = row().gap(px(10.)).child(button(
-            cx,
-            Action::Pick(Pick::Wallpaper),
-            "image",
-            "选择图片或视频",
-            true,
-        ));
+        let mut actions = row().gap(px(10.)).when(data.preview.is_none(), |s| {
+            s.child(button(
+                cx,
+                Action::Pick(Pick::Wallpaper),
+                "image",
+                "选择图片或视频",
+                true,
+            ))
+        });
         if data.cover().is_some() {
             actions = actions.child(button(
                 cx,
@@ -860,9 +620,11 @@ impl Ninix {
             .gap(px(13.))
             .child(heading("image", current, colors().primary))
             .child(modes)
-            .child(subtitle(
-                "背景按游戏保存。可选择 JPG、PNG、WebP 图片或 MP4、WebM 视频。",
-            ));
+            .child(subtitle(if data.preview.is_some() {
+                "安装后可设置自定义背景。"
+            } else {
+                "背景按游戏保存。可选择 JPG、PNG、WebP 图片或 MP4、WebM 视频。"
+            }));
         if let Some(path) = data.cover() {
             detail = detail.child(text(path.display().to_string(), 12., colors().muted).truncate());
         }
@@ -871,7 +633,7 @@ impl Ninix {
         }
         page().child(title("游戏背景","视频静音循环播放。切换页面或启动游戏时保持播放，最小化窗口时暂停解码。"))
             .child(panel().child(row().gap(px(25.))
-                .child(img(self.art.poster.clone()).w(px(304.)).h(px(171.)).rounded(px(13.)).object_fit(ObjectFit::Cover))
+                .child(img(self.artwork(cx).poster.clone()).w(px(304.)).h(px(171.)).rounded(px(13.)).object_fit(ObjectFit::Cover))
                 .child(detail.child(actions))))
             .child(panel().child(heading("video","播放与缓存",colors().primary))
                 .child(subtitle("官方视频首次播放时下载，后续从本地缓存读取。静态模式保留版本背景和公告，不请求新视频。"))
@@ -1013,7 +775,7 @@ impl Ninix {
                             if offline { "仅用缓存" } else { "联网更新" }, !offline)),
                 ),
             );
-        if let Some(g) = self.lib.data.games.get(self.lib.data.selected) {
+        if let Some(g) = self.lib.data.current() {
             content = content.child(
                 panel().py(px(15.)).child(
                     row()
@@ -1048,9 +810,11 @@ impl Ninix {
         }
         content.child(panel().py(px(15.)).gap(px(8.)).child(heading("folder-open","本地数据",colors().primary))
                 .child(subtitle("游戏路径、计时、抽卡记录和背景缓存保存在本机。关闭 Ninix 后停止计时，游戏继续运行。"))
-                .child(row().gap(px(12.)).child(text(self.lib.dir.display().to_string(),13.,colors().subtle_text()).flex_1().truncate()).child(button(cx,Action::DataDir,"folder-open","打开目录",false))))
+                .child(row().gap(px(12.)).child(text(self.lib.dir.display().to_string(),13.,colors().subtle_text()).flex_1().truncate())
+                    .child(button(cx,Action::Pick(Pick::Battle),"upload","导入战绩备份",false))
+                    .child(button(cx,Action::DataDir,"folder-open","打开目录",false))))
             .child(panel().py(px(15.)).child(row().gap(px(18.)).child(col().gap(px(8.)).flex_1().child(heading("info","抽卡数据格式",colors().warning))
-                .child(subtitle("支持 UIGF 导入及单账号导出。若旧记录缺少必要字段，仅能在本地分析。")))
+                .child(subtitle("支持 UIGF 导入及单账号导出。缺少导出必需字段的记录仍可在本地分析。")))
                 .child(button(cx,Action::Standard,"external-link","UIGF-Org",false))))
     }
 
@@ -1058,25 +822,21 @@ impl Ninix {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
-        let compact = width < 1100.;
+        let toolbox = self.page == Page::Battle && !self.battle.is_backup();
         let pad = match self.page {
-            Page::Gacha | Page::Home => 0.,
-            Page::Battle => 20.,
-            Page::Album | Page::Ledger | Page::Beyond => 24.,
-            _ if compact => 18.,
-            _ => 34.,
+            Page::Home => 0.,
+            Page::Gacha => 4.,
+            Page::Battle if toolbox => 18.,
+            Page::Games | Page::Tools | Page::Background | Page::Settings if width >= 1100. => 36.,
+            _ => EDGE,
         };
-        let top = if matches!(
-            self.page,
-            Page::Settings | Page::Tools | Page::Games | Page::Background
-        ) {
-            10.
-        } else {
-            0.
-        };
-        let inner_width = width - RAIL - 2. * pad;
-        let inner_height = height - TOP - top - 16.;
-        let mut shell = row()
+        let home = self.page == Page::Home;
+        let top = if home { 0. } else { 14. };
+        let left = if home { 0. } else { pad + SIDE };
+        let inner_width = width - left - pad;
+        let scroll = !toolbox && !matches!(self.page, Page::Home | Page::Gacha);
+        let inner_height = height - TOP - top - FOOTER - if scroll { 16. } else { 0. };
+        let mut shell = col()
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1088,39 +848,46 @@ impl Ninix {
             }))
             .text_color(rgb(colors().text))
             .text_size(px(14.));
-        if self.page == Page::Home {
-            let source = self.artwork().poster.clone();
-            // 官方海报左上角有文字。缩放时保持视频宽高比，固定左上角，只裁去右侧或底部。
-            let official = self.mode() != Mode::Local && self.lib.data.selected_game().is_some();
+        let mut poster = Bounds::new(point(px(0.), px(0.)), viewport);
+        if home {
+            let source = self.artwork(cx).poster.clone();
+            // 标题栏悬在画面上方，官方海报和版本图层均以整个窗口为基准。
+            let official = self.mode() != Mode::Local && self.lib.data.launcher_game().is_some();
             let sw = width.max(height * 16. / 9.);
             let sh = sw * 9. / 16.;
-            shell = shell.child(backdrop(source).when(official, |s| s.w(px(sw)).h(px(sh))));
+            if official {
+                poster.size = size(px(sw), px(sh));
+            }
+            shell = shell.child(
+                backdrop(source)
+                    .top(poster.origin.y)
+                    .w(poster.size.width)
+                    .h(poster.size.height),
+            );
             if self.mode() == Mode::Video
                 && self.media.frame.is_some()
                 && let Some(theme) = &self.media.overlay
             {
                 let [x, y, w, h] = theme.bounds;
-                let tw = width.min(height * 1.87);
+                let tw = sw.min(height * 2.1);
                 let th = tw * 9. / 16.;
                 shell = shell.child(
                     img(theme.image.clone())
                         .absolute()
-                        .left(px((x * tw - 2.).max(RAIL)))
-                        .top(px((y * th - 6.).max(TOP)))
+                        .left(px(x * tw))
+                        .top(px(y * th))
                         .w(px(w * tw))
                         .h(px(h * th))
                         .object_fit(ObjectFit::Contain),
                 );
             }
-        } else {
-            shell = shell.child(blurred_background(self, width, height));
         }
         let content = match self.page {
-            Page::Home => self.home(cx, width, height),
+            Page::Home => self.home(cx, width, height, poster),
             Page::Games => self.games(cx),
             Page::Background => self.backgrounds(cx),
-            Page::Album => self.album(cx, width),
-            Page::Gacha => self.gacha(cx, inner_width, height - TOP),
+            Page::Album => self.album(cx, inner_width),
+            Page::Gacha => self.gacha(cx, inner_width, inner_height),
             Page::Battle => self.battle(cx, inner_width, inner_height),
             Page::Ledger => self.ledger(cx, inner_width, inner_height),
             Page::Beyond => self.beyond(cx, inner_width, inner_height),
@@ -1135,10 +902,11 @@ impl Ninix {
             .relative()
             .flex_1()
             .min_h_0()
-            .w_full()
-            .when(!matches!(self.page, Page::Home | Page::Gacha), |s| {
-                s.px(px(pad)).pt(px(top)).pb(px(16.)).overflow_y_scroll()
-            })
+            .ml(px(left))
+            .mr(px(pad))
+            .mt(px(top))
+            .w(px(inner_width))
+            .when(scroll, |s| s.pb(px(16.)).overflow_y_scroll())
             .when(self.page == Page::Album, |s| {
                 s.track_scroll(&self.album.scroll)
             })
@@ -1148,20 +916,36 @@ impl Ninix {
                 16.,
                 215,
             ));
+        let rail = || {
+            if home {
+                // 侧栏展开会盖在版本标题上，隔开两层文字，同时保留背景色彩。
+                frosted_panel(self.artwork(cx), poster, 1.)
+            } else {
+                // 向右展开时加深文字下方的底色，避免与页面内容叠字。
+                col().relative().rounded(px(R)).shadow_md().child(
+                    layer()
+                        .rounded(px(R))
+                        .border_1()
+                        .border_color(rgba(0xffffff34))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba(tint(colors().surface, 0x99)), 0.),
+                            linear_color_stop(rgba(tint(colors().background, 0xf8)), 0.54),
+                        )),
+                )
+            }
+        };
         shell
-            .child(self.sidebar(cx, width, height))
-            .child(
-                col()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.topbar(window, cx, compact))
-                    .child(body),
-            )
-            .when(self.menu_open, |s| s.child(self.app_menu(cx)))
+            .child(self.titlebar(window, cx))
+            .child(body)
+            .when(!home, |s| s.child(self.game_footer(cx, width)))
+            .child(self.sidebar(cx, height, rail))
+            .when(self.page == Page::Home && self.battle.daily_open(), |s| {
+                s.child(self.daily_flyout(cx, height - TOP))
+            })
+            .when_some(self.menu, |s, menu| s.child(self.navigation_menu(cx, menu)))
             .when(self.battle.profile_open(), |s| {
-                s.child(self.profile_card(cx))
+                s.child(self.profile_card(cx, height))
             })
     }
 }

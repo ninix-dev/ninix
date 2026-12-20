@@ -7,8 +7,9 @@ from pathlib import Path
 from tempfile import mkdtemp
 from types import SimpleNamespace
 
+from PIL import ImageStat
 from motion_test import cpu_seconds
-from window_test import capture, click, run
+from window_test import toolbar, capture, click, run, user
 
 
 def main():
@@ -33,34 +34,39 @@ def main():
         def sample(name, home=False):
             image = capture(hwnd)
             assert image.size == (1184, 668)
-            level, left, right = (image.getpixel((x, 26))[1] for x in (380, 583, 603))
+            level, left, right = (image.getpixel((x, 59))[1] for x in (380, 583, 603))
             print(name, level, 'edge', left, right, flush=True)
             if home:
                 assert abs(left - level) < 4 and right > 215, 'Expected a sharp picture'
             else:
                 assert level < left <= right < 119 and right - left < 36, 'Expected a blurred edge on ' + name
-                assert abs(image.getpixel((380, 0))[1] - level) <= 3, 'Texture bleed on ' + name
-            return level
+                assert abs(image.getpixel((380, 54))[1] - level) <= 3, 'Texture bleed on ' + name
+            # 压缩和模糊后的单个像素会停留在同一灰阶，使用未被控件覆盖的过渡带均值。
+            if home:
+                return level
+            return ImageStat.Stat(image.crop((380, 55, 604, 67))).mean[1]
 
         first = sample('home', True)
         start, cpu = time.perf_counter(), cpu_seconds(proc)
         previous = 0
-        routes = [('album',127), ('gacha',171), ('battle',215), ('ledger',259), ('odes',303),
-                  ('library',33), ('tools',71), ('background',109), ('settings',645)]
-        for name, y in routes:
-            if name in ('library', 'tools', 'background'):
-                click(hwnd, 27, 29)
+        routes = ['album', 'gacha', 'battle', 'ledger', 'odes', 'library', 'tools', 'background', 'settings']
+        menu = dict(library=84, tools=122, background=160)
+        for name in routes:
+            if name in menu:
+                click(hwnd, *toolbar(hwnd, 'menu'))
                 time.sleep(.18)
-                click(hwnd, 130, y)
+                click(hwnd, 114, menu[name])
             else:
-                click(hwnd, 27, y)
+                click(hwnd, *toolbar(hwnd, name))
+            # 移出导航，避免侧栏展开时遮挡视频采样带。
+            user.PostMessageW(hwnd, 0x200, 0, (346 << 16) | 648)
             time.sleep(.32)
             before = sample(name)
             time.sleep(.62)
             after = sample(name)
             assert before >= previous and after > before, 'Playback froze or restarted on ' + name
             previous = after
-        click(hwnd, 27, 83)
+        click(hwnd, *toolbar(hwnd, 'home'))
         time.sleep(.35)
         last = sample('home again', True)
         elapsed = time.perf_counter() - start

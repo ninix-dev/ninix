@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import time
 
 from PIL import ImageChops, ImageStat
-from window_test import run, click, capture, user
+from window_test import toolbar, run, click, capture, user
 
 
 def draws(uid, pool, count, name):
@@ -28,7 +28,7 @@ def main():
              for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
     library = root / 'library.json'
     library.write_text(json.dumps(dict(games=games, selected=0, accounts=[], wallpaper=None)))
-    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Animula', modes={})))
+    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
     multi = root / 'draws.json'
     multi.write_text(json.dumps(dict(hk4e=[draws('100000001','301',11,'月光'),draws('200000002','301',21,'清风')],
                                      hkrpg=[draws('100000001','11',16,'星光')])))
@@ -36,25 +36,27 @@ def main():
     frames = {}
 
     def shot(hwnd, name):
+        # 等切页结束后再移出记录行，避免布局变化触发的悬停高亮影响像素比较。
+        time.sleep(.4)
         user.PostMessageW(hwnd, 0x200, 0, (40 << 16) | 510)
-        time.sleep(.55)
+        time.sleep(.16)
         frames[name] = capture(hwnd)
         frames[name].save(shots / (name + '.png'))
 
     def switch(_, hwnd):
         shot(hwnd, 'first')
-        click(hwnd, 763, 75)
+        click(hwnd, 760, 90)
         shot(hwnd, 'genshin-uids')
-        click(hwnd, 771, 114)
+        click(hwnd, 760, 128)
         shot(hwnd, 'second')
-        click(hwnd, 140, 32)
+        click(hwnd, *toolbar(hwnd, 'game2'))
         shot(hwnd, 'rail')
-        click(hwnd, 763, 75)
+        click(hwnd, 760, 90)
         shot(hwnd, 'rail-uids')
         click(hwnd, 600, 322)
-        click(hwnd, 190, 31)
+        click(hwnd, *toolbar(hwnd, 'game3'))
         shot(hwnd, 'empty')
-        click(hwnd, 87, 31)
+        click(hwnd, *toolbar(hwnd, 'game1'))
         shot(hwnd, 'back')
 
     run(SimpleNamespace(**opts, open=[str(multi)], steps=[switch]))
@@ -64,7 +66,7 @@ def main():
     assert selected['uids']['genshin'] == '200000002', selected
     assert selected['uids']['star_rail'] == '100000001', selected
     assert 'zenless' not in selected['uids']
-    run(SimpleNamespace(**opts, open=[], steps=['28,171', lambda _,hwnd: shot(hwnd,'restart')]))
+    run(SimpleNamespace(**opts, open=[], steps=['@gacha', lambda _,hwnd: shot(hwnd,'restart')]))
     def difference(a, b):
         box = (84,58,1232,558)
         return max(ImageStat.Stat(ImageChops.difference(frames[a].crop(box),frames[b].crop(box))).mean)
@@ -75,7 +77,7 @@ def main():
     # 为星铁导入更小的 UID，检查原神和星铁是否仍选中各自原来的账号。
     later = root / 'later.json'
     later.write_text(json.dumps(dict(hkrpg=[draws('100000000', '11', 9, '露珠')])))
-    run(SimpleNamespace(**opts, open=[str(later)], steps=[lambda _,h: shot(h, 'imported'), '140,31',
+    run(SimpleNamespace(**opts, open=[str(later)], steps=[lambda _,h: shot(h, 'imported'), '@game2',
                                                           lambda _,h: shot(h, 'rail-again')]))
     assert difference('second', 'imported') < .35
     assert difference('rail', 'rail-again') < .35
@@ -86,8 +88,8 @@ def main():
     data['games'], data['selected'] = [], 0
     library.write_text(json.dumps(data))
     opts['client'] = (960,620)
-    run(SimpleNamespace(**opts, open=[], steps=['28,171',lambda _,h: shot(h,'no-install'),
-                                                '188,130',lambda _,h: shot(h,'manual-rail')]))
+    run(SimpleNamespace(**opts, open=[], steps=['@gacha',lambda _,h: shot(h,'no-install'),
+                                                '220,136',lambda _,h: shot(h,'manual-rail')]))
     state = json.loads((root / 'gacha-selection.json').read_text('utf8'))
     assert state['manual_game'] == 'star_rail' and state['uids'] == selected['uids'], state
     print('Three games, two UIDs, overlapping record IDs, empty game and independent restoration passed')

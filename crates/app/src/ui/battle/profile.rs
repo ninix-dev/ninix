@@ -1,5 +1,5 @@
-use super::{Battle, Cx, Ninix, Page, api, model::Tab};
-use crate::{Connect, game_login, store::Game, vault};
+use super::{Battle, Cx, GameId, Identity, Ninix, Page, Recovery, Role, api};
+use crate::{game_login, store::Game, vault};
 use anyhow::{Context, Result, ensure};
 use gpui::{AppContext as _, RenderImage};
 use serde::{Deserialize, Serialize};
@@ -18,18 +18,53 @@ pub(crate) enum ProfileEvent {
     Open,
     Add,
     Select(usize),
+    SelectRole(usize, usize),
     Toggle,
     Logout,
 }
 
+// 加密账号中只保存角色名片。战绩、便笺和角色资源缓存不会随账号写入磁盘。
 #[derive(Clone, Serialize, Deserialize)]
+struct Binding {
+    id: Identity,
+    name: String,
+    server: String,
+    level: String,
+}
+
+impl Binding {
+    fn from_role(role: &Role) -> Self {
+        Self {
+            id: role.id.clone(),
+            name: role.name.clone(),
+            server: role.server.clone(),
+            level: role.level.clone(),
+        }
+    }
+
+    fn role(&self) -> Role {
+        Role {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            server: self.server.clone(),
+            level: self.level.clone(),
+            records: Default::default(),
+            names: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Member {
     id: String,
     nickname: String,
     avatar: Option<String>,
     records: String,
-    passport: String,
+    launch: String,
     enabled: bool,
+    selected_roles: std::collections::HashMap<GameId, (String, String)>,
+    bindings: Vec<Binding>,
 }
 
 impl Member {
@@ -39,10 +74,16 @@ impl Member {
             id: session.id,
             nickname: "米游社账号".into(),
             avatar: None,
+            selected_roles: Default::default(),
+            bindings: Vec::new(),
             records: session.records,
-            passport: session.passport,
+            launch: session.launch,
             enabled: false,
         })
+    }
+
+    fn roles(&self) -> Vec<Role> {
+        self.bindings.iter().map(Binding::role).collect()
     }
 }
 
@@ -79,6 +120,15 @@ impl Book {
         Ok(())
     }
 
+    fn select_role(&mut self, member: usize, index: usize, game: GameId) -> Result<()> {
+        let user = self.members.get_mut(member).context("账号已移除")?;
+        let id = &user.bindings.get(index).context("角色已移除")?.id;
+        ensure!(id.game == game, "角色已变更");
+        user.selected_roles
+            .insert(game, (id.uid.clone(), id.region.clone()));
+        self.select(member)
+    }
+
     fn forget(&mut self) -> Result<()> {
         let index = self.current.take().context("没有正在使用的账号")?;
         self.members.remove(index);
@@ -88,10 +138,7 @@ impl Book {
     fn toggle(&mut self) -> Result<()> {
         let i = self.current.context("请先登录")?;
         let member = &mut self.members[i];
-        ensure!(
-            !member.passport.is_empty() || member.enabled,
-            "本次登录仅获战绩权限，请点 ＋ 重新连接支持游戏登录的通行证会话"
-        );
+        ensure!(!member.launch.is_empty(), "当前账号未授权登录游戏");
         member.enabled = !member.enabled;
         Ok(())
     }
@@ -103,6 +150,7 @@ pub(super) struct Profile {
     active: Arc<AtomicBool>,
     epoch: u64,
     pub(super) open: bool,
+    pub(super) adding: bool,
     pub(super) image: Option<Arc<RenderImage>>,
 }
 
@@ -135,7 +183,7 @@ impl Profile {
                     name: user.nickname.clone(),
                     id: user.id.clone(),
                     enabled: user.enabled,
-                    available: !user.passport.is_empty(),
+                    available: !user.launch.is_empty(),
                 })
                 .collect(),
         )
@@ -158,7 +206,7 @@ impl Battle {
                 ensure!(
                     parsed.id == member.id
                         && parsed.records == member.records
-                        && (!member.enabled || !member.passport.is_empty()),
+                        && (!member.enabled || !member.launch.is_empty()),
                     "本地账号信息不一致"
                 );
             }
@@ -173,6 +221,7 @@ impl Battle {
     }
     pub(crate) fn close_profile(&mut self) {
         self.profile.open = false;
+        self.profile.adding = false;
     }
     pub(crate) fn profile_open(&self) -> bool {
         self.profile.open
@@ -180,11 +229,16 @@ impl Battle {
     pub(crate) fn connected(&self) -> bool {
         self.profile.book().current().is_some()
     }
+
     pub(crate) fn profile_image(&self) -> Option<&Arc<RenderImage>> {
         self.profile.image.as_ref()
     }
 
     pub(crate) fn cancel_pending(&mut self) {
+        self.warm = None;
+        self.close_records();
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = false;
         self.profile.active.store(false, Ordering::Release);
         self.profile.active = Arc::new(AtomicBool::new(true));
         self.profile.epoch = self.profile.epoch.wrapping_add(1);
@@ -192,25 +246,147 @@ impl Battle {
 
     pub(super) fn resume_account(&mut self) {
         self.cancel_pending();
-        self.session = self
-            .profile
-            .book()
-            .current()
-            .map(|user| Arc::new(user.records.clone()));
+        let book = self.profile.book();
+        let user = book.current();
+        self.session = user.map(|m| Arc::new(m.records.clone()));
+        self.roles = user.map(Member::roles).unwrap_or_default();
+        self.selected = None;
     }
 
-    // 仅在角色绑定接口验证该账号通过后调用。
+    // 列表可直接选中别的已登录账号的角色，选中后才切换整个会话。
+    pub(super) fn other_roles(&self, game: GameId) -> Vec<(usize, usize, Role)> {
+        let book = self.profile.book();
+        let mut roles = Vec::new();
+        for (member, user) in book.members.iter().enumerate() {
+            if Some(member) == book.current {
+                continue;
+            }
+            for (i, role) in user.bindings.iter().enumerate() {
+                if role.id.game == game {
+                    roles.push((member, i, role.role()));
+                }
+            }
+        }
+        roles
+    }
+
+    pub(super) fn preferred_role(&self, game: GameId) -> Option<usize> {
+        let book = self.profile.book();
+        let roles = self
+            .roles
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.id.game == game);
+        if self.session.is_some()
+            && let Some((uid, region)) = book.current().and_then(|m| m.selected_roles.get(&game))
+            && let Some((i, _)) = roles
+                .clone()
+                .find(|(_, r)| &r.id.uid == uid && &r.id.region == region)
+        {
+            return Some(i);
+        }
+        roles.map(|(i, _)| i).next()
+    }
+
+    pub(super) fn remember_role(&self, dir: &Path, i: usize) -> Result<()> {
+        if self.session.is_none() {
+            return Ok(());
+        }
+        let id = &self.roles.get(i).context("角色已移除")?.id;
+        ensure!(self.game == Some(id.game), "游戏已切换");
+        self.profile.book().commit(dir, |book| {
+            let user = &mut book.members[book.current.context("账号已切换")?];
+            user.selected_roles
+                .insert(id.game, (id.uid.clone(), id.region.clone()));
+            Ok(())
+        })
+    }
+
+    pub(super) fn hide_role(&mut self, dir: &Path, i: usize, cx: &mut Cx) -> Result<()> {
+        let id = &self.roles.get(i).context("角色已移除")?.id;
+        let game = id.game;
+        ensure!(
+            self.session.is_some() && self.game == Some(game),
+            "游戏或账号已切换"
+        );
+        self.profile.book().commit(dir, |book| {
+            let user = &mut book.members[book.current.context("账号已切换")?];
+            user.bindings.retain(|binding| binding.id != *id);
+            if self.selected == Some(i) {
+                user.selected_roles.remove(&game);
+            }
+            Ok(())
+        })?;
+        self.close_records();
+        self.loading = false;
+        self.roles.remove(i);
+        self.reset_portraits(cx);
+        self.dismiss_flyouts();
+        self.selected = self.preferred_role(game);
+        if let Some(i) = self.selected {
+            self.select_role(i);
+        } else {
+            self.leave_panel();
+        }
+        Ok(())
+    }
+
+    // 按游戏、服务器和 UID 匹配当前账号的战绩缓存。
+    pub(super) fn replace_roles(
+        &mut self,
+        dir: &Path,
+        game: GameId,
+        mut roles: Vec<Role>,
+        cx: &mut Cx,
+    ) -> Result<()> {
+        self.profile.book().commit(dir, |book| {
+            let user = &mut book.members[book.current.context("账号已切换")?];
+            user.bindings = roles.iter().map(Binding::from_role).collect();
+            Ok(())
+        })?;
+        let previous = self.role().map(|r| r.id.clone());
+        for role in &mut roles {
+            if let Some(cached) = self.roles.iter_mut().find(|r| r.id == role.id) {
+                role.records = std::mem::take(&mut cached.records);
+                role.names = std::mem::take(&mut cached.names);
+            }
+        }
+        self.reset_portraits(cx);
+        self.roles = roles;
+        self.selected = self.preferred_role(game);
+        if previous.is_some() && previous.as_ref() != self.role().map(|r| &r.id) {
+            self.close_records();
+        }
+        if self.selected.is_none() {
+            self.error = Some(format!(
+                "没有可用的{}国服角色，可在角色菜单中刷新信息。",
+                game.title()
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn attach_session(&mut self, dir: &Path, cookie: String) -> Result<()> {
-        let member = Member::parse(&cookie)?;
+        self.attach_member(dir, Member::parse(&cookie)?, &[])
+    }
+
+    // 会话和该次登录查到的角色一起写入，失败时保留原账号。
+    fn attach_member(&mut self, dir: &Path, mut member: Member, roles: &[Role]) -> Result<()> {
+        member.bindings = roles.iter().map(Binding::from_role).collect();
         self.profile.book().commit(dir, |book| {
             let index = book.members.iter().position(|a| a.id == member.id);
             if let Some(index) = index {
                 let old = &book.members[index];
-                let enabled = old.enabled && !member.passport.is_empty();
+                crate::login::retain_device(&mut member.records, &old.records)?;
+                if member.launch.is_empty() {
+                    member.launch.clone_from(&old.launch);
+                }
                 book.members[index] = Member {
                     nickname: old.nickname.clone(),
                     avatar: old.avatar.clone(),
-                    enabled,
+                    enabled: old.enabled,
+                    selected_roles: old.selected_roles.clone(),
                     ..member
                 };
                 book.select(index)
@@ -242,7 +418,7 @@ impl Battle {
             "游戏登录需要联网。请恢复联网或在头像中关闭「使用当前账号登录游戏」"
         );
         let id = user.id.clone();
-        let previous = Arc::new(user.passport.clone());
+        let previous = Arc::new(user.launch.clone());
         let accounts = profile.book.clone();
         let active = profile.active.clone();
         let dir = dir.to_owned();
@@ -260,10 +436,10 @@ impl Battle {
                         active.load(Ordering::Acquire)
                             && current.enabled
                             && current.id == id
-                            && current.passport == *previous,
+                            && current.launch == *previous,
                         "当前授权已变更，请重试"
                     );
-                    current.passport = updated;
+                    current.launch = updated;
                     Ok(())
                 })
             },
@@ -273,51 +449,59 @@ impl Battle {
 }
 
 impl Ninix {
-    pub(crate) fn battle_connect(&mut self, cookie: String, cx: &mut Cx) -> Result<()> {
+    pub(crate) fn battle_connect(
+        &mut self,
+        cookie: String,
+        open_records: bool,
+        cx: &mut Cx,
+    ) -> Result<()> {
         ensure!(
             !self.media.offline(),
             "当前处于离线模式，请先在设置中恢复联网"
         );
         let member = Member::parse(&cookie)?;
         let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
-        let tab = self.battle.query.tab;
         self.battle.cancel_pending();
         let epoch = self.battle.account_epoch();
+        self.signing_in = true;
         self.message("正在验证米游社账号…", false, cx);
-        let work = cx.background_spawn(async move { api::roles(&member.records, game) });
+        let work = cx.background_spawn(async move {
+            api::all_roles(&member.records).map(|roles| (member, roles))
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |app, cx| {
+                app.signing_in = false;
+                cx.notify();
                 if app.battle.account_epoch() != epoch || app.media.offline() {
                     return;
                 }
                 if app.lib.data.selected_game().unwrap_or(app.plan.game) != game {
-                    app.message("游戏已切换，请重新连接米游社", true, cx);
+                    app.message("游戏已切换，请重新登录米游社", true, cx);
                     return;
                 }
-                let roles = match result.and_then(|roles| {
-                    app.battle.attach_session(&app.lib.dir, cookie)?;
-                    Ok(roles)
+                let count = match result.and_then(|(member, roles)| {
+                    app.battle.attach_member(&app.lib.dir, member, &roles)?;
+                    Ok(roles.len())
                 }) {
-                    Ok(roles) => roles,
+                    Ok(count) => count,
                     Err(e) => {
-                        app.message(format!("连接失败 · {e}"), true, cx);
+                        app.message(format!("登录失败 · {e}"), true, cx);
                         return;
                     }
                 };
                 app.change_profile(cx);
-                let b = &mut app.battle;
-                b.roles = roles;
-                b.enter_game(game);
-                if b.roles.is_empty() {
-                    b.error = Some(format!("当前账号没有绑定{}国服角色", game.title()));
-                } else if Tab::for_game(game).contains(&tab) {
-                    b.select_tab(tab);
+                app.battle.enter_game(game);
+                if open_records {
+                    if let Err(e) = app.official_records(cx) {
+                        app.message(e.to_string(), true, cx);
+                    }
+                } else {
+                    if app.page == Page::Battle && app.battle.selected.is_some() {
+                        app.battle_enter(cx);
+                    }
+                    app.message(format!("已登录米游社，共读取 {count} 个角色"), false, cx);
                 }
-                if app.page == Page::Battle {
-                    app.battle_enter(cx);
-                }
-                app.message("已登录米游社，登录状态已加密保存", false, cx);
             });
         })
         .detach();
@@ -329,38 +513,74 @@ impl Ninix {
         if let Some(icon) = self.battle.profile.image.take() {
             cx.drop_image(icon, None);
         }
+        let active = (self.page == Page::Battle && self.battle.panel && !self.battle.is_backup())
+            .then_some(self.battle.query.tab);
         self.battle.reset(cx);
         self.battle.resume_account();
+        if let Some(tab) = active {
+            self.battle
+                .enter_game(self.lib.data.selected_game().unwrap_or(self.plan.game));
+            self.battle.panel = true;
+            self.battle.select_tab(tab);
+        }
         self.battle.close_profile();
         self.ledger = Default::default();
         self.profile_avatar(cx);
     }
 
-    pub(crate) fn profile_avatar(&self, cx: &mut Cx) {
-        if self.media.offline() {
-            return;
-        }
+    pub(crate) fn profile_avatar(&mut self, cx: &mut Cx) {
         let profile = &self.battle.profile;
         let book = profile.book();
         let Some(user) = book.current() else {
             return;
         };
         let id = user.id.clone();
-        let saved_avatar = user.avatar.clone();
+        let saved_avatar = user.avatar.as_deref().and_then(api::avatar_url);
         let epoch = profile.epoch;
-        let work = cx.background_spawn(async move {
-            let info = api::public_profile(&id);
+        let dir = self.lib.dir.clone();
+        let lookup = (!self.media.offline())
+            .then(|| cx.background_spawn(async move { api::public_profile(&id) }));
+        cx.spawn(async move |this, cx| {
+            // 上次已知的头像不必等待昵称请求。换号或退出时丢弃旧账号的异步结果。
+            let mut fresh = false;
+            if let Some(url) = saved_avatar.clone() {
+                let root = dir.clone();
+                if let Some((image, valid)) = cx
+                    .background_spawn(async move { super::portraits::preview(&root, &url) })
+                    .await
+                {
+                    fresh = valid;
+                    let _ = this.update(cx, |app, cx| {
+                        let profile = &mut app.battle.profile;
+                        if profile.epoch == epoch && profile.image.is_none() {
+                            profile.image = Some(image);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            let Some(lookup) = lookup else { return };
+            let info = lookup.await;
+            if !matches!(
+                this.update(cx, |app, _| app.battle.profile.epoch == epoch
+                    && !app.media.offline()),
+                Ok(true)
+            ) {
+                return;
+            }
             let url = info
                 .as_ref()
                 .and_then(|v| v.1.as_ref())
                 .or(saved_avatar.as_ref());
-            let icon = url
-                .and_then(|url| api::avatar_url(url))
-                .and_then(|url| crate::art::official_icon(&url, 144));
-            (info, icon)
-        });
-        cx.spawn(async move |this, cx| {
-            let (info, icon) = work.await;
+            let icon = if let Some(url) =
+                url.filter(|url| !fresh || Some(*url) != saved_avatar.as_ref())
+            {
+                let url = url.clone();
+                cx.background_spawn(async move { super::portraits::load(&dir, &url) })
+                    .await
+            } else {
+                None
+            };
             let _ = this.update(cx, |app, cx| {
                 let profile = &mut app.battle.profile;
                 if profile.epoch != epoch || app.media.offline() {
@@ -393,15 +613,11 @@ impl Ninix {
         match event {
             ProfileEvent::Open => {
                 self.notice = None;
-                if self.battle.profile.book().members.is_empty() {
-                    self.start_prompt(Connect::Battle, cx);
-                } else {
-                    self.battle.profile.open = !self.battle.profile.open;
-                }
+                self.battle.profile.adding = false;
+                self.battle.profile.open = !self.battle.profile.open;
             }
             ProfileEvent::Add => {
-                self.battle.close_profile();
-                self.start_prompt(Connect::Battle, cx);
+                self.battle.profile.adding = true;
             }
             ProfileEvent::Select(index) => {
                 self.battle
@@ -412,6 +628,15 @@ impl Ninix {
                 if self.page == Page::Battle {
                     self.battle_enter(cx);
                 }
+            }
+            ProfileEvent::SelectRole(member, index) => {
+                let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
+                self.battle
+                    .profile
+                    .book()
+                    .commit(&self.lib.dir, |b| b.select_role(member, index, game))?;
+                self.change_profile(cx);
+                self.battle_enter(cx);
             }
             ProfileEvent::Toggle => {
                 self.battle
@@ -440,23 +665,11 @@ impl Ninix {
         Ok(())
     }
 
+    // 战绩过期时保留已存的启动授权。
     pub(super) fn expire_account(&mut self, cx: &mut Cx) {
-        let result = self
-            .battle
-            .profile
-            .book()
-            .commit(&self.lib.dir, Book::forget);
-        if result.is_err() {
-            let _ = self.battle.profile.book().forget();
-        }
-        self.change_profile(cx);
-        let message = if result.is_ok() {
-            "米游社会话已失效，请重新登录"
-        } else {
-            "会话已失效，无法移除本地授权，请检查目录权限后重新登录"
-        };
-        self.battle.error = Some(message.into());
-        self.message(message, true, cx);
+        self.battle.error = Some("米游社战绩登录已过期，请重新登录。".into());
+        self.battle.recovery = Recovery::Login;
+        cx.notify();
     }
 }
 
@@ -502,6 +715,237 @@ mod tests {
                 assert!(!fs::read(&path)?.windows(14).any(|v| v == b"synthetic-only"));
             }
         }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn preferred_role_is_local_to_the_member_and_survives_reconnect() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let game = GameId::Genshin;
+        let roles = || -> Vec<Role> {
+            ["100000001", "100000002"]
+                .map(|uid| Role {
+                    id: super::super::Identity {
+                        game,
+                        uid: uid.to_owned(),
+                        region: "cn_gf01".into(),
+                    },
+                    name: "示例".into(),
+                    server: "天空岛".into(),
+                    level: "56".into(),
+                    records: Default::default(),
+                    names: Default::default(),
+                })
+                .into()
+        };
+        let mut state = Battle {
+            game: Some(game),
+            ..Default::default()
+        };
+        state.attach_member(&dir, Member::parse(FIXTURE)?, &roles())?;
+        state.remember_role(&dir, 1)?;
+        state.attach_member(
+            &dir,
+            Member::parse(&FIXTURE.replace("123456789", "987654321"))?,
+            &roles(),
+        )?;
+        assert_eq!(state.preferred_role(game), Some(0));
+        state.remember_role(&dir, 0)?;
+        state.attach_member(&dir, Member::parse(FIXTURE)?, &roles())?;
+        let mut restored = Battle::restore(&dir)?;
+        restored.roles.reverse();
+        restored.enter_game(game);
+        assert_eq!(restored.role().unwrap().id.uid, "100000002");
+        restored.official = Some(Arc::default());
+        let window = Arc::downgrade(restored.official.as_ref().unwrap());
+        restored.select_role(1);
+        assert_eq!(restored.role().unwrap().id.uid, "100000001");
+        assert!(
+            window.upgrade().is_some(),
+            "同一账号切换原神角色时应保留战绩窗口"
+        );
+        restored.select_role(0);
+        assert!(window.upgrade().is_some());
+        restored.enter_game(GameId::StarRail);
+        assert!(restored.official.is_none());
+        restored.enter_game(game);
+        assert_eq!(restored.role().unwrap().id.uid, "100000002");
+        assert!(!restored.wants_data(Page::Battle));
+        restored.panel = true;
+        assert!(restored.wants_data(Page::Battle));
+        restored.leave_panel();
+        assert!(!restored.wants_data(Page::Home));
+        restored.daily = true;
+        assert!(restored.wants_data(Page::Home));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn saved_roles_switch_the_session_and_never_persist_snapshots() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let mut b = Battle::default();
+        let mut roles = GameId::ALL.map(|game| Role {
+            id: Identity {
+                game,
+                uid: "100000011".into(),
+                region: "cn_gf01".into(),
+            },
+            name: "演示旅行者".into(),
+            server: "天空岛".into(),
+            level: "51".into(),
+            records: Default::default(),
+            names: Default::default(),
+        });
+        roles[0].names.insert("sample".into(), "roster-only".into());
+        roles[0]
+            .records
+            .insert(Default::default(), Default::default());
+        b.attach_member(&dir, Member::parse(FIXTURE)?, &roles)?;
+        let other = FIXTURE.replace("123456789", "333333333");
+        roles[0].id.uid = "100000099".into();
+        b.attach_member(&dir, Member::parse(&other)?, &roles[..1])?;
+        let mut b = Battle::restore(&dir)?;
+        b.enter_game(GameId::Genshin);
+        assert_eq!(b.role().unwrap().id.uid, "100000099");
+        let choices = b.other_roles(GameId::Genshin);
+        assert_eq!(choices.len(), 1);
+        let (owner, index, role) = &choices[0];
+        assert_eq!(role.id.uid, "100000011");
+        assert!(
+            b.profile
+                .book()
+                .commit(&dir, |book| book.select_role(
+                    *owner,
+                    *index,
+                    GameId::Zenless
+                ))
+                .is_err()
+        );
+        assert!(b.session.as_deref().is_some_and(|s| s == &other));
+        b.profile.book().commit(&dir, |book| {
+            book.select_role(*owner, *index, GameId::Genshin)
+        })?;
+        let mut restored = Battle::restore(&dir)?;
+        assert!(restored.session.as_deref().is_some_and(|s| s == FIXTURE));
+        for game in GameId::ALL {
+            restored.enter_game(game);
+            let role = restored.role().unwrap();
+            assert_eq!(role.id.uid, "100000011");
+            assert!(role.names.is_empty() && role.records.is_empty());
+        }
+        assert!(
+            !fs::read(dir.join(FILE))?
+                .windows(9)
+                .any(|v| v == b"100000011")
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn community_reconnect_keeps_separate_game_authorization() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let mut b = Battle::default();
+        b.attach_session(
+            &dir,
+            format!("{FIXTURE}; mid=sample-a; stoken=example-only"),
+        )?;
+        b.profile.book().commit(&dir, Book::toggle)?;
+        b.attach_session(
+            &dir,
+            format!("{FIXTURE}; DEVICEFP=updated; _MHYUUID=from-page"),
+        )?;
+        let restored = Battle::restore(&dir)?;
+        let book = restored.profile.book();
+        let account = book.current().unwrap();
+        assert!(account.enabled && !account.launch.is_empty());
+        assert!(!account.records.contains("stoken"));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_keeps_the_same_accounts_device_when_both_fields_are_absent() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let mut b = Battle::default();
+        let pair = "; _MHYUUID=first-site; DEVICEFP=first-fp";
+        b.attach_session(&dir, format!("{FIXTURE}{pair}"))?;
+        b.attach_session(&dir, FIXTURE.replace("123456789", "987654321"))?;
+        assert!(!crate::login::has_device(b.session.as_deref().unwrap()));
+        let renewed = FIXTURE.replace("synthetic-only", "renewed-authorization");
+        b.attach_session(&dir, renewed.clone())?;
+        let expected = Member::parse(&format!("{renewed}{pair}"))?;
+        assert!(b.session.as_deref() == Some(&expected.records));
+        let restored = Battle::restore(&dir)?;
+        assert!(restored.session.as_deref() == Some(&expected.records));
+        assert!(restored.profile.book().current().unwrap().launch.is_empty());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_never_fills_in_a_partial_device_or_overwrites_a_new_one() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let mut b = Battle::default();
+        for fields in [
+            "_MHYUUID=new",
+            "device_fp=new",
+            "_MHYUUID=new; DEVICEFP=new",
+        ] {
+            b.attach_session(&dir, format!("{FIXTURE}; _MHYUUID=old; DEVICEFP=old"))?;
+            let fresh = format!("{FIXTURE}; {fields}");
+            b.attach_session(&dir, fresh.clone())?;
+            assert!(b.session.as_deref() == Some(&Member::parse(&fresh)?.records));
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn account_changes_close_the_window_and_keep_unrelated_authorizations() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        let mut b = Battle::default();
+        b.attach_session(&dir, FIXTURE.into())?;
+        b.official = Some(Arc::default());
+        let window = Arc::downgrade(b.official.as_ref().unwrap());
+        let epoch = b.account_epoch();
+        assert!(window.upgrade().is_some());
+        assert_eq!(b.account_epoch(), epoch);
+        assert!(b.session.as_deref().is_some_and(|s| s == FIXTURE));
+        b.attach_session(&dir, FIXTURE.replace("123456789", "456"))?;
+        assert!(window.upgrade().is_none());
+        assert_eq!(b.profile.book().members.len(), 2);
+        assert!(b.session.as_deref().is_some_and(|s| s.contains("=456;")));
+        assert!(b.roles.is_empty() && b.selected.is_none());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn device_information_does_not_enable_game_login() -> Result<()> {
+        let dir = temp();
+        fs::create_dir(&dir)?;
+        Battle::default().attach_session(&dir, FIXTURE.to_owned())?;
+        let mut b = Battle::restore(&dir)?;
+        let upgraded = format!("{FIXTURE}; DEVICEFP=official-fp; _MHYUUID=official-id");
+        b.attach_session(&dir, upgraded)?;
+        let b = Battle::restore(&dir)?;
+        assert_eq!(b.profile.book().members.len(), 1);
+        assert!(b.profile.book().current().unwrap().launch.is_empty());
+        let records = b.session.as_deref().unwrap();
+        assert!(
+            records.contains("DEVICEFP=official-fp") && records.contains("_MHYUUID=official-id")
+        );
+        let raw = fs::read(dir.join(FILE))?;
+        assert!(!raw.windows(9).any(|v| v == b"official-"));
         fs::remove_dir_all(dir)?;
         Ok(())
     }

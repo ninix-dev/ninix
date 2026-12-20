@@ -2,11 +2,13 @@
 from collections import defaultdict
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 from workspace import sdk_files
+from build_installer import ARCHIVE, DIGEST
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
@@ -50,6 +52,29 @@ def archive(label, files):
     return path
 
 
+def component_notices(folder, name, label):
+    packages = Path(os.environ.get('NUGET_PACKAGES', Path.home() / '.nuget/packages'))
+    deps = json.loads((folder / f'Ninix.{name}.deps.json').read_text('utf-8-sig'))
+    lines = ['', label, 'Starward 0.19.6 | MIT | records/LICENSE-Starward',
+             'Vanara 5.0.8 | MIT | records/LICENSE-Vanara',
+             'Windows SDK | https://aka.ms/WinSDKLicenseURL']
+    licenses = defaultdict(list)
+    for library, entry in deps['libraries'].items():
+        if entry['type'] == 'project':
+            continue
+        package = library.removeprefix('runtimepack.')
+        if package.startswith('Microsoft.Web.WebView2.Core.Projection/'):
+            continue  # 包含在 Microsoft.Web.WebView2 的分发许可中。
+        lines.append(f'https://www.nuget.org/packages/{package}')
+        directory = packages / package.lower()
+        for item in sorted(directory.iterdir()):
+            if item.is_file() and item.name.lower().startswith(('license', 'notice', 'third-party', 'thirdparty')):
+                licenses[item.read_text('utf-8-sig', errors='replace')].append(f'{package} / {item.name}')
+    for text, names in licenses.items():
+        lines.extend(['', *names, '', text])
+    return '\n'.join(lines) + '\n'
+
+
 def main():
     meta = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--format-version', '1', '--locked', '--offline',
@@ -68,13 +93,34 @@ def main():
               'samples/demo.json', 'samples/battle.json', 'samples/beyond.json']
     assets = {ROOT / item: Path(item) for item in common}
     assets[binary] = Path('Ninix.exe')
+    installer = binary.parent / 'installer'
+    for required in ('Ninix.Install.exe', 'Ninix.Install.dll', 'Starward.Core.dll', 'Ninix.Install.deps.json',
+                     'Ninix.Install.runtimeconfig.json', 'coreclr.dll', 'x64/7z.dll'):
+        if not (installer / required).is_file():
+            raise FileNotFoundError(f'请先运行 scripts/build_installer.py，缺少 {required}')
+    if sha256(ARCHIVE.read_bytes()).hexdigest() != DIGEST:
+        raise ValueError('安装引擎源码校验失败')
+    for file in installer.rglob('*'):
+        if file.is_file() and file.suffix.lower() in {'.dll', '.exe', '.json'}:
+            assets[file] = Path('installer') / file.relative_to(installer)
+    records = binary.parent / 'records'
+    for required in ('Ninix.Records.exe', 'Ninix.Records.dll', 'resources.pri', 'Microsoft.UI.Xaml.dll'):
+        if not (records / required).is_file():
+            raise FileNotFoundError(f'请先按 README 构建 WinUI 战绩组件，缺少 {required}')
+    for file in records.rglob('*'):
+        if file.is_file() and file.suffix.lower() in {
+                '.dll', '.exe', '.json', '.pri', '.xbf', '.winmd', '.dat', '.mui', '.html', '.png'}:
+            assets[file] = Path('records') / file.relative_to(records)
+    for license_file in (ROOT / 'records').glob('LICENSE-*'):
+        assets[license_file] = Path('records') / license_file.name
     assets[ROOT / 'crates/app/assets/icons/LICENSE-LUCIDE'] = Path('LICENSE-LUCIDE')
     for source, relative in assets.items():
         target = bundle / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     notice = bundle / 'THIRD-PARTY.txt'
-    notice.write_text(notices(meta), encoding='utf-8')
+    notice.write_text(notices(meta) + component_notices(records, 'Records', 'WinUI 3 战绩组件')
+                      + component_notices(installer, 'Install', '游戏安装组件'), encoding='utf-8')
     packaged = {bundle / rel: rel for rel in assets.values()}
     packaged[notice] = Path(notice.name)
     win_zip = archive(bundle.name, packaged)
@@ -82,10 +128,17 @@ def main():
     source_files = {ROOT / i: Path(i) for i in [*common, '.gitignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']}
     for item in (ROOT / 'crates').rglob('*'):
         if item.is_file() and (item.suffix.lower() in {
-            '.toml', '.rs', '.rc', '.svg', '.ico', '.jpg'} or item.name == 'LICENSE-LUCIDE'):
+            '.toml', '.rs', '.rc', '.svg', '.ico', '.jpg', '.js'} or item.name == 'LICENSE-LUCIDE'):
             source_files[item] = item.relative_to(ROOT)
     for item in (ROOT / 'scripts').glob('*.py'):
         source_files[item] = item.relative_to(ROOT)
+    source_files[ARCHIVE] = ARCHIVE.relative_to(ROOT)
+    for item in (ROOT / 'installer').iterdir():
+        if item.is_file() and item.suffix in {'.cs', '.csproj'}:
+            source_files[item] = item.relative_to(ROOT)
+    for item in [*(ROOT / 'records').iterdir(), *(ROOT / 'records/DeviceFp').glob('*.cs')]:
+        if item.is_file() and (item.suffix in {'.cs', '.xaml', '.csproj', '.manifest'} or item.name.startswith('LICENSE-')):
+            source_files[item] = item.relative_to(ROOT)
     source_files = {file: Path('ninix') / relative for file, relative in source_files.items()}
     source_files.update(sdk_files(ROOT))
     src_zip = archive(f'{name}-source', source_files)

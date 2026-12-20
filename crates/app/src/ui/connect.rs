@@ -11,9 +11,7 @@ pub(crate) enum Event {
     Clear,
     Submit,
     Cancel,
-    SignIn,
     Manual,
-    Web,
     Import,
     ReadHistory,
 }
@@ -66,15 +64,10 @@ impl Prompt {
                 "打开原神千星奇域的颂愿历史，粘贴本人颂愿记录链接。也可以导入含颂愿数据的 UIGF v4.2 文件。",
                 "颂愿和普通祈愿分开统计。链接含临时授权，请勿分享。",
             ),
-            Connect::Battle if self.manual => (
-                "手动连接米游社",
-                "仅粘贴你本人的米游社会话 Cookie。内容会隐藏，用于查询国服角色和战绩。游戏登录另需通行证授权和手动开启。",
-                "不要输入密码或验证码。Windows 会为当前用户加密保存会话，可从左下角头像退出。",
-            ),
             Connect::Battle => (
-                "连接米游社",
-                "在米哈游官方窗口登录，点「连接账号」读取国服角色、战绩与便笺。若官网同时授予游戏登录权限，可在头像中单独开启。",
-                "Windows 会为当前用户加密保存会话，重开后自动恢复。点左下角头像可退出登录。",
+                "输入 Cookie",
+                "请粘贴你本人的米游社 Cookie，用于读取绑定的游戏角色。",
+                "输入内容将隐藏并由 Windows 加密保存。不要输入密码或验证码。",
             ),
         };
         let mut card = col()
@@ -165,29 +158,9 @@ impl Prompt {
             .p(px(18.))
             .gap(px(9.))
             .bg(rgba(tint(colors().background, 0xdc)));
-        if battle {
-            actions = actions.child(
-                button(
-                    cx,
-                    action(Event::Manual),
-                    "",
-                    if self.manual {
-                        "返回"
-                    } else {
-                        "手动连接"
-                    },
-                    false,
-                )
-                .px(px(11.)),
-            );
-            if !self.manual {
-                actions = actions.child(
-                    button(cx, action(Event::Web), "external-link", "官方网页", false).px(px(11.)),
-                );
-            }
-        } else if history.is_some() {
+        if history.is_some() {
             actions = actions.child(button(cx, action(Event::Manual), "", "使用已有链接", false));
-        } else if self.kind != Connect::Ledger {
+        } else if !battle && self.kind != Connect::Ledger {
             actions = actions.child(button(
                 cx,
                 action(Event::Import),
@@ -201,20 +174,16 @@ impl Prompt {
             .child(
                 button(
                     cx,
-                    action(if self.manual {
-                        Event::Submit
-                    } else if history.is_some() {
+                    action(if history.is_some() {
                         Event::ReadHistory
                     } else {
-                        Event::SignIn
+                        Event::Submit
                     }),
                     "",
-                    if self.manual {
-                        "确认"
-                    } else if history.is_some() {
+                    if history.is_some() {
                         "允许并更新"
                     } else {
-                        "官网登录"
+                        "确认"
                     },
                     true,
                 )
@@ -265,15 +234,12 @@ impl Prompt {
 
 impl Ninix {
     pub(crate) fn start_prompt(&mut self, kind: Connect, cx: &mut Cx) {
-        if kind == Connect::Battle && self.page != Page::Battle {
-            self.enter_page(Page::Battle, cx);
-        }
         self.notice = None;
         self.prompt = Some(Prompt {
             focus: cx.focus_handle(),
             kind,
             value: String::new(),
-            manual: kind != Connect::Battle,
+            manual: true,
             history: None,
         });
     }
@@ -344,7 +310,7 @@ impl Ninix {
                 ensure!(!prompt.value.trim().is_empty(), "请先粘贴内容");
                 let value = prompt.value.trim().to_owned();
                 match kind {
-                    Connect::Battle => self.battle_connect(value, cx)?,
+                    Connect::Battle => self.battle_connect(value, false, cx)?,
                     Connect::Ledger => self.ledger_connect(value, cx)?,
                     Connect::Gacha | Connect::Beyond => {
                         self.wish_connect(value, kind == Connect::Beyond, cx)?
@@ -352,37 +318,53 @@ impl Ninix {
                 }
                 self.prompt = None;
             }
-            Event::SignIn | Event::Web => {
-                ensure!(!self.media.offline(), "请先在设置中开启联网更新");
-                ensure!(!self.signing_in, "官方窗口已打开，请切换到该窗口继续");
-                let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
-                let dir = self.lib.dir.join("OfficialWeb");
-                let view_only = matches!(event, Event::Web);
-                let epoch = self.battle.account_epoch();
-                let task = std::thread::Builder::new()
-                    .name("official-account".into())
-                    .spawn(move || crate::login::open(&dir, game, view_only))?;
-                self.prompt = None;
-                self.signing_in = true;
-                cx.spawn(async move |this,cx|{
-                    while !task.is_finished(){cx.background_executor().timer(std::time::Duration::from_millis(180)).await;}
-                    let reply=task.join();
-                    let _=this.update(cx,|app,cx|{
-                        app.signing_in=false;
-                        if app.battle.account_epoch() != epoch { return; }
-                        match reply {
-                            Ok(Ok(Some(value))) if !app.media.offline() && app.lib.data.selected_game().unwrap_or(app.plan.game)==game=>{
-                                if let Err(e)=app.battle_connect(value,cx){app.message(e.to_string(),true,cx);}
-                            },
-                            Ok(Ok(Some(_)))=>app.message("联网或游戏已切换，请重新连接",true,cx),
-                            Ok(Ok(None))=>(),
-                            _=>app.message("无法打开官方登录窗口，请检查 Microsoft Edge WebView2 运行时，或选择手动连接。",true,cx),
-                        }
-                        cx.notify();
-                    });
-                }).detach();
-            }
         }
+        Ok(())
+    }
+
+    pub(in crate::ui) fn web_login(&mut self, cx: &mut Cx) -> Result<()> {
+        ensure!(!self.media.offline(), "请先在设置中开启联网更新");
+        ensure!(!self.signing_in, "官方窗口已打开，请切换到该窗口继续");
+        self.battle.close_records();
+        let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
+        let dir = self.lib.dir.join("OfficialWeb");
+        let epoch = self.battle.account_epoch();
+        let task = std::thread::Builder::new()
+            .name("official-account".into())
+            .spawn(move || crate::login::open(&dir, game))?;
+        self.prompt = None;
+        self.signing_in = true;
+        cx.spawn(async move |this, cx| {
+            while !task.is_finished() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(180))
+                    .await;
+            }
+            let reply = task.join();
+            let _ = this.update(cx, |app, cx| {
+                app.signing_in = false;
+                cx.notify();
+                if app.battle.account_epoch() != epoch {
+                    return;
+                }
+                let current = app.lib.data.selected_game().unwrap_or(app.plan.game);
+                match reply {
+                    Ok(Ok(Some(value))) if !app.media.offline() && current == game => {
+                        if let Err(e) = app.battle_connect(value, false, cx) {
+                            app.message(e.to_string(), true, cx);
+                        }
+                    }
+                    Ok(Ok(Some(_))) => app.message("联网状态或游戏已切换，请重新登录", true, cx),
+                    Ok(Ok(None)) => (),
+                    _ => app.message(
+                        "无法打开官方窗口，请检查 Microsoft Edge WebView2 运行时。",
+                        true,
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
         Ok(())
     }
 }

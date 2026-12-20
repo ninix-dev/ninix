@@ -1,4 +1,4 @@
-use crate::{Action, Counter, Ninix, Page, Pick};
+use crate::{Action, Counter, Menu, Ninix, Page, Pick};
 use gpui::{
     AnimationExt, Background, Context, Div, FontWeight, IntoElement, ObjectFit, Stateful, Svg,
     Window, WindowControlArea, div, img, linear_color_stop, linear_gradient, prelude::*, px,
@@ -9,15 +9,19 @@ use ninix_core::{GameId, rules, toolbox};
 pub(crate) mod album;
 pub(crate) mod battle;
 pub(crate) mod connect;
+pub(crate) mod downloads;
 pub(crate) mod gacha;
+pub(crate) mod game_settings;
 mod home;
 pub(crate) mod ledger;
 pub(crate) mod motion;
+mod navigation;
+mod switcher;
 mod tools;
 pub(crate) mod wish;
 
 use crate::theme::{Theme, colors, tint};
-const R: f32 = 14.;
+const R: f32 = 16.;
 
 type Cx<'a> = Context<'a, Ninix>;
 fn row() -> Div {
@@ -32,16 +36,11 @@ fn space() -> Div {
 fn layer() -> Div {
     div().absolute().top_0().left_0().size_full()
 }
-fn blurred_background(app: &Ninix, width: f32, height: f32) -> gpui::Img {
-    let source = app.artwork().ambient.clone();
+fn blurred_background(art: &crate::Art, width: f32, height: f32) -> gpui::Img {
+    let source = art.ambient.clone();
     // 将滤波采样限制在当前精灵内。放大视频时，哪怕采到相邻图像的半个纹素，边缘也会闪烁。
-    let inset = match &source {
-        gpui::ImageSource::Render(image) => {
-            let size = image.size(0);
-            (width / size.width.0 as f32).max(height / size.height.0 as f32) * 0.75
-        }
-        _ => 0.,
-    };
+    let size = source.size(0);
+    let inset = (width / size.width.0 as f32).max(height / size.height.0 as f32) * 0.75;
     let bleed = inset.ceil().min(width.max(height) * 0.02);
     img(source)
         .absolute()
@@ -63,8 +62,12 @@ fn glass() -> Div {
         .relative()
         .rounded(px(R))
         .border_1()
-        .border_color(rgba(0xffffff18))
-        .bg(rgba(0x0c0d1278))
+        .border_color(rgba(0xffffff20))
+        .bg(fade(
+            145.,
+            tint(colors().surface, 0x80),
+            tint(colors().background, 0x60),
+        ))
 }
 fn panel() -> Div {
     glass().p(px(24.)).gap(px(16.)).flex_none()
@@ -129,17 +132,17 @@ fn button(cx: &Cx, action: Action, glyph: &str, label: &str, primary: bool) -> S
         .gap(px(6.))
         .h(px(32.))
         .px(px(11.))
-        .rounded(px(5.))
+        .rounded(px(9.))
         .bg(rgba(if primary {
             tint(colors().primary, 0xff)
         } else {
-            0xffffff10
+            0xffffff15
         }))
         .border_1()
         .border_color(rgba(if primary {
             tint(colors().primary, 0xff)
         } else {
-            0xffffff0c
+            0xffffff1c
         }))
         .hover(move |s| {
             if primary {
@@ -280,27 +283,11 @@ impl Ninix {
                 .child(button(cx,Action::Pick(Pick::Game),"folder-open","浏览本地文件",false)));
         }
         for (i, game) in games.iter().enumerate() {
-            let current = self.lib.data.selected == i;
+            let current = self.lib.data.preview.is_none() && self.lib.data.selected == i;
             let running = self.lib.running(i);
             let mut line = row()
                 .gap(px(15.))
-                .child(
-                    row()
-                        .size(px(54.))
-                        .flex_none()
-                        .justify_center()
-                        .bg(rgba(tint(colors().primary, 0x20)))
-                        .rounded(px(16.))
-                        .child(icon(
-                            "gamepad-2",
-                            26.,
-                            if current {
-                                colors().primary
-                            } else {
-                                colors().subtle_text()
-                            },
-                        )),
-                )
+                .child(self.game_icon(&game.name, 54.))
                 .child(
                     col()
                         .gap(px(3.))
@@ -331,6 +318,19 @@ impl Ninix {
                     );
             } else {
                 line = line
+                    .when(
+                        game.product().is_some_and(|id| self.downloads.released(id)),
+                        |s| {
+                            s.child(
+                                small(
+                                    cx,
+                                    Action::Download(downloads::Event::Manage(i)),
+                                    "refresh-cw",
+                                )
+                                .tooltip(home::hint("检查更新与预下载")),
+                            )
+                        },
+                    )
                     .child(small(cx, Action::Reveal(i), "folder-open"))
                     .child(button(
                         cx,
@@ -353,9 +353,44 @@ impl Ninix {
                         .child(small(cx, Action::Remove(i), "trash"));
                 }
             }
-            list = list.child(panel().child(line));
+            list = list.child(
+                panel()
+                    .p(px(20.))
+                    .when(current, |s| {
+                        s.border_color(rgba(tint(colors().primary, 0xb0)))
+                    })
+                    .child(line),
+            );
         }
         list
+    }
+}
+
+pub(crate) struct MainWindow(pub gpui::Entity<Ninix>);
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = self.0.read(cx);
+        let mut root = div().relative().size_full().overflow_hidden();
+        if app.page != Page::Home {
+            let size = window.viewport_size();
+            root = root.child(blurred_background(
+                app.artwork(cx),
+                size.width.into(),
+                size.height.into(),
+            ));
+        }
+        // 只有首页的毛玻璃和背景预览依赖视频帧。其他页面复用 GPUI 的前景绘制结果，
+        // 输入、动效、数据变化以及窗口尺寸变化仍会使其失效。
+        if app.media.frame.is_some() && !matches!(app.page, Page::Home | Page::Background) {
+            root.child(
+                self.0
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().size_full()),
+            )
+        } else {
+            root.child(self.0.clone())
+        }
     }
 }
 
@@ -371,6 +406,12 @@ impl Render for Ninix {
             }
         }
         let mut shell = self.layout(window, cx);
+        if let Some(dialog) = &self.game_settings {
+            shell = shell.child(dialog.render(self, window, cx));
+        }
+        if let Some(dialog) = self.download_dialog(window, cx) {
+            shell = shell.child(dialog);
+        }
         if let Some(ref prompt) = self.prompt {
             if !prompt.focus.is_focused(window) {
                 prompt.focus.focus(window, cx);
@@ -381,7 +422,12 @@ impl Render for Ninix {
             shell = shell.child(
                 row()
                     .absolute()
-                    .bottom(px(24.))
+                    .when(self.page == Page::Home, |s| {
+                        s.top(px(navigation::TOP + 16.))
+                    })
+                    .when(self.page != Page::Home, |s| {
+                        s.bottom(px(navigation::FOOTER + 8.))
+                    })
                     .left_0()
                     .w_full()
                     .justify_center()

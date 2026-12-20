@@ -88,7 +88,10 @@ impl Client {
         ensure!(Instant::now() < self.deadline, "获取启动器资源超时");
         let (host, path) = super::https(url).context("无效的资源地址")?;
         ensure!(
-            matches!(host, super::API_HOST | super::CDN_HOST),
+            matches!(
+                host,
+                super::API_HOST | super::CDN_HOST | super::GLOBAL_CDN_HOST
+            ),
             "未知资源域名"
         );
         self.download(host, path, &[], limit, out)

@@ -9,7 +9,7 @@ from tempfile import mkdtemp
 from types import SimpleNamespace
 
 from PIL import Image, ImageChops
-from window_test import click, run, capture, user
+from window_test import toolbar, click, run, capture, user
 from workspace import copy_probe
 
 
@@ -51,6 +51,7 @@ def main():
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
     parser.add_argument('--video', type=Path)
     parser.add_argument('--repeat', type=int, default=2)
+    parser.add_argument('--pulls', type=int, default=0, help='加入模拟抽卡记录并测量启动时的窗口消息延迟')
     parser.add_argument('--shell-probe', type=Path, metavar='SOURCE',
                         help='Build a disposable copy of SOURCE for the nested message loop regression')
     args = parser.parse_args()
@@ -84,13 +85,34 @@ fn main() {
         Image.new('RGB', (1184, 668), '#91b6e4').save(poster)
         game['cover'] = str(poster)
     library = profile / 'library.json'
-    library.write_text(json.dumps(dict(games=[game], selected=0, accounts=[], wallpaper=None)), encoding='utf-8')
+    accounts = []
+    if args.pulls:
+        pull = dict(pool='301', name='普通武器', time='2026-01-01 12:00:00', item_type='武器',
+                    raw_pool='301', item_id='11111', gacha_id='1', count='1', name_is_fallback=False,
+                    rank=3, raw_rank='3')
+        records = [dict(pull, id=str(i + 1)) for i in range(args.pulls)]
+        accounts.append(dict(id='genshin:demo', game='genshin', uid='demo', uid_is_number=False,
+                             timezone=8, lang='zh-cn', records=records))
+    library.write_text(json.dumps(dict(games=[game], selected=0, accounts=accounts, wallpaper=None),
+                                  ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     (profile / 'appearance.json').write_text('{"offline":true}', encoding='utf-8')
+
+    def wait_for_background(_, hwnd):
+        if args.video:
+            return
+        # 限制 CPU 后，测试图片可能晚于窗口首帧。只比较同一张背景上的控件。
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if capture(hwnd).getpixel((540, 190)) == (145, 182, 228):
+                return
+            time.sleep(.15)
+        raise AssertionError('Test background did not load')
 
     def exercise(proc, hwnd):
         width, height = capture(hwnd).size
-        # 点击启动按钮主区域的中心，避开右侧宽 44 像素的齿轮按钮。
-        launch = (width - 40 - 44 - (180 - 44) // 2, height - 40 - 22)
+        # 首页启动键与齿轮共用右下方的 188 × 44 圆角按钮。
+        right = width - 40
+        launch = (right - 112, height - 62)
         sample = (width // 4, height // 3, 3 * width // 4, 2 * height // 3)
 
         def inspect_timer():
@@ -103,23 +125,32 @@ fn main() {
                 return frame
 
             def digits(shot):
-                region = shot.crop((width-170, height-74, width-100, height-50))
+                region = shot.crop((right-155, height-74, right-68, height-50))
                 return region.convert('L').point(lambda v: 255 if v >= 145 else 0)
 
             pid = next(fixture.glob('started-*')).name.split('-')[1]
             print('Expected process label', helper.name, f'({pid})', flush=True)
             away = hover('running-away', 550, 180)
             first = hover('running-hover', *launch)
-            gear = hover('running-gear', width - 62, height - 62)
+            edge = hover('running-edge', right - 54, height - 62)
             if not args.video:
-                box = (width-260, height-150, width, height-86)
+                box = (right-260, height-203, right, height-140)
                 diff = ImageChops.difference(away.crop(box), first.crop(box))
-                assert diff.getbbox() == (30, 19, 230, 62), ('Process hint geometry', diff.getbbox())
-                assert first.crop(box).tobytes() == gear.crop(box).tobytes(), 'Hint missing on gear'
-            click(hwnd, width-62, height-62)
+                assert diff.getbbox() == (30, 10, 230, 53), ('Process hint geometry', diff.getbbox())
+                assert first.crop(box).tobytes() == edge.crop(box).tobytes(), 'Hint missing at timer edge'
+            click(hwnd, *toolbar(hwnd, 'game-settings'))
+            time.sleep(.45)
+            per_game = capture(hwnd)
+            per_game.save(profile / 'screens/running-game-settings.png')
+            if not args.video:
+                assert ImageChops.difference(away.crop(sample), per_game.crop(sample)).getbbox(), 'Game settings did not open'
+            user.PostMessageW(hwnd, 0x100, 27, 0)
+            user.PostMessageW(hwnd, 0x101, 27, 0)
+            time.sleep(.3)
+            click(hwnd, *toolbar(hwnd, 'settings'))
             time.sleep(.4)
             capture(hwnd).save(profile / 'screens/running-settings.png')
-            click(hwnd, 27, 83)
+            click(hwnd, *toolbar(hwnd, 'home'))
             time.sleep(.4)
             time.sleep(max(0, 5.2 - (time.time() - next(fixture.glob('started-*')).stat().st_mtime)))
             later = hover('running-five', *launch)
@@ -128,7 +159,7 @@ fn main() {
             hidden = hover('running-hidden', 550, 180)
             if not args.video:
                 assert hidden.crop(box).tobytes() == away.crop(box).tobytes(), 'Stale process hint'
-                total = (width-350, height-84, width-232, height-40)
+                total = (right-286, height-80, right-203, height-44)
                 assert hidden.crop(total).tobytes() == away.crop(total).tobytes(), 'Cumulative time changed early'
 
         def check_video(stage):
@@ -155,7 +186,24 @@ fn main() {
                 assert len(list(fixture.glob('started-*'))) == attempt - 1
                 unavailable.rename(helper)
                 print('Retrying after missing path', flush=True)
-            click(hwnd, *launch)
+            if args.pulls:
+                # 从松开鼠标起采样，避免 click 的末尾等待跳过最初的存档。
+                pos = (launch[1] << 16) | launch[0]
+                for message, key in [(0x200, 0), (0x201, 1)]:
+                    user.PostMessageW(hwnd, message, key, pos)
+                    time.sleep(.04)
+                user.PostMessageW(hwnd, 0x202, 0, pos)
+                worst = 0
+                until = time.perf_counter() + .6
+                while time.perf_counter() < until:
+                    start = time.perf_counter_ns()
+                    if not user.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 1000, None):
+                        raise RuntimeError('Window unresponsive')
+                    worst = max(worst, time.perf_counter_ns() - start)
+                    time.sleep(.001)
+                print(f'{args.pulls} pulls, launch WM_NULL max {worst / 1e6:.2f} ms', flush=True)
+            else:
+                click(hwnd, *launch)
             if args.shell_probe:
                 marker = fixture / 'shell-probe'
                 deadline = time.monotonic() + 2
@@ -192,7 +240,7 @@ fn main() {
                 restored = capture(hwnd)
                 restored.save(profile / 'screens/restored.png')
                 if not args.video:
-                    area = (width-220, height-84, width-40, height-40)
+                    area = (right-188, height-84, right, height-40)
                     with Image.open(profile / 'screens/home.png') as initial:
                         assert initial.crop(area).tobytes() == restored.crop(area).tobytes(), 'Launch button did not return'
             assert len(list(fixture.glob('started-*'))) == attempt
@@ -202,7 +250,8 @@ fn main() {
                 check_video('after game exit')
 
     run(SimpleNamespace(exe=args.exe, profile=profile, output=profile / 'screens', reference=None,
-                        size=None, delay=1.6, steps=['home', exercise, '27,127', 'album'], open=[]))
+                        size=None, delay=1.6, steps=[wait_for_background, 'home', exercise, '@album', 'album'], open=[]))
+    assert json.loads(library.read_text('utf-8'))['accounts'] == accounts
     print('Launch checks passed')
 
 

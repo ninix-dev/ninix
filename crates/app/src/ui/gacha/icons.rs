@@ -80,7 +80,7 @@ impl Ninix {
                 let name = record.name.trim();
                 if !record.name_is_fallback
                     && !name.is_empty()
-                    && record.analysis_rank(game) == rank
+                    && record.rank == rank
                     && seen.insert(name)
                 {
                     names.push(name.to_owned());

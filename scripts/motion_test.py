@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace
 
 from PIL import ImageChops, ImageStat
-from window_test import capture, run, user, w
+from window_test import toolbar, capture, run, user, w
 
 
 def cpu_seconds(proc):
@@ -68,13 +68,16 @@ def main():
             else:
                 assert len(seen) <= 2, 'Unexpected animation under reduced motion'
 
-        sample('page', 27, 127, (120, 110, 1190, 560))
-        sample('settings', 28, 688, (90, 144, 1246, 345))
+        sample('rail-open', *toolbar(hwnd, 'album'), (16, 65, 190, 480), hover=True)
+        sample('rail-close', 555, 300, (16, 65, 190, 480), hover=True)
+        sample('page', *toolbar(hwnd, 'album'), (120, 110, 1190, 560))
+        sample('settings', *toolbar(hwnd, 'settings'), (90, 144, 1246, 345))
         sample('hover', 230, 298, (88, 251, 374, 346), hover=True)
-        # 主题卡片的预览色固定，取侧栏选中标记的颜色来检测主题切换时的渐变。
-        sample('theme', 230, 298, (2, 686, 7, 708))
-        sample('other', 522, 200, (2, 686, 7, 708))
-        sample('prompt', 28, 646, (394, 236, 886, 480))
+        # 主题卡片的预览色固定，取顶栏标志的颜色来检测主题切换时的渐变。
+        sample('theme', 230, 298, (9, 16, 31, 38))
+        sample('other', 522, 200, (9, 16, 31, 38))
+        sample('login-options', *toolbar(hwnd, 'profile'), (184, 374, 364, 457))
+        sample('prompt', *toolbar(hwnd, 'cookie-login'), (394, 236, 886, 480))
         user.PostMessageW(hwnd, 0x100, 27, 0)
         user.PostMessageW(hwnd, 0x101, 27, 0)
         time.sleep(.7)

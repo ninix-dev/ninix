@@ -15,7 +15,7 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 from theme_test import THEMES, check_picker
-from window_test import run, capture, click, window_for, resize_client, user, c, w
+from window_test import toolbar, run, capture, click, window_for, resize_client, user, c, w
 
 
 def check_chronicle(exe, profile, sample, delay=1.3, button_x=1108):
@@ -40,7 +40,7 @@ def check_chronicle(exe, profile, sample, delay=1.3, button_x=1108):
         assert main_window
         resize_client(main_window)
         time.sleep(.25)
-        click(main_window, button_x, 74)
+        click(main_window, button_x, 88)
         time.sleep(delay)
         user.EnumWindows(collect, 0)
         assert len(windows) == 1, 'Missing portrait window'
@@ -52,7 +52,7 @@ def check_chronicle(exe, profile, sample, delay=1.3, button_x=1108):
         after = capture(portrait)
         after.save(profile / 'screens' / 'selected.png')
         assert ImageChops.difference(before.crop((16, 397, 480, 487)), after.crop((16, 397, 480, 487))).getbbox(), 'Hero did not change'
-        click(main_window, 28, 133)
+        click(main_window, *toolbar(main_window, 'album'))
         time.sleep(.5)
         assert not user.IsWindow(portrait), 'Leaving records should close the portrait'
     finally:
@@ -73,13 +73,14 @@ def check_prompt(exe, profile):
     shots = profile / 'screens'
     run(SimpleNamespace(exe=exe, profile=profile, output=shots, reference=None,
                          client=(1280, 720), delay=1.5, open=[],
-                        steps=['28,645', 'delay=.4', 'prompt', '28,88', 'delay=.4', 'occluded',
-                               '825,464', 'delay=.4', 'closed']))
+                        steps=['@profile', 'delay=.4', 'login-options', '@cookie-login', 'delay=.4',
+                               'prompt', '@home', 'delay=.4', 'occluded', '829,478', 'delay=.4', 'closed']))
     with Image.open(shots / 'prompt.png') as first, Image.open(shots / 'occluded.png') as second, \
             Image.open(shots / 'closed.png') as last:
         box = (392, 226, 882, 489)
         assert not ImageChops.difference(first.crop(box), second.crop(box)).getbbox()
         assert max(ImageStat.Stat(ImageChops.difference(first.crop(box), last.crop(box))).mean) > 3
+    assert not (profile / 'miyoushe.bin').exists() and not (profile / 'OfficialWeb').exists()
 
 
 def main():
@@ -120,18 +121,25 @@ def main():
             print(a, b, 'mean absolute difference', round(delta, 2))
             assert delta > threshold, f'Expected a different view in {b}'
 
-    session('demo', ['28,132','delay=0.9','album','148,182','delay=0.8','preview',
-                     '28,178','wishes','1190,82','detail','28,222','welcome','28,267','ledger',
-                     '28,303','odes-empty','27,29','menu','130,71','tools','27,29','130,33','library',
-                     '27,29','130,109','media',
-                     '28,690','delay=.4','settings'])
+    session('demo', ['@album','delay=0.9','album','148,182','delay=0.8','preview',
+                     '@gacha','wishes','1190,82','detail','@battle','welcome',
+                     '126,96','collapsed','114,96','expanded','212,242','native-abyss','@ledger','ledger',
+                     '@odes','odes-empty','@menu','menu','114,122','tools','@menu','114,84','library',
+                     '@menu','114,160','media',
+                     '@settings','delay=.4','settings'])
     check_picker(shots / 'settings.png', args.theme)
-    session('beyond', ['delay=3','odes','28,177','wishes-back','140,31','delay=.6','rail',
-                       '190,31','delay=.6','zzz','87,31','delay=.6'])
-    session('battle', ['delay=3','overview','170,220','note','170,260','diary','170,301','abyss',
-                       '170,342','theater','170,383','challenge','140,31','delay=.6','other',
-                       '86,31','delay=.6','back'])
-    session('demo', ['compact-wishes','28,215','compact-battle','28,303','compact-odes'],client=(960,620))
+    assert not (profile/'OfficialRecords').exists()
+    assert json.loads((profile/'appearance.json').read_text('utf8'))['records_collapsed'] is False
+    changed('welcome','collapsed',box=(100,68,332,480))
+    # 离线时右侧只有离线标记和空状态，分别检查选中项与内容区。
+    changed('expanded','native-abyss',box=(93,222,332,260))
+    changed('expanded','native-abyss',box=(780,260,942,400))
+    session('beyond', ['delay=3','odes','@gacha','wishes-back','@game2','delay=.6','rail',
+                       '@game3','delay=.6','zzz','@game1','delay=.6'])
+    session('battle', ['delay=3','overview','152,234','note','152,274','diary','152,315','abyss',
+                       '152,356','theater','152,397','challenge','@game2','delay=.6','other',
+                       '@game1','delay=.6','back'])
+    session('demo', ['compact-wishes','@battle','compact-battle','@odes','compact-odes'],client=(960,620))
     for a,b in [('album','preview'), ('wishes','detail'), ('wishes-back','rail'), ('rail','zzz'),
                 ('welcome','ledger'), ('ledger','odes-empty'),('odes-empty','odes'),('tools','library'),
                 ('library','media'),('media','settings'),('welcome','overview'),('overview','note'),
@@ -153,8 +161,8 @@ def main():
             time.sleep(.15)
         raise RuntimeError('Screenshot conversion did not finish')
 
-    session('demo', ['27,127', 'delay=1.2', '1078,70', '110,114', '1000,114', 'multi',
-                     '1213,114', wait_for_conversion, 'delay=.35', 'converted'])
+    session('demo', ['@album', 'delay=1.2', '1078,84', '127,128', '1000,128', 'multi',
+                     '1213,128', wait_for_conversion, 'delay=.35', 'converted'])
     assert originals == {p:p.read_bytes() for p in source.iterdir() if p.is_file()}
     outputs = list(source.glob('Ninix-png-*/*.png'))
     assert len(outputs) == 6

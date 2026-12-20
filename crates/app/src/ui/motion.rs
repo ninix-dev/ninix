@@ -1,5 +1,5 @@
 //! 用显示内容标识过渡动画，避免视频换帧或计时器触发时重播动画。
-use super::{Cx, Page, Theme};
+use super::{Cx, Theme};
 use gpui::{
     Animation, AnimationExt, App, ElementId, IntoElement, SpringAnimation, SpringConfig, Styled,
     Window, px,
@@ -31,7 +31,7 @@ pub(super) fn spring(target: f32) -> SpringAnimation<f32> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hot {
-    Rail(Page),
+    Sidebar,
     Launch,
     Theme(Theme),
     Avatar(usize),

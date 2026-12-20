@@ -1,12 +1,15 @@
+//! 手动导入的离线战绩。在线工具箱由 toolbox 渲染。
 use super::super::*;
 use super::{Battle, Event, model::*};
-use crate::Connect;
 
-fn glyph(tab: Tab) -> &'static str {
+pub(super) fn glyph(tab: Tab) -> &'static str {
     match tab {
         Tab::Overview => "layout-grid",
         Tab::Notes => "clock",
-        Tab::Diary => "calendar",
+        Tab::Diary | Tab::Calendar | Tab::Monthly => "calendar",
+        Tab::Universe => "circle-dot",
+        Tab::Peak => "beyond",
+        Tab::Assault => "sparkle",
         Tab::Abyss | Tab::Hall | Tab::Shiyu => "star",
         Tab::Theater | Tab::Fiction => "sparkles",
         Tab::Onslaught | Tab::Shadow => "circle-dot",
@@ -16,8 +19,12 @@ fn glyph(tab: Tab) -> &'static str {
 fn hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Overview => "查看角色、活跃天数、成就和探索进度",
-        Tab::Notes => "查看当前体力、任务和每日资源恢复进度",
+        Tab::Notes => "查看备份时的体力、任务和每日资源恢复进度",
         Tab::Diary => "按月查看原石与摩拉的来源和收入明细",
+        Tab::Calendar => "按月查看星琼与星轨票的来源和收入明细",
+        Tab::Monthly => "按月查看菲林、母带与邦布券的收入明细",
+        Tab::Universe => "查看模拟宇宙通关记录、队伍、祝福与奇物",
+        Tab::Peak => "查看各期王棋、骑士战绩与出战队伍",
         Tab::Abyss => "比较当期与上期的渊星、角色统计和通关阵容",
         Tab::Theater => "查看演出幕数、明星挑战星章和每幕出战角色",
         Tab::Onslaught => "查看单人或多人挑战成绩、用时和阵容",
@@ -66,14 +73,14 @@ fn role_label(role: &Role) -> Div {
 }
 
 impl Battle {
-    fn sidebar(&self, cx: &Cx, width: f32, height: f32, game: GameId, offline: bool) -> Div {
+    fn sidebar(&self, cx: &Cx, width: f32, height: f32, game: GameId) -> Div {
         let mut side = card()
             .flex_none()
             .w(px(width))
             .min_h(px(height))
             .p(px(12.))
             .gap(px(9.));
-        let mut badge = row()
+        let badge = row()
             .size(px(42.))
             .rounded_full()
             .flex_none()
@@ -84,22 +91,14 @@ impl Battle {
                 tint(colors().primary, 0x35),
                 tint(colors().secondary, 0x37),
             ));
-        let mut profile = row().gap(px(10.)).w_full().h(px(66.)).px(px(4.));
+        let profile = row().gap(px(10.)).w_full().h(px(66.)).px(px(4.));
         if let Some(role) = self.role() {
-            if let Some(portrait) = self.selected.and_then(|i| self.portraits.get(&i)) {
-                badge = badge.child(
-                    img(portrait.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                );
-            } else {
-                badge = badge.child(strong(
-                    role.name.chars().take(1).collect::<String>(),
-                    18.,
-                    colors().text,
-                ));
-            }
-            profile = profile.child(badge).child(role_label(role));
+            let badge = badge.child(strong(
+                role.name.chars().take(1).collect::<String>(),
+                18.,
+                colors().text,
+            ));
+            let profile = profile.child(badge).child(role_label(role));
             if self.roles.len() > 1 {
                 side = side.child(
                     press(cx, Action::Battle(Event::ToggleRoles))
@@ -127,13 +126,11 @@ impl Battle {
                             .child(strong(game.title(), 14., colors().text).truncate())
                             .child(text(
                                 if self.loading {
-                                    "正在读取角色"
-                                } else if self.session.is_some() {
-                                    "暂无绑定角色"
+                                    "正在导入备份"
                                 } else if !self.roles.is_empty() {
                                     "备份中无此游戏"
                                 } else {
-                                    "尚未登录"
+                                    "尚未导入备份"
                                 },
                                 12.,
                                 colors().subtle_text(),
@@ -217,30 +214,14 @@ impl Battle {
             side = side.child(tabs);
         }
         side = side.child(space());
-        if self.session.is_some() || !self.roles.is_empty() {
-            let status = if self.session.is_none() {
-                "本地备份"
-            } else if offline {
-                "已离线"
-            } else {
-                "米游社会话"
-            };
+        if !self.roles.is_empty() {
             side = side.child(divider()).child(
                 row()
                     .px(px(4.))
                     .gap(px(6.))
-                    .child(text(status, 12., colors().muted))
+                    .child(text("本地备份", 12., colors().muted))
                     .child(space())
-                    .child(option(
-                        cx,
-                        Event::Clear,
-                        if self.session.is_some() {
-                            "退出登录"
-                        } else {
-                            "关闭备份"
-                        },
-                        false,
-                    )),
+                    .child(option(cx, Event::Clear, "关闭备份", false)),
             );
         } else {
             side = side.child(
@@ -255,29 +236,40 @@ impl Battle {
     fn controls(&self, cx: &Cx) -> Div {
         let q = self.query;
         let mut controls = row().gap(px(6.)).flex_wrap().flex_none();
-        if q.tab == Tab::Diary {
+        if q.tab.monthly() {
             let months = self.role().map_or_else(Vec::new, Role::months);
             for month in months {
                 controls = controls.child(option(
                     cx,
                     Event::Period(month),
-                    format!("{month} 月"),
-                    self.ledger_month() == month,
+                    if month < 13 {
+                        format!("{month} 月")
+                    } else {
+                        format!("{}/{}", month / 100, month % 100)
+                    },
+                    q.period == month,
                 ));
             }
             controls = controls.child(space());
-            for (kind, name) in [(0, "总览"), (1, "原石明细"), (2, "摩拉明细")] {
+            for (i, name) in std::iter::once("总览")
+                .chain(q.tab.currencies().iter().copied())
+                .enumerate()
+            {
+                let kind = i as u8;
                 controls =
                     controls.child(option(cx, Event::Currency(kind), name, q.currency == kind));
             }
         } else {
             if q.tab.scheduled() || q.tab.bundled() {
                 let selected = if q.tab.bundled() {
-                    self.bundled_index as u8 + 1
+                    self.bundled_index as u32 + 1
                 } else {
                     q.period
                 };
-                for (i, title) in [(1, "当期"), (2, "上期")] {
+                for (i, title) in [(1, "当期"), (2, "上期"), (3, "上上期")] {
+                    if i == 3 && self.cached().is_none_or(|s| s.reports.len() < 3) {
+                        continue;
+                    }
                     controls = controls.child(option(cx, Event::Period(i), title, selected == i));
                 }
             }
@@ -289,12 +281,13 @@ impl Battle {
             }
             if matches!(
                 q.tab,
-                Tab::Overview | Tab::Abyss | Tab::Theater | Tab::Onslaught
+                Tab::Overview | Tab::Abyss | Tab::Theater | Tab::Onslaught | Tab::Universe
             ) {
                 let (a, b) = match q.tab {
                     Tab::Overview => ("统计", "角色"),
                     Tab::Abyss => ("角色统计", "详细数据"),
                     Tab::Theater => ("演出统计", "详细数据"),
+                    Tab::Universe => ("通关记录", "祝福与奇物"),
                     _ => ("成绩", "详细数据"),
                 };
                 controls = controls
@@ -306,103 +299,69 @@ impl Battle {
         controls
     }
 
-    fn welcome(&self, cx: &Cx, game: GameId, height: f32, offline: bool) -> Div {
-        let mut empty = card()
+    fn welcome(&self, cx: &Cx, game: GameId, height: f32) -> Div {
+        let tab = self.query.tab;
+        let empty = card()
             .min_h(px((height - 56.).max(280.)))
             .p(px(24.))
             .items_center()
             .justify_center()
-            .gap(px(11.));
-        let tab = self.query.tab;
-        empty = empty.child(
-            row()
-                .size(px(58.))
-                .rounded_full()
-                .justify_center()
-                .bg(rgba(tint(colors().primary, 0x20)))
-                .child(icon(glyph(tab), 27., colors().primary)),
-        );
+            .gap(px(11.))
+            .child(
+                row()
+                    .size(px(58.))
+                    .rounded_full()
+                    .justify_center()
+                    .bg(rgba(tint(colors().primary, 0x20)))
+                    .child(icon(glyph(tab), 27., colors().primary)),
+            );
         if self.loading {
-            return empty.child(strong("正在读取角色数据…", 17., colors().text));
+            return empty.child(strong("正在导入战绩备份…", 17., colors().text));
         }
-        let local = self.session.is_none() && !self.roles.is_empty();
-        let title = if self.error.is_some() {
-            "暂时无法读取角色".into()
-        } else if local {
-            format!("备份中没有{}角色", game.title())
+        let (title, note) = if self.roles.is_empty() {
+            (format!("查看{}{}", game.title(), tab.title()), hint(tab))
         } else {
-            format!("查看{}{}", game.title(), tab.title())
+            (
+                format!("备份中没有{}角色", game.title()),
+                "请在右下角切换到有记录的游戏，或导入其他战绩备份。",
+            )
         };
-        let note = if local {
-            "请在顶部切换回有记录的游戏，或选择其他战绩备份。"
-        } else {
-            hint(tab)
-        };
-        empty = empty.child(strong(title, 18., colors().text)).child(text(
-            self.error.as_deref().unwrap_or(note),
-            13.,
-            if self.error.is_some() {
-                colors().warning
-            } else {
-                colors().subtle_text()
-            },
-        ));
-        let mut options = row().mt(px(9.)).gap(px(9.));
-        if !offline {
-            options = options.child(button(
-                cx,
-                Action::Connect(Connect::Battle),
-                "",
-                if self.session.is_some() {
-                    "重新登录"
-                } else {
-                    "登录米游社"
-                },
-                true,
-            ));
-            if self.session.is_some() {
-                options = options.child(button(
+        empty
+            .child(strong(title, 18., colors().text))
+            .child(text(note, 13., colors().subtle_text()))
+            .child(
+                button(
                     cx,
-                    Action::Battle(Event::Refresh),
-                    "refresh-cw",
-                    "重试",
-                    false,
-                ));
-            }
-        }
-        options = options.child(button(
-            cx,
-            Action::Pick(Pick::Battle),
-            "upload",
-            "导入战绩 JSON",
-            offline,
-        ));
-        empty.child(options).child(text(
-            if offline {
-                "已开启离线模式，可导入本地备份查看。"
-            } else {
-                "仅查询本人绑定的国服角色。可在左下角头像中管理或退出登录。"
-            },
-            12.,
-            colors().muted,
-        ))
+                    Action::Pick(Pick::Battle),
+                    "upload",
+                    "导入战绩 JSON",
+                    true,
+                )
+                .mt(px(9.)),
+            )
+            .child(text("仅显示本地备份中保存的战绩。", 12., colors().muted))
     }
 
-    fn page_controls(&self, cx: &Cx) -> Div {
+    pub(super) fn page_controls(&self, cx: &Cx) -> Div {
         let page = self.query.page;
-        let next = Query {
-            page: page.saturating_add(1),
-            ..self.query
+        let (previous, next) = if self.session.is_some() {
+            let more = self.cached().is_some_and(|s| s.more);
+            (
+                (page > 1).then(|| page - 1),
+                page.checked_add(1).filter(|_| more),
+            )
+        } else {
+            self.role()
+                .map(|role| role.adjacent_pages(self.query))
+                .unwrap_or_default()
         };
-        let more = self.role().is_some_and(|r| r.records.contains_key(&next))
-            || (self.session.is_some() && self.cached().is_some_and(|v| v.more));
         let mut pages = row().gap(px(8.)).justify_end();
-        if page > 1 {
-            pages = pages.child(option(cx, Event::Page(page - 1), "上一页", false));
+        if let Some(previous) = previous {
+            pages = pages.child(option(cx, Event::Page(previous), "上一页", false));
         }
         pages = pages.child(text(format!("第 {page} 页"), 12., colors().muted));
-        if more {
-            pages = pages.child(option(cx, Event::Page(next.page), "下一页", false));
+        if let Some(next) = next {
+            pages = pages.child(option(cx, Event::Page(next), "下一页", false));
         }
         pages
     }
@@ -455,16 +414,26 @@ impl Ninix {
         let game = b
             .game
             .unwrap_or_else(|| self.lib.data.selected_game().unwrap_or(self.plan.game));
+        if !b.is_backup() {
+            return self.toolbox(cx, game, width, height);
+        }
         let compact = width < 940.;
         let side = if compact { 200. } else { 225. };
-        let offline = self.media.offline();
         let height = height.max(434.);
         let tab = b.query.tab;
         let mut header = row()
             .h(px(42.))
             .gap(px(10.))
             .flex_none()
-            .child(strong(tab.title(), 18., colors().text))
+            .child(strong(
+                if tab == Tab::Notes {
+                    "便笺快照"
+                } else {
+                    tab.title()
+                },
+                18.,
+                colors().text,
+            ))
             .child(space());
         if b.role().is_some() {
             header = header.child(
@@ -477,61 +446,21 @@ impl Ninix {
                 )
                 .h(px(32.)),
             );
-            if !compact && let Some(time) = b.cached().and_then(|c| c.fetched) {
-                header = header.child(text(
-                    format!("更新于 {}", time.format("%m-%d %H:%M")),
-                    12.,
-                    colors().muted,
-                ));
-            }
-            if !offline {
-                if b.session.is_none() || b.error.is_some() {
-                    header = header.child(
-                        button(
-                            cx,
-                            Action::Connect(Connect::Battle),
-                            "",
-                            if b.session.is_some() {
-                                "重新登录"
-                            } else {
-                                "登录米游社"
-                            },
-                            false,
-                        )
-                        .h(px(32.)),
-                    );
-                }
-                if b.session.is_some() && !b.loading {
-                    header = header.child(
-                        button(
-                            cx,
-                            Action::Battle(Event::Refresh),
-                            "refresh-cw",
-                            "刷新",
-                            false,
-                        )
-                        .h(px(32.)),
-                    );
-                }
-            }
             header = header
                 .child(button(cx, Action::Pick(Pick::Battle), "upload", "导入", false).h(px(32.)));
             if b.loading {
-                header = header.child(text("读取中…", 12., colors().primary));
+                header = header.child(text("正在导入备份…", 12., colors().primary));
             }
         }
         let mut right = col().flex_1().min_w_0().gap(px(12.)).child(header);
         if b.role().is_none() {
-            right = right.child(b.welcome(cx, game, height, offline));
+            right = right.child(b.welcome(cx, game, height));
         } else {
-            if tab.scheduled() || tab.bundled() || matches!(tab, Tab::Overview | Tab::Diary) {
+            if tab.scheduled() || tab.bundled() || tab == Tab::Overview || tab.monthly() {
                 right = right.child(b.controls(cx));
             }
             if b.query.currency != 0 {
                 right = right.child(b.page_controls(cx));
-            }
-            if let Some(error) = &b.error {
-                right = right.child(text(error, 13., colors().error));
             }
             let mut empty = true;
             let mut message = None;
@@ -584,24 +513,14 @@ impl Ninix {
                 }
                 if b.detail && groups.is_empty() && message.is_none() {
                     message = Some(if tab == Tab::Overview {
-                        "米游社未提供展示角色，请检查战绩展示设置。"
+                        "备份中没有展示角色。"
                     } else {
-                        "这一期暂时没有可用的详细数据。"
+                        "备份中没有这一期的详细数据。"
                     });
                 }
             }
             if empty || message.is_some() {
-                let note = message.unwrap_or(if b.loading {
-                    "正在读取战绩…"
-                } else if b.error.is_some() {
-                    "请检查提示后重试。"
-                } else if b.session.is_none() {
-                    "本地备份未包含这项数据，可导入其他备份。"
-                } else if offline {
-                    "当前处于离线模式，尚未缓存这项数据。"
-                } else {
-                    "暂无记录，可切换角色、选择其他周期或刷新。"
-                });
+                let note = message.unwrap_or("本地备份未包含这项数据，可导入其他备份。");
                 right = right.child(
                     card()
                         .min_h(px(140.))
@@ -610,7 +529,7 @@ impl Ninix {
                         .justify_center()
                         .gap(px(12.))
                         .child(icon("info", 22., colors().muted))
-                        .child(text(note, 13., colors().subtle_text())),
+                        .child(text(note, 14., colors().subtle_text()).line_height(px(22.))),
                 );
             }
         }
@@ -620,7 +539,7 @@ impl Ninix {
             .w_full()
             .flex_none()
             .gap(px(if compact { 14. } else { 22. }))
-            .child(b.sidebar(cx, side, height, game, offline))
+            .child(b.sidebar(cx, side, height, game))
             .child(right)
     }
 }

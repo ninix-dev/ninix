@@ -21,6 +21,7 @@ embed!(
     "images/default_poster.jpg",
     "images/sunset_poster.jpg",
     "icons/ninix.svg",
+    "icons/orbit.svg",
     "icons/apps.svg",
     "icons/moon.svg",
     "icons/house.svg",
@@ -43,11 +44,13 @@ embed!(
     "icons/user.svg",
     "icons/power.svg",
     "icons/play.svg",
+    "icons/pause.svg",
     "icons/plus.svg",
     "icons/arrow-right.svg",
     "icons/chevron-right.svg",
     "icons/folder-open.svg",
     "icons/upload.svg",
+    "icons/download.svg",
     "icons/star.svg",
     "icons/sparkles.svg",
     "icons/trash.svg",
@@ -61,6 +64,13 @@ embed!(
     "icons/wand-sparkles.svg",
     "icons/circle-dot.svg",
     "icons/constellation.svg",
+    "icons/community.svg",
+    "icons/switch-role.svg",
+    "icons/abyss.svg",
+    "icons/theater.svg",
+    "icons/onslaught.svg",
+    "icons/resin.svg",
+    "icons/battery.svg",
 );
 
 impl AssetSource for Assets {
@@ -81,7 +91,7 @@ impl AssetSource for Assets {
 
 pub struct Art {
     pub poster: ImageSource,
-    pub ambient: ImageSource,
+    pub ambient: Arc<RenderImage>,
 }
 
 // 媒体线程只向 GPUI 传递线程安全的纹理。原图和模糊图共用同一显示时间戳，
@@ -102,7 +112,7 @@ impl From<FramePair> for Art {
     fn from(pair: FramePair) -> Self {
         Self {
             poster: pair.sharp.into(),
-            ambient: pair.blurred.into(),
+            ambient: pair.blurred,
         }
     }
 }
@@ -215,28 +225,12 @@ impl Default for Art {
         });
         Self {
             poster: "images/default_poster.jpg".into(),
-            ambient: NIGHT.clone().into(),
+            ambient: NIGHT.clone(),
         }
     }
 }
 
 impl Art {
-    // GPUI 按矩形裁剪子图像。圆角控件从模糊封面取色，避免背景图超出圆角。
-    pub fn glass_color(&self, [vw, vh]: [f32; 2], [x, y]: [f32; 2]) -> u32 {
-        let ImageSource::Render(ambient) = &self.ambient else {
-            return 0x292c34;
-        };
-        let size = ambient.size(0);
-        let (w, h) = (size.width.0 as f32, size.height.0 as f32);
-        let scale = (vw / w).max(vh / h);
-        let index = |p: f32, viewport: f32, extent: f32| {
-            ((p - viewport * 0.5) / scale + extent * 0.5).clamp(0., extent - 1.) as usize
-        };
-        let offset = 4 * (index(y, vh, h) * w as usize + index(x, vw, w));
-        let bgra = &ambient.as_bytes(0).expect("decoded ambient")[offset..];
-        u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]])
-    }
-
     pub fn builtin(game: Option<ninix_core::GameId>) -> Self {
         if game == Some(ninix_core::GameId::StarRail) {
             static SUNSET: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
@@ -244,7 +238,7 @@ impl Art {
             });
             Self {
                 poster: "images/sunset_poster.jpg".into(),
-                ambient: SUNSET.clone().into(),
+                ambient: SUNSET.clone(),
             }
         } else {
             Self::default()
@@ -263,12 +257,14 @@ impl Art {
 
     pub fn replace(&mut self, next: Self, cx: &mut App) {
         replace_image(&mut self.poster, next.poster, cx);
-        replace_image(&mut self.ambient, next.ambient, cx);
+        if !Arc::ptr_eq(&self.ambient, &next.ambient) {
+            cx.drop_image(std::mem::replace(&mut self.ambient, next.ambient), None);
+        }
     }
 
-    pub fn release(self, cx: &mut App) {
-        release_image(self.poster, cx);
-        release_image(self.ambient, cx);
+    pub fn release(&self, cx: &mut App) {
+        release_image(self.poster.clone(), cx);
+        cx.drop_image(self.ambient.clone(), None);
     }
 }
 
@@ -337,6 +333,10 @@ fn shade(mut pixels: RgbaImage) -> Arc<RenderImage> {
 /// 下载小图标时禁止携带会话请求头，解码时限制尺寸和内存用量。
 pub(crate) fn official_icon(url: &str, side: u32) -> Option<Arc<RenderImage>> {
     let bytes = crate::net::get(url, &[]).ok()?;
+    Some(texture(icon_thumbnail(bytes, side)?))
+}
+
+pub(crate) fn icon_thumbnail(bytes: Vec<u8>, side: u32) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -345,7 +345,7 @@ pub(crate) fn official_icon(url: &str, side: u32) -> Option<Arc<RenderImage>> {
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(24 * 1024 * 1024);
     reader.limits(limits);
-    Some(texture(reader.decode().ok()?.thumbnail(side, side)))
+    Some(reader.decode().ok()?.thumbnail(side, side))
 }
 
 fn bgra(image: DynamicImage) -> RgbaImage {
@@ -431,12 +431,7 @@ mod tests {
 
     #[test]
     fn builtins_reuse_distinct_precomputed_backdrops() {
-        let backdrop = |game| {
-            let ImageSource::Render(image) = Art::builtin(game).ambient else {
-                panic!("missing embedded backdrop")
-            };
-            image
-        };
+        let backdrop = |game| Art::builtin(game).ambient;
         let night = backdrop(None);
         let sunset = backdrop(Some(ninix_core::GameId::StarRail));
         assert!(Arc::ptr_eq(&night, &backdrop(None)));

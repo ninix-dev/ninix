@@ -33,7 +33,7 @@ fn zenless_uses_native_s_a_b_ranks_and_numeric_id_order() {
 
 #[test]
 fn genshin_character_wishes_share_a_counter_and_one_planner_rule() {
-    let mut data = account(
+    let data = account(
         "hk4e",
         json!([
             pull("13", "400", "5"),
@@ -44,8 +44,11 @@ fn genshin_character_wishes_share_a_counter_and_one_planner_rule() {
             pull("16", "400", "3")
         ]),
     );
-    // 模拟保存时尚未统一卡池编号的旧记录。
-    data.records.last_mut().unwrap().pool = "400".into();
+    assert_eq!(data.records.last().unwrap().pool, "301");
+    assert_eq!(
+        data.records.last().unwrap().raw_pool.as_deref(),
+        Some("400")
+    );
     let analysis = analyze_account(&data);
     assert_eq!(analysis.pools.len(), 2);
     assert_eq!(analysis.pools[0].pool, "301");
@@ -273,18 +276,13 @@ fn reimport_repairs_an_incomplete_legacy_record_without_a_new_pull() {
 }
 
 #[test]
-fn old_local_snapshots_can_be_analyzed_but_do_not_invent_export_fields() {
-    let snapshot = json!({"id":"zenless:demo", "game":"zenless", "uid":"demo", "timezone":8,
-        "records":[{"id":"1","name":"深蓝电台","pool":"2","rank":4,"time":"2025-05-01 00:00:00"}]
-    });
-    let data: GachaAccount = serde_json::from_value(snapshot).unwrap();
-    assert_eq!(analyze_account(&data).five_stars, 1);
-    assert!(
-        export_v4(&data)
-            .unwrap_err()
-            .to_string()
-            .contains("gacha_type")
-    );
+fn local_snapshot_keeps_the_normalized_rank_and_original_value() {
+    let data = account("nap", json!([pull("1", "2", "3")]));
+    let saved = serde_json::to_vec(&data).unwrap();
+    let restored: GachaAccount = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.records[0].rank, 4);
+    assert_eq!(restored.records[0].raw_rank.as_deref(), Some("3"));
+    assert_eq!(analyze_account(&restored).four_stars, 1);
 }
 
 #[test]

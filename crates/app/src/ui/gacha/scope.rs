@@ -141,7 +141,10 @@ impl Ninix {
     }
 
     pub(super) fn gacha_switch_game(&mut self, game: GameId, cx: &mut Cx) -> Result<()> {
-        ensure!(self.lib.data.selected_game().is_none(), "请从顶部切换游戏");
+        ensure!(
+            self.lib.data.selected_game().is_none(),
+            "请从右下角切换游戏"
+        );
         self.gacha_view.selection.manual_game = Some(game);
         self.notice = None;
         self.gacha_enter(cx);
@@ -186,7 +189,10 @@ impl Ninix {
         for game in GameId::ALL {
             self.gacha_view.selection.resolve(game, &original);
         }
-        let stats = uigf::merge_accounts(&mut self.lib.data.accounts, accounts);
+        let stats = uigf::merge_accounts(
+            std::sync::Arc::make_mut(&mut self.lib.data.accounts),
+            accounts,
+        );
         if let Err(e) = self.lib.save() {
             self.lib.data.accounts = original;
             return Err(e);

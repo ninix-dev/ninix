@@ -1,38 +1,31 @@
 use super::timeline::{Timeline, third_count, timelines};
 use super::*;
 
-fn metric(label: String, value: String, color: u32) -> Div {
-    row()
-        .w_full()
-        .h(px(22.))
-        .flex_none()
-        .justify_between()
-        .child(text(label, 13., color).whitespace_nowrap())
-        .child(
-            text(value, 13., color)
-                .font_family("Segoe UI")
-                .whitespace_nowrap(),
-        )
-}
-
 fn rarity(label: &str, count: usize, total: usize, color: u32) -> Div {
     let percent = count as f64 * 100. / total.max(1) as f64;
-    metric(
-        format!("{label} 统计"),
-        format!("{count}   [ {percent:.2}% ]"),
-        color,
-    )
+    col()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(1.))
+        .child(text(label, 12., color))
+        .child(
+            num(count.to_string(), 20., colors().text)
+                .max_w_full()
+                .truncate(),
+        )
+        .child(text(format!("{percent:.2}%"), 12., colors().subtle_text()).font_family("Segoe UI"))
 }
 
 fn selector(cx: &Cx, index: usize, labels: [&str; 2], four: bool) -> Div {
     let mut tabs = row()
         .w_full()
         .flex_none()
-        .h(px(32.))
-        .my(px(6.))
-        .p(px(2.))
-        .rounded(px(5.))
-        .bg(rgba(tint(colors().background, 0xdc)));
+        .h(px(34.))
+        .my(px(10.))
+        .p(px(3.))
+        .rounded(px(10.))
+        .bg(rgba(tint(colors().background, 0x9e)));
     for (label, color, is_four) in [
         (labels[0], colors().warning, false),
         (labels[1], colors().primary, true),
@@ -43,20 +36,18 @@ fn selector(cx: &Cx, index: usize, labels: [&str; 2], four: bool) -> Div {
                 .relative()
                 .flex_1()
                 .h_full()
-                .rounded(px(4.))
-                .when(active, |s| {
-                    s.bg(rgb(colors().selection)).child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .h(px(2.))
-                            .w(px(18.))
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
-                })
-                .hover(|s| s.bg(rgb(colors().hover)))
-                .child(strong(label, 13., color)),
+                .rounded(px(8.))
+                .when(active, |s| s.bg(rgba(tint(color, 0x27))))
+                .hover(move |s| s.bg(rgba(tint(color, 0x38))))
+                .child(strong(
+                    format!("{label}记录"),
+                    13.,
+                    if active {
+                        color
+                    } else {
+                        colors().subtle_text()
+                    },
+                )),
         );
     }
     tabs
@@ -87,20 +78,20 @@ fn pull_bar(
     };
     row()
         .w_full()
-        .h(px(28.))
+        .h(px(34.))
         .gap(px(9.))
         .flex_none()
         .child(
             row()
                 .size(px(24.))
                 .justify_center()
-                .rounded(px(5.))
+                .rounded(px(8.))
                 .flex_none()
                 .bg(rgba((bar_color << 8) | 0x17))
                 .child(match portrait {
                     Some(image) => img(image)
                         .size(px(26.))
-                        .rounded(px(4.))
+                        .rounded(px(8.))
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     None => icon(glyph, 15., bar_color).into_any_element(),
@@ -109,17 +100,17 @@ fn pull_bar(
         .child(
             row()
                 .relative()
-                .h(px(23.))
+                .h(px(26.))
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .when(ratio > 0., |s| {
-                    s.child(layer().w(relative(ratio)).bg(rgba(fill)))
+                    s.child(layer().rounded(px(7.)).w(relative(ratio)).bg(rgba(fill)))
                 })
                 .child(
                     text(name, 13., colors().text)
                         .relative()
-                        .pl(px(5.))
+                        .pl(px(7.))
                         .min_w_0()
                         .flex_1()
                         .truncate(),
@@ -196,7 +187,7 @@ impl Ninix {
             .w_full()
             .h(px(26.))
             .gap(px(8.))
-            .rounded(px(4.))
+            .rounded(px(8.))
             .tooltip(super::super::home::hint(format!(
                 "{} · 查看分析详情",
                 pool.label
@@ -208,14 +199,15 @@ impl Ninix {
                     .min_w_0()
                     .truncate(),
             )
-            .child(num(pool.total_pulls.to_string(), 16., colors().text).flex_none());
+            .child(num(pool.total_pulls.to_string(), 17., colors().text).flex_none())
+            .child(subtitle("抽"))
+            .child(icon("chevron-right", 15., colors().subtle_text()));
         let mut card = glass()
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .rounded(px(8.))
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(14.))
+            .py(px(13.))
             .child(title)
             .child(
                 text(&history.period, 12., colors().subtle_text())
@@ -224,34 +216,60 @@ impl Ninix {
                     .flex_none()
                     .truncate(),
             )
-            .child(divider().my(px(6.)))
-            .child(metric(format!("{high} 平均"), average, colors().success))
-            .child(rarity(
-                high,
-                pool.five_stars,
-                pool.total_pulls,
-                colors().warning,
-            ))
-            .child(rarity(
-                mid,
-                pool.four_stars,
-                pool.total_pulls,
-                colors().primary,
-            ))
-            .child(rarity(
-                low,
-                third_count(pool),
-                pool.total_pulls,
-                colors().subtle_text(),
-            ));
+            .child(
+                row()
+                    .flex_none()
+                    .mt(px(13.))
+                    .items_center()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(1.))
+                            .child(
+                                text(format!("{high} 平均"), 12., colors().subtle_text())
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                num(average, 20., colors().secondary)
+                                    .max_w_full()
+                                    .truncate(),
+                            )
+                            .child(text("抽", 12., colors().subtle_text())),
+                    )
+                    .child(div().w(px(1.)).h(px(42.)).bg(rgba(0xffffff20)))
+                    .child(rarity(
+                        high,
+                        pool.five_stars,
+                        pool.total_pulls,
+                        colors().warning,
+                    ))
+                    .child(rarity(
+                        mid,
+                        pool.four_stars,
+                        pool.total_pulls,
+                        colors().primary,
+                    ))
+                    .child(rarity(
+                        low,
+                        third_count(pool),
+                        pool.total_pulls,
+                        colors().subtle_text(),
+                    )),
+            );
         if !known {
-            card = card.child(rarity(
-                "未知",
-                pool.unknown_ranks,
-                pool.total_pulls,
-                colors().subtle_text(),
-            ));
+            let percent = pool.unknown_ranks as f64 * 100. / pool.total_pulls.max(1) as f64;
+            card = card.child(
+                text(
+                    format!("未知稀有度   {} 抽   ·   {percent:.2}%", pool.unknown_ranks),
+                    12.,
+                    colors().subtle_text(),
+                )
+                .mt(px(5.)),
+            );
         }
+        let (high, mid) = ranks(game);
         card.child(selector(cx, index, [high, mid], four))
             .child(self.pull_list(cx, index, pool, history, four))
     }

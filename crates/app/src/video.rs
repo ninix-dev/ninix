@@ -4,18 +4,19 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use crate::art::FramePair;
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use windows::{
     Win32::{
+        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice3},
         Media::MediaFoundation::*,
         System::Com::{
             COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, StructuredStorage::PROPVARIANT,
@@ -33,34 +34,72 @@ const MIN_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 pub struct Player {
     // 释放这两个通道端点后，无论解码线程在等待显示时间还是因队列已满而阻塞，都能被唤醒。
     _stop: Sender<()>,
-    frames: Receiver<Result<FramePair>>,
+    frames: async_channel::Receiver<Result<FramePair>>,
 }
 
-pub fn start(path: PathBuf, max_edge: u32) -> Result<Player> {
-    let (tx, frames) = mpsc::sync_channel(1);
-    let (stop, stopped) = mpsc::channel();
-    thread::Builder::new()
-        .name("ninix-video".into())
-        .spawn(move || {
-            if let Err(error) = play(&path, max_edge.clamp(2, MAX_EDGE), &tx, &stopped) {
-                let _ = tx.send(Err(error));
+struct Request {
+    path: PathBuf,
+    max_edge: u32,
+    tx: async_channel::Sender<Result<FramePair>>,
+    stopped: Receiver<()>,
+}
+
+// 切游戏和调整窗口时复用同一个解码线程与设备，释放上一个读取器后再打开新文件。
+#[derive(Default)]
+pub struct Decoder {
+    requests: Option<Sender<Request>>,
+}
+
+impl Decoder {
+    pub fn start(&mut self, path: PathBuf, max_edge: u32) -> Result<Player> {
+        let requests = match &self.requests {
+            Some(requests) => requests,
+            None => {
+                let (send, recv) = mpsc::channel();
+                thread::Builder::new()
+                    .name("ninix-video".into())
+                    .spawn(move || decode_requests(recv))
+                    .context("无法启动视频解码线程")?;
+                self.requests.insert(send)
             }
+        };
+        let (tx, frames) = async_channel::bounded(1);
+        let (stop, stopped) = mpsc::channel();
+        requests
+            .send(Request {
+                path,
+                max_edge: max_edge.clamp(2, MAX_EDGE),
+                tx,
+                stopped,
+            })
+            .map_err(|_| anyhow::anyhow!("视频解码线程已停止"))?;
+        Ok(Player {
+            _stop: stop,
+            frames,
         })
-        .context("无法启动视频解码线程")?;
-    Ok(Player {
-        _stop: stop,
-        frames,
-    })
+    }
+}
+
+fn decode_requests(requests: Receiver<Request>) {
+    let media = MediaFoundation::init();
+    let mut device = None;
+    for request in requests {
+        if request.tx.is_closed() {
+            continue;
+        }
+        let result = match &media {
+            Ok(_) => request.play(&mut device),
+            Err(error) => Err(anyhow::anyhow!("无法初始化 Windows 媒体组件 · {error}")),
+        };
+        if let Err(error) = result {
+            let _ = request.tx.send_blocking(Err(error));
+        }
+    }
 }
 
 impl Player {
-    /// 在 UI 线程上轮询。调用方负责从 GPUI 精灵图集中释放被替换的图像。
-    pub fn next_frame(&self) -> Result<Option<FramePair>> {
-        match self.frames.try_recv() {
-            Ok(frame) => frame.map(Some),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => bail!("视频解码线程已停止"),
-        }
+    pub async fn next_frame(&self) -> Result<FramePair> {
+        self.frames.recv().await.context("视频解码线程已停止")?
     }
 }
 
@@ -95,15 +134,75 @@ fn dimensions(media: &IMFMediaType) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
-fn open(path: &Path, max_edge: u32) -> Result<IMFSourceReader> {
+struct VideoDevice {
+    manager: IMFDXGIDeviceManager,
+    context: ID3D11DeviceContext,
+}
+
+impl Drop for VideoDevice {
+    fn drop(&mut self) {
+        // 最后一个视频读取器已释放。通知驱动回收回读缓冲区，仅清理解码器自己的设备。
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+            if let Ok(device) = self
+                .context
+                .GetDevice()
+                .and_then(|d| d.cast::<IDXGIDevice3>())
+            {
+                device.Trim();
+            }
+        }
+    }
+}
+
+fn video_device() -> Result<VideoDevice> {
+    unsafe {
+        // 与主窗口一样使用系统默认的 D3D11 适配器，避免强制唤醒另一块显卡。
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let device = device.context("无法创建视频设备")?;
+        let context = context.context("无法创建视频上下文")?;
+        // Media Foundation 会从多个工作线程访问同一即时上下文。
+        let _ = context
+            .cast::<ID3D11Multithread>()?
+            .SetMultithreadProtected(true);
+        let (mut token, mut manager) = (0, None);
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.context("无法创建视频设备管理器")?;
+        manager.ResetDevice(&device, token)?;
+        Ok(VideoDevice { manager, context })
+    }
+}
+
+fn open(
+    path: &Path,
+    max_edge: u32,
+    device: Option<&IMFDXGIDeviceManager>,
+) -> Result<IMFSourceReader> {
     let path = std::path::absolute(path)?;
     ensure!(path.is_file(), "找不到视频文件");
     unsafe {
         let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1)?;
+        MFCreateAttributes(&mut attrs, 4)?;
         let attrs = attrs.context("无法初始化视频属性")?;
         // 在 CPU 回读前，由高级视频处理器按元数据旋转画面并完成缩放。
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        if let Some(manager) = device {
+            attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, manager)?;
+            attrs.SetUINT32(&MF_READWRITE_D3D_OPTIONAL, 1)?;
+            attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
+        }
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         reader.SetStreamSelection(VIDEO, true)?;
@@ -135,14 +234,36 @@ fn open(path: &Path, max_edge: u32) -> Result<IMFSourceReader> {
     }
 }
 
-fn play(
-    path: &Path,
-    max_edge: u32,
-    tx: &SyncSender<Result<FramePair>>,
+impl Request {
+    fn play(&self, device: &mut Option<VideoDevice>) -> Result<()> {
+        if device.is_none() {
+            *device = video_device().ok();
+        }
+        // 驱动可能在协商格式、读取样本或回读纹理时失败。释放硬件读取器后只重试一次。
+        if let Some(video) = device.as_ref() {
+            if self.decode(Some(&video.manager)).is_ok() {
+                return Ok(());
+            }
+            *device = None;
+        }
+        self.decode(None)
+    }
+
+    fn decode(&self, device: Option<&IMFDXGIDeviceManager>) -> Result<()> {
+        if self.tx.is_closed() {
+            return Ok(());
+        }
+        let reader = open(&self.path, self.max_edge, device)
+            .context("无法打开视频，请检查文件和 Windows 解码器")?;
+        stream(reader, &self.tx, &self.stopped)
+    }
+}
+
+fn stream(
+    reader: IMFSourceReader,
+    tx: &async_channel::Sender<Result<FramePair>>,
     stop: &Receiver<()>,
 ) -> Result<()> {
-    let _media = MediaFoundation::init().context("无法初始化 Windows 媒体组件")?;
-    let reader = open(path, max_edge).context("无法打开视频，请检查文件和 Windows 解码器")?;
     let mut format = Format::current(&reader)?;
     let mut previous = None;
     let mut deadline = None;
@@ -188,7 +309,7 @@ fn play(
             let frame = FramePair::new(frame, BLUR_EDGE)?;
             let delay = due.saturating_duration_since(Instant::now());
             if !matches!(stop.recv_timeout(delay), Err(RecvTimeoutError::Timeout))
-                || tx.send(Ok(frame)).is_err()
+                || tx.send_blocking(Ok(frame)).is_err()
             {
                 return Ok(());
             }
@@ -313,6 +434,15 @@ unsafe fn copy_rows(
 mod tests {
     use super::*;
 
+    fn receive(player: &Player) -> Result<FramePair> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while player.frames.is_empty() && !player.frames.is_closed() {
+            ensure!(Instant::now() < deadline, "等待解码超时");
+            thread::sleep(Duration::from_millis(5));
+        }
+        player.frames.try_recv().context("解码线程没有返回帧")?
+    }
+
     #[test]
     fn copies_padded_rows_in_display_order() {
         let bytes = [255, 0, 0, 255, 42, 42, 42, 42, 0, 0, 255, 255];
@@ -332,9 +462,10 @@ mod tests {
     #[ignore = "需将 NINIX_TEST_VIDEO 设为本地 MP4 或 WebM 视频的路径"]
     fn decodes_local_video() -> Result<()> {
         let path = std::env::var_os("NINIX_TEST_VIDEO").context("请设置 NINIX_TEST_VIDEO")?;
-        let player = start(path.into(), 1280)?;
+        let mut decoder = Decoder::default();
+        let player = decoder.start(path.clone().into(), 1280)?;
         for _ in 0..3 {
-            let frame = player.frames.recv_timeout(Duration::from_secs(10))??;
+            let frame = receive(&player)?;
             let data = frame.sharp.as_bytes(0).unwrap();
             assert!(!data.is_empty());
             assert!(data.len() <= 1280 * 1280 * 4);
@@ -343,6 +474,13 @@ mod tests {
             assert!(!blurred.is_empty() && blurred.len() <= (BLUR_EDGE * BLUR_EDGE * 4) as usize);
             assert!(blurred.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         }
+        // 消费者暂停时替换视频，旧队列不能堵住下一次解码。
+        thread::sleep(Duration::from_millis(160));
+        drop(player);
+        let next = decoder.start(path.into(), 640)?;
+        let frame = receive(&next)?;
+        let size = frame.sharp.size(0);
+        assert!(size.width.0.max(size.height.0) <= 640);
         Ok(())
     }
 }

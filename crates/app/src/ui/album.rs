@@ -196,9 +196,7 @@ impl Album {
 impl Ninix {
     fn album_exe(&self) -> Option<&Path> {
         let data = &self.lib.data;
-        data.games
-            .get(data.selected)
-            .map(|game| game.path.as_path())
+        data.current().map(|game| game.path.as_path())
     }
 
     pub(crate) fn album_leave(&mut self, cx: &mut Cx) {
@@ -220,7 +218,7 @@ impl Ninix {
             return;
         };
         let dir = self.lib.dir.clone();
-        let game = self.lib.data.selected_game();
+        let game = self.lib.data.launcher_game();
         let generation = self.album.generation;
         self.album.gallery.scanning = true;
         let scan = cx.background_spawn(async move { files::scan(&dir, &exe, game) });
@@ -388,7 +386,7 @@ impl Ninix {
     fn save_album_folder(&mut self, path: PathBuf, add: bool, cx: &mut Cx) -> Result<()> {
         ensure!(!self.album.saving, "正在保存截图文件夹");
         let exe = self.album_exe().context("请先添加游戏")?.to_owned();
-        let game = self.lib.data.selected_game();
+        let game = self.lib.data.launcher_game();
         let dir = self.lib.dir.clone();
         self.album.saving = true;
         let work = cx.background_spawn(async move {

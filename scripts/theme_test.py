@@ -13,7 +13,7 @@ THEMES = {
     'LV.999': ('A78BFA', '67E8F9'),
     'PhiLia093': ('E6A4C9', 'B6A0EF'),
     'Castorice': ('B9A2F1', 'E4CC9D'),
-    'Animula': ('83ABF5', 'D4E4F8'),
+    'Furina': ('83ABF5', 'D4E4F8'),
     'Shorekeeper': ('7CD5DC', '91B8F5'),
     'Miyabi': ('9FDDEB', 'E68C99'),
     'Aemeath': ('F2A0A4', 'F5CE98'),
@@ -31,10 +31,10 @@ def check_color(image, box, expected, minimum):
 def check_picker(path, theme, compact=False):
     with Image.open(path) as shot:
         assert shot.size == ((960, 620) if compact else (1280, 720))
-        check_color(shot, (1, shot.height-33, 9, shot.height-12), THEMES[theme][0], 32)
-        x0, dx = (74, 220) if compact else (90, 292)
+        check_color(shot, (7, 12, 34, 42), THEMES[theme][0], 80)
+        x0, dx = (100, 211) if compact else (108, 287)
         for i, (name, (primary, secondary)) in enumerate(THEMES.items()):
-            left, top = x0 + (i % 4) * dx, 148 + (i // 4) * 98
+            left, top = x0 + (i % 4) * dx, 152 + (i // 4) * 98
             right = left + dx - 12
             check_color(shot, (left + 8, top + 55, right - 8, top + 84), primary, 300)
             check_color(shot, (left + 8, top + 55, right - 8, top + 84), secondary, 300)
@@ -66,10 +66,10 @@ def main():
     for i, name in enumerate(names):
         j = (i + 1) % len(names)
         next_name = names[j]
-        x, y = 230 + 292 * (j % 4), 200 + 98 * (j // 4)
-        steps = [f'{name}-home', '28,688', 'delay=.4', f'{name}-settings',
+        x, y = 245 + 287 * (j % 4), 200 + 98 * (j // 4)
+        steps = [f'{name}-home', '@settings', 'delay=.4', f'{name}-settings',
                  f'{x},{y}', 'delay=.4', f'{next_name}-selected']
-        steps.extend(['27,29', '130,71', 'delay=.4', f'{next_name}-tools'])
+        steps.extend(['@menu', '114,122', 'delay=.4', f'{next_name}-tools'])
         session(steps)
         prefs = json.loads(path.read_text(encoding='utf-8'))
         assert prefs['theme'] == next_name, prefs.get('theme')
@@ -80,13 +80,13 @@ def main():
             check_color(tools, (4, 4, 48, 48), THEMES[next_name][0], 42)
             assert 12 < ImageStat.Stat(tools.convert('L')).mean[0] < 145
         with Image.open(shots / f'{name}-home.png') as home, Image.open(shots / 'LV.999-home.png') as base:
-            check_color(home, (1, 73, 9, 94), THEMES[name][0], 32)
+            check_color(home, (25, 75, 74, 130), THEMES[name][0], 32)
             assert not ImageChops.difference(home, base).crop((430, 160, 1120, 552)).getbbox(), 'Artwork changed'
         with Image.open(shots / f'{name}-settings.png') as before, Image.open(shots / f'{next_name}-selected.png') as after:
-            assert not ImageChops.difference(before, after).crop((345, 1, 1015, 55)).getbbox(), 'Theme tinted the blur'
+            assert not ImageChops.difference(before, after).crop((345, 55, 1015, 66)).getbbox(), 'Theme tinted the blur'
         print(name, 'restored and switched to', next_name)
 
-    session(['28,594', 'delay=.4', 'compact-settings', '838,298', 'delay=.4', 'compact-selected'], (960, 620))
+    session(['@settings', 'delay=.4', 'compact-settings', '838,298', 'delay=.4', 'compact-selected'], (960, 620))
     check_picker(shots / 'compact-settings.png', names[0], compact=True)
     check_picker(shots / 'compact-selected.png', names[-1], compact=True)
     assert json.loads(path.read_text(encoding='utf-8'))['theme'] == names[-1]

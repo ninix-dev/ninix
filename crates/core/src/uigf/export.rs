@@ -10,7 +10,7 @@ const LANGUAGES: &[&str] = &[
     "th-th", "tr-tr", "vi-vn", "zh-cn", "zh-tw",
 ];
 
-/// 将单个账号导出为 UIGF v4.2。旧文件即使缺少无损导出所需的字段，仍可用于分析。
+/// 将单个账号导出为 UIGF v4.2，缺少必需字段时返回错误。
 pub fn export_v4(account: &GachaAccount) -> Result<Value> {
     ensure!(
         !account.uid.trim().is_empty(),

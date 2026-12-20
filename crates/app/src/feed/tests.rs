@@ -35,8 +35,8 @@ fn launcher_content_keeps_related_assets_together() {
             Ok(json!({"retcode": 0, "data": data}).to_string().into_bytes())
         }
     }
-    let game = GameId::StarRail;
-    let game_id = |game| catalog::game_id(sdk_game(game));
+    let game = LauncherGame::StarRail;
+    let game_id = LauncherGame::id;
     let id = game_id(game);
     let link = "https://www.miyoushe.com/sr/article/123";
     let content = json!({
@@ -51,7 +51,7 @@ fn launcher_content_keeps_related_assets_together() {
         "social_media_list":[{"icon":{"url":IMAGE,"link":""},"links":[{"link":link}]}]
     });
     let basic = json!({"game_info_list":[
-        {"game":{"id":game_id(GameId::Genshin)},"backgrounds":[{"background":{"url":IMAGE}}]},
+        {"game":{"id":game_id(LauncherGame::Genshin)},"backgrounds":[{"background":{"url":IMAGE}}]},
         {"game":{"id":id},"backgrounds":[
             {"background":{"url":IMAGE}, "video":{"url":""}},
             {"background":{"url":format!("{IMAGE}?poster")},"video":{"url":VIDEO},
@@ -59,14 +59,14 @@ fn launcher_content_keeps_related_assets_together() {
         ]}
     ]});
     let games = json!({"games":[
-        {"id":game_id(GameId::Zenless),"display":{"icon":{"url":IMAGE}}},
+        {"id":game_id(LauncherGame::Zenless),"display":{"icon":{"url":IMAGE}}},
         {"id":id,"display":{"icon":{"url":format!("{IMAGE}?icon")},
          "logo":{"url":IMAGE},"top_left_logo":{"url":format!("{IMAGE}?logo")}}}
     ]});
     let responses = Responses(RefCell::new(
         vec![json!({"content": content}), basic, games].into_iter(),
     ));
-    let launcher = catalog::launcher(&responses, sdk_game(game)).unwrap();
+    let launcher = catalog::launcher(&responses, game).unwrap();
     let path = |url: &str| media_path(Path::new("test"), url, false);
     let mut feed = Feed::default();
     feed.update(game, &launcher, path);
@@ -93,7 +93,7 @@ fn launcher_content_keeps_related_assets_together() {
 #[test]
 fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     let temp = Temp::new()?;
-    let game = GameId::Genshin;
+    let game = LauncherGame::Genshin;
     let root = temp.0.join("feed");
     fs::create_dir(&root)?;
     let image = media_path(&root, IMAGE, false).unwrap();
@@ -125,7 +125,7 @@ fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     assert_eq!(read.current_icon(game).as_ref(), Some(&image));
     assert!(read.logo.is_none() && read.video_url.is_none());
     assert!(read.posts.is_empty() && read.banners[0].url.is_empty());
-    assert!(cached(&temp.0, GameId::StarRail).is_none());
+    assert!(cached(&temp.0, LauncherGame::StarRail).is_none());
     fs::write(image, b"bad image")?;
     let read = cached(&temp.0, game).unwrap();
     assert!(read.background.is_none() && read.banners.is_empty() && read.icons.is_empty());
@@ -152,7 +152,7 @@ fn interrupted_download_preserves_previous_file() -> Result<()> {
 #[test]
 fn cached_video_is_scoped_to_game_and_url() -> Result<()> {
     let temp = Temp::new()?;
-    let game = GameId::Zenless;
+    let game = LauncherGame::Zenless;
     let root = temp.0.join("feed").join(game.key());
     fs::create_dir_all(&root)?;
     let mut feed = Feed {
@@ -166,7 +166,7 @@ fn cached_video_is_scoped_to_game_and_url() -> Result<()> {
     data[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
     fs::write(&path, data)?;
     assert_eq!(video(&temp.0, game, &feed)?, path);
-    assert!(cached_video(&temp.0, GameId::StarRail, &feed).is_none());
+    assert!(cached_video(&temp.0, LauncherGame::StarRail, &feed).is_none());
     feed.video_url = Some(format!("{VIDEO}?new"));
     assert!(cached_video(&temp.0, game, &feed).is_none());
     Ok(())
@@ -192,7 +192,7 @@ fn expired_and_untrusted_requests_stop_before_sending() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "需联网下载三款游戏的国服首页内容和图片"]
+#[ignore = "需联网下载各款游戏的国服首页内容和图片"]
 fn official_feeds() -> Result<()> {
     let temp = Temp::new()?;
     let client = Client::new(Instant::now() + Duration::from_secs(20))?;
@@ -200,7 +200,7 @@ fn official_feeds() -> Result<()> {
     let url = catalog::LauncherRequest::Games.url();
     let err = client.get(&url, 1, &mut bytes).unwrap_err();
     assert!(err.to_string().contains("过大") && bytes.len() <= 1);
-    for game in GameId::ALL {
+    for game in LauncherGame::ALL {
         let feed = refresh(&temp.0, game)?;
         println!(
             "{} banners={} posts={} theme={} video={:?}",
@@ -215,14 +215,17 @@ fn official_feeds() -> Result<()> {
             let overlay = crate::art::Overlay::load(theme)?;
             assert!(overlay.bounds.iter().all(|x| (0.0..=1.0).contains(x)));
         }
-        assert_eq!(feed.icons.len(), GameId::ALL.len());
-        assert!(!feed.banners.is_empty() && !feed.posts.is_empty());
-        assert!(!feed.shortcuts.is_empty());
-        assert!(
-            feed.posts
-                .iter()
-                .any(|p| p.category == "公告" && !p.date.is_empty())
-        );
+        assert_eq!(feed.icons.len(), LauncherGame::ALL.len());
+        if game != LauncherGame::NexusAnima {
+            assert!(!feed.banners.is_empty() && !feed.posts.is_empty());
+            assert!(!feed.shortcuts.is_empty());
+            assert!(
+                feed.posts
+                    .iter()
+                    .any(|p| p.category == "公告" && !p.date.is_empty())
+            );
+        }
+        assert_eq!(feed.releases.len(), LauncherGame::ALL.len());
         assert!(cached_video(&temp.0, game, &feed).is_none());
         let offline = cached(&temp.0, game).unwrap();
         assert_eq!(offline.posts.len(), feed.posts.len());
@@ -238,7 +241,7 @@ fn official_feeds() -> Result<()> {
 #[ignore = "需联网下载《原神》官方背景视频"]
 fn official_video() -> Result<()> {
     let temp = Temp::new()?;
-    let game = GameId::Genshin;
+    let game = LauncherGame::Genshin;
     let feed = refresh(&temp.0, game)?;
     let path = video(&temp.0, game, &feed)?;
     println!(

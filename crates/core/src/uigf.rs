@@ -29,26 +29,16 @@ pub struct PullRecord {
     pub rank: u8,
     pub time: String,
     pub item_type: Option<String>,
-    // 接口原始字段与显示用的替代值分开保存。为兼容旧版的本地快照，允许缺少这些字段。
+    // 保留导入文件中的原始值，导出时与显示用的替代值区分。
     pub raw_pool: Option<String>,
     pub item_id: Option<String>,
     pub gacha_id: Option<String>,
     pub count: Option<String>,
     pub raw_rank: Option<String>,
-    #[serde(default)]
     pub name_is_fallback: bool,
 }
 
 impl PullRecord {
-    pub fn analysis_rank(&self, game: GameId) -> u8 {
-        if self.raw_rank.is_none() {
-            // 旧记录保存的是接口返回的原始星级数值，分析时才转换。
-            normalize_rank(game, self.rank)
-        } else {
-            self.rank
-        }
-    }
-
     /// 重新导入完整记录时只补齐旧记录缺失的字段，保留已知值，避免重复计数。
     fn enrich(&mut self, incoming: Self) -> bool {
         let mut changed = false;
@@ -62,7 +52,7 @@ impl PullRecord {
             self.raw_rank = incoming.raw_rank;
             changed = true;
         }
-        if (self.name_is_fallback || self.name == "未知物品") && !incoming.name_is_fallback {
+        if self.name_is_fallback && !incoming.name_is_fallback {
             self.name = incoming.name;
             self.name_is_fallback = false;
             changed = true;
@@ -100,7 +90,6 @@ pub struct GachaAccount {
     pub id: String,
     pub game: GameId,
     pub uid: String,
-    #[serde(default)]
     pub uid_is_number: bool,
     pub timezone: Option<i32>,
     pub lang: Option<String>,
@@ -325,7 +314,7 @@ pub fn merge_accounts(existing: &mut Vec<GachaAccount>, incoming: Vec<GachaAccou
     let mut stats = MergeStats::default();
     let original_len = existing.len();
     let mut updated = HashSet::new();
-    // 旧快照中的显示 ID 可能已过时。用游戏和 UID 共同识别账号，以免合并不同游戏中 UID 相同的记录。
+    // 不同游戏的 UID 可能相同，用游戏和 UID 共同识别账号。
     let mut index: HashMap<_, usize> = existing
         .iter()
         .enumerate()

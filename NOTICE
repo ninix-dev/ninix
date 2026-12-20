@@ -1,4 +1,4 @@
-ninix 0.1.0
+Ninix 0.1.0
 
 本项目以 GNU 通用公共许可证第 3 版（GPL-3.0-only）发布，全文见 LICENSE。
 
@@ -7,13 +7,26 @@ ninix 0.1.0
 部分图标来自 Lucide 和 Feather，随附的 LICENSE-LUCIDE 保留其许可和版权声明。
 源码中的对应文件位于 crates/app/assets/icons 目录。SDK 和其他依赖的许可随各自源码提供。
 
+米游社战绩组件使用 Starward 0.19.6 的 BBSWebBridgeWindow、WindowBase 和应用清单，
+并在 records/DeviceFp 中适配了 Starward.Core 的 Android 设备配置和注册请求。
+游戏安装组件基于 Starward 0.19.6 的 Starward.Core 与 GameInstall 分块安装和热更新步骤。
+Ninix 自行实现任务调度、界面、权限和路径检查，不启用跨目录硬链接或插件命令。
+构建时使用的原始压缩包随源码提供，适配过程见 scripts/build_installer.py。
+7-Zip 动态库及源码见 https://www.7-zip.org/ ，SharpSevenZip 等依赖见 THIRD-PARTY.txt。
+《原神》过场动画管理参考 Starward 0.19.6 的 CutsceneInfo、CutsceneManageStep 和 Sophon.proto，
+在 Rust 中实现资源清单匹配与分块下载。中文任务清单来自 starward-static.scighost.com。
+Copyright (c) 2023 Scighost，MIT 许可全文见 records/LICENSE-Starward。
+https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward
+https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward.Core/DeviceFp
+https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward.GameInstall
+
 早期代码的许可声明
 
 以下文字保留原 MIT 许可下已有代码的授权及归属，不适用于整个新版本。
 
 MIT License
 
-Copyright (c) 2026 Lumen contributors
+Copyright (c) 2026 Ninix contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -5,7 +5,7 @@ use image::{
     DynamicImage,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
-use ninix_core::GameId;
+use ninix_hoyo_sdk::catalog::LauncherGame;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -36,11 +36,15 @@ pub(super) struct Index {
     pub warning: Option<String>,
 }
 
-fn default_folder(exe: &Path, game: Option<GameId>) -> Option<PathBuf> {
+fn default_folder(exe: &Path, game: Option<LauncherGame>) -> Option<PathBuf> {
     let root = exe.parent()?;
     Some(match game? {
-        GameId::Genshin | GameId::Zenless => root.join("ScreenShot"),
-        GameId::StarRail => root.join("StarRail_Data").join("ScreenShots"),
+        LauncherGame::Honkai3 | LauncherGame::Genshin | LauncherGame::Zenless => {
+            root.join("ScreenShot")
+        }
+        LauncherGame::PetitPlanet => root.join("PhotoAlbum"),
+        LauncherGame::NexusAnima => root.join("NexusAnima_Data").join("Screenshots"),
+        LauncherGame::StarRail => root.join("StarRail_Data").join("ScreenShots"),
     })
 }
 
@@ -74,7 +78,7 @@ fn folder_key(path: &Path) -> PathBuf {
 pub(super) fn update_folder(
     dir: &Path,
     exe: &Path,
-    game: Option<GameId>,
+    game: Option<LauncherGame>,
     path: &Path,
     add: bool,
 ) -> Result<()> {
@@ -158,7 +162,7 @@ fn shot(entry: fs::DirEntry) -> std::io::Result<Option<Shot>> {
     Ok(Some(Shot { path, time }))
 }
 
-pub(super) fn scan(dir: &Path, exe: &Path, game: Option<GameId>) -> Index {
+pub(super) fn scan(dir: &Path, exe: &Path, game: Option<LauncherGame>) -> Index {
     let mut index = Index::default();
     let custom = match preferences(dir) {
         Ok(mut data) => data.remove(exe).unwrap_or_default(),
