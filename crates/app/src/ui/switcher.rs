@@ -1,6 +1,6 @@
 //! 首页竖排游戏库与其他页面底栏。滚动只改变可见范围，选中游戏才更新首页和游戏库。
-use super::home::hint;
-use super::navigation::{FOOTER, GAME_RAIL_LEFT, HOME_RAIL_WIDTH, RAIL_TOP};
+use super::home::{EDGE, FLYOUT_RIGHT, GAME_RAIL_BOTTOM, GAME_RAIL_TOP, GAME_RAIL_WIDTH, hint};
+use super::navigation::FOOTER;
 use super::*;
 use gpui::{ScrollEvent, Transformation, radians};
 use motion::Hot;
@@ -213,12 +213,12 @@ impl Ninix {
     }
 
     pub(super) fn home_games(&self, cx: &Cx, height: f32, panel: Div) -> Div {
-        let space = height - RAIL_TOP - super::home::EXPANDED_NEWS - 10.;
+        let space = height - GAME_RAIL_TOP - GAME_RAIL_BOTTOM;
         panel
             .absolute()
-            .top(px(RAIL_TOP))
-            .left(px(GAME_RAIL_LEFT))
-            .w(px(HOME_RAIL_WIDTH))
+            .top(px(GAME_RAIL_TOP))
+            .right(px(EDGE))
+            .w(px(GAME_RAIL_WIDTH))
             .py(px(5.))
             .justify_center()
             .child(self.game_switcher(cx, space, true))
@@ -494,8 +494,7 @@ impl Ninix {
         div()
             .absolute()
             .when(self.page == Page::Home, |s| {
-                s.left(px(GAME_RAIL_LEFT + HOME_RAIL_WIDTH + 10.))
-                    .top(px(RAIL_TOP))
+                s.right(px(FLYOUT_RIGHT)).top(px(GAME_RAIL_TOP))
             })
             .when(self.page != Page::Home, |s| {
                 s.right(px(28.)).bottom(px(FOOTER))
@@ -533,8 +532,19 @@ mod tests {
         assert_eq!(Games::new(&Data::default()).len(), 6);
         assert_eq!(Games::added(&data).len(), 3);
         assert_eq!(Games::added(&Data::default()).len(), 0);
-        assert_eq!(Strip::new(0, 0, 315., true, None).visible, 0);
-        assert_eq!(Strip::new(8, 0, 315., true, None).visible, 4);
+    }
+
+    #[test]
+    fn home_strip_clears_shortcuts_and_running_game_hint() {
+        for height in [620., 668., 720., 1080.] {
+            let space = height - GAME_RAIL_TOP - GAME_RAIL_BOTTOM;
+            for count in 0..=24 {
+                let strip = Strip::new(count, count.saturating_sub(1), space, true, None);
+                let arrows = if strip.last_start > 0 { 2. * ARROW } else { 0. };
+                assert!(strip.visible as f32 * strip.slot + arrows + 54. <= space);
+                assert_eq!(strip.first + strip.visible, count);
+            }
+        }
     }
 
     #[test]

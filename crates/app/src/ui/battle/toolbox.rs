@@ -584,8 +584,8 @@ impl Ninix {
         layer().child(dismiss(cx, Event::Daily)).child(
             div()
                 .absolute()
-                .top(px(130.))
-                .right(px(28.))
+                .top(px(home::GAME_RAIL_TOP))
+                .right(px(home::FLYOUT_RIGHT))
                 .child(motion::enter(content, "daily-in", 5., 130)),
         )
     }

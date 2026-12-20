@@ -67,8 +67,9 @@ def main():
             time.sleep(.2)
         raise AssertionError('Timed out loading the test poster')
 
-    steps = [wait_for_poster, 'home', hover(31, 135), 'rail-open', hover(125, 135), 'rail-label',
+    steps = [wait_for_poster, 'home', hover(45, 135), 'rail-open', hover(125, 135), 'rail-label',
              hover(125, 333), 'rail-gap', leave_control, 'delay=.48', 'rail-closed',
+             '@daily', 'delay=.35', 'daily', '600,340', leave_control, 'delay=.35', 'daily-closed',
              '@menu', 'menu', '1122,606', leave_control, 'delay=.35', 'dismissed',
              '556,540', 'short', '340,540', '556,540', 'four', '386,515', 'six',
              '556,465', 'collapsed', '294,540', '585,540', leave_control, 'delay=.35', 'hidden',
@@ -78,7 +79,7 @@ def main():
              '@odes', 'odes', '@menu', '114,84', 'library', '@menu', '114,122', 'tools',
              '@menu', '114,160', 'background', '@settings', 'settings', '@home', 'back',
              '1102,466', leave_control, 'delay=.35', 'no-download',
-             hover(31, 405), '126,405', leave_control, 'delay=.45', 'gear', '@home', '895,606', 'clock']
+             hover(45, 405), '126,405', leave_control, 'delay=.45', 'gear', '@home', '895,606', 'clock']
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         size=None, delay=2.8, open=[], steps=steps))
 
@@ -100,6 +101,17 @@ def main():
     # 移到文字或两个区块之间也要保持展开，正文和右下角的启动区始终不动。
     labels = [(80, 73, 165, 326), (80, 345, 165, 421)]
     assert home.getpixel((154, 188)) == (103, 20, 34)
+
+    def check_flyout(before, after, top, bottom):
+        # 面板向左展开，右侧头像区只允许投影带来的轻微色差。
+        width = before.width
+        diff = ImageChops.difference(before, after)
+        assert diff.crop((width - 399, 136, width - 94, 248)).getbbox()
+        rail = diff.crop((width - 70, top, width - 34, bottom))
+        assert max(high for _, high in rail.getextrema()) <= 3, rail.getextrema()
+
+    check_flyout(home, get('daily'), 143, 275)
+    assert not ImageChops.difference(home, get('daily-closed')).crop((740, 70, 1160, 340)).getbbox()
     for name in ['rail-open', 'rail-label', 'rail-gap']:
         opened = get(name)
         for box in labels:
@@ -126,10 +138,11 @@ def main():
     for edge, y, direction in [(445, 576, 1), (885, 593, -1)]:
         blue = [home.getpixel((edge + direction * dx, y))[2] for dx in (-36, -8, 8, 36)]
         assert blue[0] < blue[1] < blue[2] < blue[3] and blue[3] - blue[0] >= 35, (edge, blue)
-    measure(home, (59, 69, 108, 124), '#a78bfa', (61, 75, 105, 119))
-    for y in [97, 145, 193]:
-        assert home.crop((65, y-18, 101, y+18)).convert('L').getextrema()[1] > 195, y
-    assert home.getpixel((83, 300)) == (103, 20, 34)
+    measure(home, (1106, 133, 1158, 187), '#a78bfa', (1110, 139, 1154, 183))
+    for y in [161, 209, 257]:
+        assert home.crop((1114, y-18, 1150, y+18)).convert('L').getextrema()[1] > 195, y
+    assert home.getpixel((83, 161)) == (103, 20, 34)
+    assert home.getpixel((1132, 378)) == (20, 57, 148)
     assert home.getpixel((839, 550)) == (20, 57, 148)
     for x, width in [(874, 52), (938, 80), (1030, 122)]:
         buttons = get('album')
@@ -203,9 +216,10 @@ def main():
 
     def wheel(_, hwnd):
         # WM_MOUSEWHEEL 的坐标相对于屏幕，仅向测试窗口投递消息。
-        point = w.POINT(83, 169)
+        x, y = toolbar(hwnd, 'home-game2', games=24)
+        point = w.POINT(x, y)
         assert user.ClientToScreen(hwnd, c.byref(point))
-        user.PostMessageW(hwnd, 0x200, 0, (169 << 16) | 83)
+        user.PostMessageW(hwnd, 0x200, 0, (y << 16) | x)
         time.sleep(.1)
         user.PostMessageW(hwnd, 0x20a, (-120 & 0xffff) << 16, (point.y << 16) | (point.x & 0xffff))
         time.sleep(.35)
@@ -226,7 +240,7 @@ def main():
     assert storage.download(profile) is None
 
     def choose_eighth(_, hwnd):
-        click(hwnd, 83, 301)
+        click(hwnd, *toolbar(hwnd, 'home-next', games=8))
         time.sleep(.4)
         click(hwnd, *toolbar(hwnd, 'home-game4', games=8))
         # 切换到本地游戏后，等待内置背景解码完成，再比较菜单关闭前后的画面。
@@ -248,11 +262,20 @@ def main():
     # 滚轮只前进一格，箭头翻页。点击图标才会写入新的选中游戏。
     games.extend(dict(name=f'Game {i+1}', path=str(profile / str(i) / 'missing.exe'),
                       seconds=0, last_played=None) for i in range(8, 24))
+
+    def browse(target):
+        def select(_, hwnd):
+            click(hwnd, *toolbar(hwnd, target, games=24))
+            time.sleep(.3)
+        return select
+
     switch_test(games, [wait_for_poster, 'many-games', '@home-add24', 'all-games', '@catalog5', check_selection(4),
                         'fifth-game', '@album', '912,593', '808,373', check_selection(3),
-                        'fourth-game', '@home', wheel, check_selection(3), '83,265', check_selection(5),
-                        '83,301', check_selection(5), '83,265', check_selection(10),
+                        'fourth-game', '@home', wheel, check_selection(3), browse('home-game4'), check_selection(5),
+                        browse('home-next'), check_selection(5), browse('home-game4'), check_selection(10),
                         '@home-add24', 'selected-in-list', '@catalog6', check_selection(11)])
+    with Image.open(shots / 'many-games.png') as before, Image.open(shots / 'all-games.png') as after:
+        check_flyout(before, after, 167, 347)
     print('Layout, navigation and blur checks passed')
 
 

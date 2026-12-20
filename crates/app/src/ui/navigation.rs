@@ -47,13 +47,9 @@ const TABS: [(Page, &str, &str); 6] = [
 ];
 pub(super) const SIDE: f32 = 72.;
 pub(super) const FOOTER: f32 = 54.;
-pub(super) const RAIL_TOP: f32 = TOP + 14.;
+const RAIL_TOP: f32 = TOP + 14.;
 const RAIL_LEFT: f32 = 18.;
 const RAIL_WIDTH: f32 = 54.;
-// 首页双列收起时止于 x=106，避开官方海报左侧约 10% 处的标志与标题。
-const HOME_LEFT: f32 = 8.;
-pub(super) const HOME_RAIL_WIDTH: f32 = 46.;
-pub(super) const GAME_RAIL_LEFT: f32 = HOME_LEFT + HOME_RAIL_WIDTH + 6.;
 const OPEN_WIDTH: f32 = 156.;
 const RAIL_PADDING: f32 = 5.;
 const TAB_GAP: f32 = 2.;
@@ -83,10 +79,9 @@ fn rail_item(
     graphic: impl IntoElement,
     label: &str,
     height: f32,
-    width: f32,
     active: bool,
 ) -> Stateful<Div> {
-    let icon_width = width - 2. * RAIL_PADDING;
+    let icon_width = RAIL_WIDTH - 2. * RAIL_PADDING;
     press_named(cx, action, "rail")
         .w_full()
         .h(px(height))
@@ -153,12 +148,6 @@ impl Ninix {
         panel: impl Fn() -> Div,
     ) -> gpui::AnyElement {
         let slot = tab_height(height);
-        let (left, width) = if self.page == Page::Home {
-            (HOME_LEFT, HOME_RAIL_WIDTH)
-        } else {
-            (RAIL_LEFT, RAIL_WIDTH)
-        };
-        let expanded = RAIL_LEFT + OPEN_WIDTH - left;
         let profile = self.battle.profile_open();
         let open = self.hovered == Some(Hot::Sidebar) || profile;
         let section = || {
@@ -178,7 +167,6 @@ impl Ninix {
                 icon(glyph, 20., color),
                 label,
                 slot,
-                width,
                 active,
             )
         };
@@ -194,7 +182,6 @@ impl Ninix {
                     "登录米游社"
                 },
                 slot,
-                width,
                 profile,
             ))
             .child(tab(Page::Settings, "settings", "设置"));
@@ -204,7 +191,7 @@ impl Ninix {
             .id("sidebar")
             .absolute()
             .top(px(RAIL_TOP))
-            .left(px(left))
+            .left(px(RAIL_LEFT))
             .gap(px(BLOCK_GAP))
             .occlude()
             .on_hover(Hot::Sidebar.watch(cx))
@@ -213,7 +200,7 @@ impl Ninix {
             .with_spring(
                 "rail-width",
                 motion::spring(if open { 1. } else { 0. }),
-                move |s, t| s.w(px(width + (expanded - width) * t.clamp(0., 1.))),
+                |s, t| s.w(px(RAIL_WIDTH + (OPEN_WIDTH - RAIL_WIDTH) * t.clamp(0., 1.))),
             )
             .into_any_element()
     }

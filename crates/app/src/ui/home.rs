@@ -5,10 +5,19 @@ use motion::Hot;
 
 use super::navigation::{FOOTER, SIDE, TOP};
 
-const EDGE: f32 = 28.;
+pub(super) const EDGE: f32 = 28.;
+const SHORTCUT_TOP: f32 = 20.;
+const PANEL_GAP: f32 = 10.;
+// 游戏栏对齐实时便笺按钮。即使某款游戏没有便笺，头像位置也保持不变。
+pub(super) const GAME_RAIL_WIDTH: f32 = 48.;
+pub(super) const GAME_RAIL_TOP: f32 = TOP + SHORTCUT_TOP + GAME_RAIL_WIDTH + PANEL_GAP;
+pub(super) const FLYOUT_RIGHT: f32 = EDGE + GAME_RAIL_WIDTH + PANEL_GAP;
 pub(super) const LAUNCH_HEIGHT: f32 = 44.;
 pub(super) const LAUNCH_WIDTH: f32 = 188.;
 const LAUNCH_GAP: f32 = 12.;
+const PROCESS_HINT_HEIGHT: f32 = 43.;
+pub(super) const GAME_RAIL_BOTTOM: f32 =
+    EDGE + LAUNCH_GAP + LAUNCH_HEIGHT + LAUNCH_GAP + PROCESS_HINT_HEIGHT + PANEL_GAP;
 const NEWS_ROW: f32 = 25.;
 const NEWS_HEADER: f32 = 29.;
 const NEWS_PADDING: f32 = 10.;
@@ -29,7 +38,7 @@ fn process_hint(session: &crate::store::Session) -> Div {
     let info = row()
         .min_w(px(200.))
         .max_w(px(260.))
-        .h(px(43.))
+        .h(px(PROCESS_HINT_HEIGHT))
         .px(px(16.))
         .rounded(px(10.))
         .bg(rgba(0x141821f2))
@@ -45,7 +54,7 @@ fn process_hint(session: &crate::store::Session) -> Div {
         });
     row()
         .absolute()
-        .bottom(px(110.))
+        .bottom(px(LAUNCH_HEIGHT + LAUNCH_GAP))
         .right_0()
         .w(px(260.))
         .justify_center()
@@ -457,10 +466,9 @@ impl Ninix {
         let mut links = panel
             .absolute()
             .right(px(EDGE))
-            .top(px(20.))
+            .top(px(SHORTCUT_TOP))
             .p(px(4.))
-            .gap(px(2.))
-            .when(daily, |s| s.child(self.daily_button(cx)));
+            .gap(px(2.));
         for (i, link) in self.shortcuts().take(2).enumerate() {
             links = links.child(
                 press(cx, Action::Shortcut(i))
@@ -478,7 +486,7 @@ impl Ninix {
                     }),
             );
         }
-        links
+        links.when(daily, |s| s.child(self.daily_button(cx)))
     }
 
     fn home(&self, cx: &Cx, width: f32, height: f32, poster: Bounds<Pixels>) -> Div {
@@ -507,7 +515,7 @@ impl Ninix {
             scene = scene.child(
                 img(logo.clone())
                     .absolute()
-                    .left(px((width * 0.10).max(118.)))
+                    .left(px(width * 0.10))
                     .top(px(10.))
                     .w(px(width * 0.077))
                     .h(px(height * 0.075))
@@ -560,7 +568,7 @@ impl Ninix {
         };
         let launch = launch
             .pr(px(8.))
-            .pb(px(12.))
+            .pb(px(LAUNCH_GAP))
             .child(self.launch_area(cx, poster).mr(px(4.)));
         scene.child(
             row()
@@ -955,7 +963,7 @@ impl Ninix {
                 shell = shell.child(
                     img(theme.image.clone())
                         .absolute()
-                        .left(px((x * tw).max(118.).min((width - w * tw).max(0.))))
+                        .left(px(x * tw))
                         .top(px(y * th))
                         .w(px(w * tw))
                         .h(px(h * th))

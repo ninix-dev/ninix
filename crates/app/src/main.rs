@@ -340,10 +340,6 @@ impl Ninix {
             self.notice = None;
             self.hovered = self.hovered.filter(|hot| *hot == ui::motion::Hot::Sidebar);
         }
-        // 返回首页后立即让出游戏竖栏的点击区域。
-        if page == Page::Home {
-            self.hovered = None;
-        }
         self.page = page;
         self.game_strip_start = None;
         self.downloads.close_dialog();

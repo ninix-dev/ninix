@@ -86,6 +86,8 @@ def toolbar(hwnd, target, games=None):
         games = 3 if target.startswith('home-') else 6
     if target == 'game-settings':
         return width - 62, rect.bottom - 62
+    if target == 'daily':
+        return width - 52, 98
     if target == 'menu':
         return 58, 27
     tab = min(46, max(32, (rect.bottom - 347) // 8))
@@ -93,21 +95,26 @@ def toolbar(hwnd, target, games=None):
         account_top = 98 + 6 * tab
         if target.endswith('-login'):
             return 274, account_top + (24 if target == 'web-login' else 59)
-        return 36, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
+        return 45, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
     if target.startswith('catalog'):
         index = int(target[7:]) - 1
-        return 232 + index % 2 * 230, 155 + index // 2 * 52
-    if target.startswith(('home-game', 'home-add')):
+        return width - 444 + index % 2 * 230, 219 + index // 2 * 52
+    if target.startswith(('home-game', 'home-add', 'home-next')):
         add = target.startswith('home-add')
+        next_page = target.startswith('home-next')
         count = int(target[8:]) if add else games
-        room = rect.bottom - 359
+        # 便笺下方起点 132，底部为启动按钮与进程提示保留 149，另留 54 给内边距和添加键。
+        room = rect.bottom - 132 - 149 - 54
         arrows = count > min(12, room // 48)
         visible = min(count, 12, (room - 48 * arrows) // 48)
         if add:
-            return 83, 95 + visible * 48 + 48 * arrows
+            return width - 52, 159 + visible * 48 + 48 * arrows
+        if next_page:
+            assert arrows
+            return width - 52, 173 + visible * 48
         slot = int(target.split('game')[-1])
         assert 1 <= slot <= visible, (target, visible)
-        return 83, 97 + 24 * arrows + (slot - 1) * 48
+        return width - 52, 161 + 24 * arrows + (slot - 1) * 48
     if target.startswith('game'):
         slot = int(target.split('game')[-1])
         grid = 46 if games > 3 else 0
@@ -120,7 +127,7 @@ def toolbar(hwnd, target, games=None):
         assert 1 <= slot <= visible, (target, visible)
         return right - 20 - (visible - slot) * 40, rect.bottom - 27
     tabs = ('home', 'album', 'gacha', 'battle', 'ledger', 'odes')
-    return 36, 73 + tabs.index(target) * (tab + 2) + tab // 2
+    return 45, 73 + tabs.index(target) * (tab + 2) + tab // 2
 
 
 def click(hwnd, x, y):

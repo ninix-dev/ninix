@@ -56,7 +56,7 @@ def main():
         return ready
 
     session(1, [wait_video(1), 'first', 'delay=1.2', 'first-motion', '@home-add0', 'catalog',
-                '832,325', '@menu', '112,160', 'delay=1.4', 'gallery-first'])
+                '432,325', '@menu', '112,160', 'delay=1.4', 'gallery-first'])
     assert not storage.read(profile)['games']
     assert diff('first', 'first-motion') > .2
     assert len(list((cache / 'genshin').glob('media-*'))) == 1

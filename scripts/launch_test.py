@@ -134,7 +134,7 @@ fn main() {
             first = hover('running-hover', *launch)
             edge = hover('running-edge', right - 54, height - 62)
             if not args.video:
-                box = (right-260, height-203, right, height-140)
+                box = (right-260, height-149, right, height-86)
                 diff = ImageChops.difference(away.crop(box), first.crop(box))
                 assert diff.getbbox() == (30, 10, 230, 53), ('Process hint geometry', diff.getbbox())
                 assert first.crop(box).tobytes() == edge.crop(box).tobytes(), 'Hint missing at timer edge'
