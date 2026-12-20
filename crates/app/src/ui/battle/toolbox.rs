@@ -390,7 +390,7 @@ impl Ninix {
                 width - side,
                 height,
                 self.media.offline(),
-                &self.lib.dir,
+                &self.lib.cache,
             ));
         } else {
             let (title, description, event, cta) = if let Some(role) = b.role() {

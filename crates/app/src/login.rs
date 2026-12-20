@@ -2,12 +2,11 @@
 mod bridge;
 mod device;
 pub(crate) use device::get as record_device;
-pub(crate) use winui::WarmWindow;
+pub(crate) use window::WarmWindow;
+mod frame;
 mod records;
-mod winui;
-pub(crate) fn component_available() -> bool {
-    winui::command().is_ok_and(|c| Path::new(c.get_program()).is_file())
-}
+mod share;
+mod window;
 use anyhow::{Context as _, Result, ensure};
 use ninix_core::GameId;
 pub(crate) use records::{has_device, open_records, retain_device};
@@ -47,6 +46,16 @@ pub(crate) struct WindowSignal(Mutex<Option<Activation>>);
 
 struct Activation {
     role: Option<(String, String)>,
+}
+
+impl Activation {
+    fn user(&self) -> serde_json::Value {
+        bridge::user_info(
+            self.role
+                .as_ref()
+                .map(|(uid, name)| (uid.as_str(), name.as_str())),
+        )
+    }
 }
 
 impl WindowSignal {
@@ -94,11 +103,6 @@ fn start_url(game: GameId, view_only: bool) -> &'static str {
         GameId::StarRail => "https://webstatic.mihoyo.com/app/community-game-records/?game_id=6",
         GameId::Zenless => "https://act.mihoyo.com/app/mihoyo-zzz-game-record/m.html?game_id=8",
     }
-}
-
-enum Page<'a> {
-    Login,
-    Records(&'a str, Option<(&'a str, &'a str)>),
 }
 
 unsafe extern "system" fn handle_window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -202,7 +206,9 @@ fn create_controller(
 
 fn busy(error: &anyhow::Error) -> bool {
     if let Some(webview2_com::Error::WindowsError(err)) = error.downcast_ref() {
-        return err.code() == windows::core::HRESULT::from_win32(ERROR_BUSY.0);
+        return [ERROR_BUSY, ERROR_INVALID_STATE]
+            .into_iter()
+            .any(|e| err.code() == windows::core::HRESULT::from_win32(e.0));
     }
     error
         .downcast_ref::<std::io::Error>()
@@ -274,7 +280,11 @@ fn open_controller(dir: &Path, hwnd: HWND, name: &str, in_private: bool) -> Resu
                 .CookieManager()?;
             // 仅清本战绩配置的 Cookie。保留网站本地存储，等待浏览器处理完删除再写入当前登录态。
             cookies.DeleteAllCookies()?;
-            std::thread::sleep(Duration::from_millis(60));
+            let barrier = cookies.clone();
+            GetCookiesCompletedHandler::wait_for_async_operation(
+                Box::new(move |callback| barrier.GetCookies(w!(""), &callback).map_err(Into::into)),
+                Box::new(|hr, _| hr),
+            )?;
             Cleanup::Records {
                 cookies,
                 _lock: lock,
@@ -337,21 +347,18 @@ fn configure(
     web: &ICoreWebView2,
     hwnd: HWND,
     game: Option<GameId>,
-    session: Option<&str>,
-    role: Option<(&str, &str)>,
+    session: Option<&ninix_hoyo_sdk::records::Session>,
+    state: Option<&std::rc::Rc<bridge::State>>,
 ) -> Result<()> {
     unsafe {
         let settings: ICoreWebView2Settings4 = web.Settings()?.cast()?;
         if let Some(game) = game {
             // 战绩与验证共用国服战绩 UA，米游社登录保留 WebView2 默认值。
             settings.SetUserAgent(&HSTRING::from(ninix_hoyo_sdk::records::user_agent()))?;
-            let parsed = session
-                .map(ninix_hoyo_sdk::records::Session::parse)
-                .transpose()?;
-            if let Some(parsed) = &parsed {
+            if let Some(parsed) = session {
                 records::prepare(web, game, parsed)?;
             }
-            bridge::install(web, hwnd, game, parsed.as_ref(), role)?;
+            bridge::install(web, hwnd, game, session, state.cloned().unwrap_or_default())?;
         } else {
             open_login_dialog(web)?;
         }
@@ -385,6 +392,7 @@ fn configure(
                 if let Some(args) = args {
                     args.SetHandled(true)?;
                     if let (Some(game), Some(web)) = (game, web)
+                        && bridge::on_record_page(&web, game)
                         && let Some(target) = records::subpage(game, &args)?
                     {
                         navigate(&web, &target)?;
@@ -488,13 +496,21 @@ fn create_host(title: PCWSTR, width: i32, height: i32) -> Result<Host> {
 }
 
 fn create_host_at(title: PCWSTR, bounds: RECT) -> Result<Host> {
+    create_window(
+        title,
+        bounds,
+        w!("NinixOfficialWindow"),
+        Some(handle_window),
+    )
+}
+
+fn create_window(title: PCWSTR, bounds: RECT, name: PCWSTR, procedure: WNDPROC) -> Result<Host> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let name = w!("NinixOfficialWindow");
         let class = WNDCLASSW {
             hInstance: instance,
             lpszClassName: name,
-            lpfnWndProc: Some(handle_window),
+            lpfnWndProc: procedure,
             // ninix.rc 中的首个图标，Win32 MAKEINTRESOURCEW(1)。
             hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
@@ -521,74 +537,45 @@ fn create_host_at(title: PCWSTR, bounds: RECT) -> Result<Host> {
 
 pub(crate) fn open(dir: &Path, game: GameId) -> Result<Option<String>> {
     std::fs::create_dir_all(dir)?;
-    show(dir, game, Page::Login, None)
+    show_login(dir, game, None)
 }
 
-fn show(
+fn show_login(
     dir: &Path,
     game: GameId,
-    page: Page<'_>,
     active: Option<&Weak<WindowSignal>>,
 ) -> Result<Option<String>> {
     let cancelled = || active.is_some_and(|a| a.strong_count() == 0);
     if cancelled() {
         return Ok(None);
     }
-    let (session, role) = match page {
-        Page::Records(value, role) => (Some(value), role),
-        Page::Login => (None, None),
-    };
-    let mobile = session.is_some();
-    let target = start_url(game, mobile);
-    // 所有 HWND、回调和 WebView COM 接口都仅在此 STA 线程上使用。
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Com;
-        let host = match page {
-            Page::Records(..) => records::host(game)?,
-            Page::Login => create_host(
-                w!("米游社  ·  www.miyoushe.com  ·  登录后点击下方「完成」"),
-                1030,
-                790,
-            )?,
-        };
+        let host = create_host(
+            w!("米游社  ·  www.miyoushe.com  ·  登录后点击下方「完成」"),
+            1030,
+            790,
+        )?;
         let hwnd = host.0;
-        // WebView2 初始化需要消息泵，先让用户看见窗口。
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let controller = create_controller(dir, hwnd, session.map(|s| (game, s)))?;
+        let controller = create_controller(dir, hwnd, None)?;
         let web = controller.0.CoreWebView2()?;
-        configure(&web, hwnd, mobile.then_some(game), session, role)?;
-        if cancelled() {
-            return Ok(None);
-        }
-        if mobile {
-            records::enable_back(&controller.0, hwnd)?;
-        }
-        if matches!(page, Page::Records(..)) {
-            records::follow_title(&web, hwnd, game)?;
-        }
-        let label = match page {
-            Page::Records(..) => None,
-            Page::Login => Some(w!("完成")),
-        };
-        let button = if let Some(label) = label {
-            Some(CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("BUTTON"),
-                label,
-                WS_VISIBLE | WS_CHILD,
-                0,
-                0,
-                10,
-                10,
-                Some(hwnd),
-                Some(HMENU(101usize as *mut _)),
-                Some(HINSTANCE(GetModuleHandleW(None)?.0)),
-                None,
-            )?)
-        } else {
-            None
-        };
+        configure(&web, hwnd, None, None, None)?;
+        let button = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            w!("完成"),
+            WS_VISIBLE | WS_CHILD,
+            0,
+            0,
+            10,
+            10,
+            Some(hwnd),
+            Some(HMENU(101usize as *mut _)),
+            Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+            None,
+        )?;
         let mut previous = RECT::default();
         let mut resize = || -> Result<()> {
             let mut rect = RECT::default();
@@ -597,10 +584,8 @@ fn show(
                 return Ok(());
             }
             previous = rect;
-            if let Some(button) = button {
-                rect.bottom -= 46;
-                MoveWindow(button, 0, rect.bottom, rect.right, 46, true)?;
-            }
+            rect.bottom -= 46;
+            MoveWindow(button, 0, rect.bottom, rect.right, 46, true)?;
             controller.0.SetBounds(rect)?;
             Ok(())
         };
@@ -615,7 +600,7 @@ fn show(
         if cancelled() {
             return Ok(None);
         }
-        navigate(&web, target)?;
+        navigate(&web, start_url(game, false))?;
         let mut msg = MSG::default();
         loop {
             let result = GetMessageW(&mut msg, None, 0, 0).0;
@@ -636,19 +621,8 @@ fn show(
                 }
                 let _ = SetForegroundWindow(hwnd);
             }
-            if mobile && msg.hwnd == hwnd && msg.message == GO_BACK {
-                let mut back = Default::default();
-                web.CanGoBack(&mut back)?;
-                if back.as_bool() {
-                    web.GoBack()?;
-                }
-                continue;
-            }
-            if msg.hwnd == hwnd && msg.message == AUTHORIZE && button.is_some() {
-                let session = match page {
-                    Page::Login => authorize(&web, game)?,
-                    Page::Records(..) => continue,
-                };
+            if msg.hwnd == hwnd && msg.message == AUTHORIZE {
+                let session = authorize(&web, game)?;
                 if cancelled() {
                     return Ok(None);
                 }

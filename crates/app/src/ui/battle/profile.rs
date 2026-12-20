@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-const FILE: &str = "miyoushe.bin";
+const FILE: &str = "credentials/miyoushe.bin";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ProfileEvent {
@@ -537,7 +537,7 @@ impl Ninix {
         let id = user.id.clone();
         let saved_avatar = user.avatar.as_deref().and_then(api::avatar_url);
         let epoch = profile.epoch;
-        let dir = self.lib.dir.clone();
+        let dir = self.lib.cache.clone();
         let lookup = (!self.media.offline())
             .then(|| cx.background_spawn(async move { api::public_profile(&id) }));
         cx.spawn(async move |this, cx| {
@@ -690,7 +690,8 @@ mod tests {
 
     #[test]
     fn confirmed_login_survives_two_restarts() -> Result<()> {
-        let dir = temp();
+        let scratch = tempfile::tempdir()?;
+        let dir = scratch.path().join("data");
         let mut app = Ninix::open_at(dir.clone())?;
         app.battle.attach_session(&dir, FIXTURE.to_owned())?;
         assert!(app.battle.connected());
@@ -715,7 +716,7 @@ mod tests {
                 assert!(!fs::read(&path)?.windows(14).any(|v| v == b"synthetic-only"));
             }
         }
-        fs::remove_dir_all(dir)?;
+
         Ok(())
     }
 
@@ -982,13 +983,15 @@ mod tests {
         b.profile.book().commit(&dir, Book::forget)?;
         assert!(!dir.join(FILE).exists());
         assert!(!Battle::restore(&dir)?.connected());
+        fs::remove_dir(dir.join("credentials"))?;
         fs::remove_dir(dir)?;
         Ok(())
     }
 
     #[test]
     fn invalid_session_never_replaces_a_good_one_and_corruption_is_recoverable() -> Result<()> {
-        let dir = temp();
+        let scratch = tempfile::tempdir()?;
+        let dir = scratch.path().join("data");
         fs::create_dir(&dir)?;
         let mut b = Battle::default();
         b.attach_session(&dir, FIXTURE.to_owned())?;
@@ -1006,7 +1009,7 @@ mod tests {
         assert!(!app.battle.connected() && app.notice.is_some());
         assert!(fs::read(dir.join(FILE))? == b"damaged");
         drop(app);
-        fs::remove_dir_all(dir)?;
+
         Ok(())
     }
 }

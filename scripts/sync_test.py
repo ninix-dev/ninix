@@ -5,6 +5,7 @@
 import argparse
 import json
 from pathlib import Path
+import storage_fixture as storage
 import shutil
 from tempfile import mkdtemp
 import subprocess
@@ -33,7 +34,8 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
         }
     } else if url.path() == "/game_record/app/genshin/api/spiralAbyss" {
         let field = |key: &str| headers.iter().find(|(k,_)| k.eq_ignore_ascii_case(key)).map(|(_,v)| *v);
-        anyhow::ensure!(field("x-rpc-device_id") == Some("site-id") && field("x-rpc-device_fp") == Some("site-fp"));
+        let device = std::fs::read_to_string(base.join("device-registered"))?;
+        anyhow::ensure!(field("x-rpc-device_id") == Some(device.as_str()) && field("x-rpc-device_fp") == Some("site-fp"));
         anyhow::ensure!(field("Cookie").is_some_and(|v| v.contains("cookie_token_v2=fixture") && !v.contains("site-")));
         std::fs::write(base.join("device-on-record"), b"")?;
         if base.join("records-opened").exists() {
@@ -113,37 +115,31 @@ def prepare(root):
     patch(src/'media.rs', 'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) {',
           'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) { if std::env::var_os("NINIX_DATA_DIR").is_some() {return;}')
     patch(src/'login.rs', 'std::fs::create_dir_all(dir)?;',
-          'if dir.ends_with("OfficialWeb") { return Ok(Some("account_id_v2=101; cookie_token_v2=fixture".into())); }\nstd::fs::create_dir_all(dir)?;')
-    # 在创建 WinUI 子进程以前检查实际传入的角色与会话，模拟授权不得出测试目录。
-    patch(src/'login/records.rs', 'if !component_available() {', 'if !component_available() && std::env::var_os("NINIX_DATA_DIR").is_none() {')
-    patch(src/'login/winui.rs', 'let mut child = match warm.and_then(WarmWindow::take) {', r'''
+          'if dir.ends_with("login") { return Ok(Some("account_id_v2=101; cookie_token_v2=fixture".into())); }\nstd::fs::create_dir_all(dir)?;')
+    # 在进入战绩 STA 前检查角色与授权，不把虚构会话交给浏览器。
+    patch(src/'login/window.rs', '    let user = bridge::user_info(role);', r"""
+    let user = bridge::user_info(role);
     if let Some(dir_name) = std::env::var_os("NINIX_DATA_DIR") {
         let base = std::path::PathBuf::from(dir_name);
-        anyhow::ensure!(dir == base.join("OfficialRecords") && active.strong_count() != 0);
-        let init = initial(game, &session, role, &profile, None);
-        anyhow::ensure!(init["Cookies"]["cookie_token_v2"] == "fixture");
-        anyhow::ensure!(init["Url"] == "https://webstatic.mihoyo.com/app/community-game-records/?game_id=2");
-        let user = &init["Replies"]["getUserInfo"]["data"];
+        anyhow::ensure!(dir == base.join("data") && active.strong_count() != 0);
+        anyhow::ensure!(records::web_fields(&session).any(|(k,v)| k=="cookie_token_v2" && v=="fixture"));
+        anyhow::ensure!(game == GameId::Genshin);
         anyhow::ensure!(user["id"] == 100000001 && user["nickname"] == "测试旅行者");
         let marker = base.join("records-opened");
         let count = std::fs::read_to_string(&marker).ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
         std::fs::write(marker, (count + 1).to_string())?;
         return Ok(());
     }
-    let mut child = match warm.and_then(WarmWindow::take) {''')
-    # 只替换设备初始化和网络，自动注册、复用和加密缓存仍执行实际代码。
-    patch(src/'login/device.rs', 'fn new_profile() -> Result<Value> {', r'''
-fn new_profile() -> Result<Value> {
-    Ok(serde_json::json!({"app_name":"bbs_cn", "platform":"2","bbs_device_id":"site-id",
-        "device_fp":"initial","ext_fields":serde_json::json!({"deviceInfo":"brand/product/phone:17/BUILD/1",
-        "manufacturer":"brand","model":"test","osVersion":"17","deviceName":"Test"}).to_string()}))
-}
-#[allow(dead_code)]
-fn disabled_profile() -> Result<Value> {''')
+    """)
+    # 仅替换网络，仍由原生 Rust 模板生成设备并执行注册、复用和加密缓存。
     patch(src/'login/device.rs', 'fn register(body: &[u8]) -> Result<Vec<u8>> {', r'''
-fn register(_: &[u8]) -> Result<Vec<u8>> {
+fn register(body: &[u8]) -> Result<Vec<u8>> {
     let dir = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
-    std::fs::File::create_new(dir.join("device-registered"))?;
+    let profile: serde_json::Value=serde_json::from_slice(body)?;
+    let app_id = profile["bbs_device_id"].as_str().unwrap();
+    anyhow::ensure!(app_id.len()==36 && profile["app_name"]=="bbs_cn");
+    let mut marker=std::fs::File::create_new(dir.join("device-registered"))?;
+    std::io::Write::write_all(&mut marker, app_id.as_bytes())?;
     Ok(br#"{"retcode":0,"data":{"code":200,"device_fp":"site-fp"}}"#.to_vec())
 }
 #[allow(dead_code)]
@@ -151,7 +147,7 @@ fn disabled_register(body: &[u8]) -> Result<Vec<u8>> {''')
     # Windows 可能调用第三方文件选择器。直接模拟选取结果，仍由应用登记游戏并检查授权。
     patch(src/'main.rs','        let folder = matches!(kind, Pick::Folder);',r'''
         if matches!(kind, Pick::History(_)) {
-            let path = self.lib.dir.join("client").join("YuanShen.exe");
+            let path = self.lib.dir.with_file_name("client").join("YuanShen.exe");
             cx.spawn(async move |this,cx| {
                 let _ = this.update(cx, |app,cx| app.load(kind,path,cx));
             }).detach();
@@ -179,8 +175,8 @@ def first_update(root):
             games.insert(0, dict(name='其他游戏', path=str(profile/'other.exe'), seconds=0, last_played=None))
         if variant in ('unregistered','select-game'):
             games = []
-        library = profile / 'library.json'
-        library.write_text(json.dumps(dict(games=games,selected=0,accounts=[],wallpaper=None)))
+
+        storage.seed(profile, dict(games=games,selected=0,accounts=[],wallpaper=None))
         (profile / 'fixture-case').write_text('2')
         def open_history():
             tag = '-df01aea2' if variant == 'build-tag' else ''
@@ -204,7 +200,7 @@ def first_update(root):
                 time.sleep(.8)
                 capture(hwnd).save(profile/'reading.png')
                 if variant in ('delayed', 'build-tag'):
-                    assert not json.loads(library.read_text('utf8'))['accounts']
+                    assert not storage.read(profile)['accounts']
                     open_history()
                 time.sleep(3.0)
             else:
@@ -220,7 +216,7 @@ def first_update(root):
             capture(hwnd).save(profile/'after.png')
         run(SimpleNamespace(exe=root/'probe.exe',profile=profile,output=profile/'screens',reference=None,
                             client=(1280,720),delay=1.35,open=[],steps=[first]))
-        totals = {a['uid']:len(a['records']) for a in json.loads(library.read_text('utf8'))['accounts']}
+        totals = {a['uid']:len(a['records']) for a in storage.read(profile)['accounts']}
         results[variant] = totals == ({} if variant == 'unregistered' else {'100000001':2})
         print(results,flush=True)
     assert all(results.values()), results
@@ -244,12 +240,12 @@ def game_pages(root):
     def open_history(i, key):
         page, event = pages[i]
         page.write_bytes(f'https://webstatic.mihoyo.com/{event}-v3/index.html?authkey=fixture-{key}&lang=zh-cn#/log'.encode())
-    library = profile / 'library.json'
-    library.write_text(json.dumps(dict(games=games,selected=0,accounts=[],wallpaper=None)))
+
+    storage.seed(profile, dict(games=games,selected=0,accounts=[],wallpaper=None))
     case = profile / 'fixture-case'
     case.write_text('2')
     def check(**expected):
-        accounts = json.loads(library.read_text('utf8'))['accounts']
+        accounts = storage.read(profile)['accounts']
         result = {a['game']: len(a['records']) for a in accounts}
         assert result == expected and len(accounts) == len(expected), (result, expected)
         assert all(a['uid'] == '100000001' for a in accounts)
@@ -299,8 +295,7 @@ def game_pages(root):
         step(hwnd,*toolbar(hwnd, 'odes'),'odes')
         step(hwnd,1201,78,'odes-confirm')
         step(hwnd,730,450,'odes-done',1.9)
-        odes = json.loads((profile/'beyond.json').read_text('utf8'))
-        assert len(odes['hk4e'+'_ugc'][0]['list']) == 2
+        assert storage.odes(profile) == 2
         check(genshin=5,zenless=3,star_rail=4)
     run(SimpleNamespace(exe=root/'probe.exe',profile=profile,output=profile/'screens',reference=None,
                         client=(1280,720),delay=1.4,open=[],steps=[exercise_games]))
@@ -314,23 +309,23 @@ def exercise(root):
     page = game.parent / 'YuanShen_Data/webCaches/1/Cache/Cache_Data/data_2'
     page.parent.mkdir(parents=True)
     game.write_bytes(b'not an executable')
-    library = profile / 'library.json'
+
     games = [dict(name=name,path=str(path),seconds=0,last_played=None) for name,path in
              [('原神',game),('崩坏：星穹铁道',profile/'client/StarRail.exe')]]
-    library.write_text(json.dumps(dict(games=games,selected=0,accounts=[],wallpaper=None)))
+    storage.seed(profile, dict(games=games,selected=0,accounts=[],wallpaper=None))
     case = profile / 'fixture-case'
     case.write_text('2')
-    grant = profile / 'gacha-authorization.bin'
-    session = profile / 'miyoushe.bin'
+    grant = storage.data(profile) / 'credentials/gacha-authorization.bin'
+    session = storage.data(profile) / 'credentials/miyoushe.bin'
     def seed(label):
         page.write_bytes(f'https://webstatic.mihoyo.com/hk4e/event/e20190909gacha/index.html?authkey=fixture-{label}&lang=zh-cn#/log'.encode())
     def totals():
-        data = json.loads(library.read_text('utf8'))
+        data = storage.read(profile)
         return {a['uid']:len(a['records']) for a in data['accounts']}
     def check(expected, delay=2.4):
         time.sleep(delay)
         assert totals() == expected, (totals(),expected)
-        for path in [library,session,grant]:
+        for path in [storage.database(profile),session,grant]:
             if path.exists():
                 assert b'fixture' not in path.read_bytes()
     def session_run(fn):
@@ -351,7 +346,7 @@ def exercise(root):
                 r,g,b = team.getpixel((x,y))
                 assert r < 45 and g > 205 and 175 < b < 205, (name,x,y,r,g,b)
         assert (profile/'avatar-fetched').exists() and not (profile/'avatar-refetched').exists()
-        assert len(list((profile/'RecordAvatars').glob('*.png'))) == 1
+        assert len(list((profile/'cache/record-avatars').glob('*.png'))) == 1
 
     def initial(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'profile'),'login')
@@ -406,7 +401,7 @@ def exercise(root):
         assert not (profile/'records-opened').exists() and session.read_bytes() == before
         assert not (profile/'device-registered').exists()
         assert not (profile/'abyss-restricted').exists()
-        step(hwnd,125,241,'abyss-restricted',.6)
+        step(hwnd,220,241,'abyss-restricted',.6)
         assert (profile/'device-on-record').exists() and (profile/'device-registered').exists()
         assert (profile/'abyss-restricted').exists() and not (profile/'records-opened').exists()
         step(hwnd,1036,625,'official-records',1.0)
@@ -416,15 +411,15 @@ def exercise(root):
         assert (profile/'abyss-reloaded').exists() and session.read_bytes() == before
         step(hwnd,143,694,'empty-sidebar',.4)
         assert session.read_bytes() == before
-        step(hwnd,125,281,'team-loading',.2)
+        step(hwnd,220,281,'team-loading',.2)
         time.sleep(1.1)
         check_team(hwnd,'team')
-        # 在创建 WinUI 子进程前验证四个入口都传递了相同的授权和当前角色。
+        # 在打开战绩窗口前验证四个入口都传递了相同的授权和当前角色。
         opened = profile / 'records-opened'
         assert opened.read_text() == '1'
         case.write_text('portrait')
         before = session.read_bytes()
-        step(hwnd,125,159,'official-sidebar',.7)
+        step(hwnd,220,159,'official-sidebar',.7)
         assert opened.read_text() == '2'
         step(hwnd,212,98,'role-menu')
         step(hwnd,192,286,'official-portrait',.7)
@@ -438,7 +433,7 @@ def exercise(root):
     session_run(restart)
     def cached_team(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'battle'),'team-reopened',.6)
-        step(hwnd,125,281,'team-reopening',.7)
+        step(hwnd,220,281,'team-reopening',.7)
         check_team(hwnd,'team-cached')
     session_run(cached_team)
     print('Login, first sync, saved grant, selecting another UID, cancellation, wrong UID, expiry passed')

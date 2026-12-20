@@ -107,7 +107,7 @@ impl Chronicle {
             .map(|r| r.label.clone())
             .collect();
         let game = role.id.game;
-        let dir = app.lib.dir.clone();
+        let dir = app.lib.cache.clone();
         self.fetching_icons = true;
         cx.spawn(async move |this, cx| {
             let Some(catalog) = cx
@@ -174,7 +174,7 @@ impl Chronicle {
             let id = role.id.clone();
             let names = role.names.clone();
             let weak = Arc::downgrade(session);
-            let dir = app.lib.dir.join("OfficialRecords");
+            let dir = app.lib.dir.join("credentials");
             let task = cx.background_spawn(async move {
                 let device = crate::login::record_device(&dir).ok();
                 weak.upgrade().map(|s| {

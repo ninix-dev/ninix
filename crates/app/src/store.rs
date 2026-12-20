@@ -1,57 +1,38 @@
 use std::cell::Cell;
-use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use ninix_core::{GachaAccount, GameId};
 use ninix_hoyo_sdk::catalog::LauncherGame;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+pub use ninix_storage::Game;
+use ninix_storage::{Database, LibraryState, PlaySession, path_key};
 
 use crate::game_login::{Authorization, Login};
 
-const FILE_NAME: &str = "library.json";
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 
-pub fn data_dir(custom: Option<OsString>, local: Option<PathBuf>) -> Result<PathBuf> {
-    custom
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| local.map(|root| root.join("Ninix")))
-        .context("无法定位本地数据目录")
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default)]
 pub struct Data {
     pub games: Vec<Game>,
     pub selected: usize,
     /// 预览尚未安装的游戏。持久化的索引只指向有主程序的游戏。
-    #[serde(skip)]
     pub preview: Option<LauncherGame>,
-    pub accounts: Arc<Vec<GachaAccount>>,
+    pub accounts: Vec<GachaAccount>,
     pub wallpaper: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Game {
-    pub name: String,
-    pub path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cover: Option<PathBuf>,
-    pub seconds: u64,
-    pub last_played: Option<String>,
+pub trait GameExt {
+    fn product(&self) -> Option<LauncherGame>;
 }
 
-impl Game {
-    pub fn product(&self) -> Option<LauncherGame> {
+impl GameExt for Game {
+    fn product(&self) -> Option<LauncherGame> {
         if self.name == "崩坏因缘精灵" {
             return Some(LauncherGame::NexusAnima);
         }
@@ -122,6 +103,8 @@ impl Data {
 }
 
 pub struct Session {
+    id: String,
+    started_at: String,
     path: PathBuf,
     child: Process,
     started: Instant,
@@ -130,6 +113,16 @@ pub struct Session {
 }
 
 impl Session {
+    fn record(&self, finished: bool) -> PlaySession {
+        PlaySession {
+            id: self.id.clone(),
+            path: self.path.clone(),
+            started_at: self.started_at.clone(),
+            seconds: self.seconds(),
+            finished,
+        }
+    }
+
     pub fn seconds(&self) -> u64 {
         self.started.elapsed().as_secs()
     }
@@ -280,13 +273,22 @@ impl Process {
     }
 }
 
+struct Save {
+    state: LibraryState,
+    sessions: Vec<PlaySession>,
+    done: async_channel::Sender<Result<()>>,
+}
+
 pub struct Library {
+    pub db: Database,
+    pub restored: bool,
     pub data: Data,
     pub dir: PathBuf,
+    pub cache: PathBuf,
     starting: std::collections::HashSet<PathBuf>,
     sessions: Vec<Session>,
     last_save: Cell<Instant>,
-    writes: mpsc::Sender<(Data, async_channel::Sender<Result<()>>)>,
+    writes: mpsc::Sender<Save>,
 }
 
 pub struct PendingSave(async_channel::Receiver<Result<()>>);
@@ -301,61 +303,48 @@ impl PendingSave {
     }
 }
 
-// 所有存档按提交顺序写入。只保留上次成功读取或写入的摘要，避免常驻完整的 JSON 副本。
-fn save_snapshot(target: &Path, data: &Data, saved: &mut Option<[u8; 32]>) -> Result<()> {
-    data.validate()?;
-    let bytes = serde_json::to_vec(data)?;
-    let digest = Sha256::digest(&bytes).into();
-    ensure!(
-        file_digest(target)? == *saved,
-        "本地数据已被其他程序修改，已停止写入，请重新打开启动器"
-    );
-    if *saved != Some(digest) {
-        replace_file(target, &bytes).with_context(|| format!("无法保存 {}", target.display()))?;
-        *saved = Some(digest);
-    }
-    Ok(())
-}
-
 impl Library {
     pub fn open(dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&dir).with_context(|| format!("无法创建数据目录 {}", dir.display()))?;
-        let path = dir.join(FILE_NAME);
-        let (data, mut saved) = match fs::read(&path) {
-            Ok(bytes) => {
-                let data = serde_json::from_slice::<Data>(&bytes).with_context(|| {
-                    format!("数据文件损坏或版本不兼容，已保留原文件 {}", path.display())
-                })?;
-                (data, Some(Sha256::digest(&bytes).into()))
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => (Data::default(), None),
-            Err(err) => return Err(err).with_context(|| format!("无法读取 {}", path.display())),
+        let db = Database::open(&dir)?;
+        let mut saved = db.library()?;
+        let data = Data {
+            games: saved.games.clone(),
+            selected: saved.selected,
+            wallpaper: saved.wallpaper.clone(),
+            accounts: db.accounts()?,
+            preview: None,
         };
         data.validate()?;
-        let mut data = data;
-        // 较早版本直接用未识别的 EXE 文件名作为标题，保留用户自定义的名称。
-        for game in &mut data.games {
-            if let Some(product) = launcher_exe(&game.path)
-                && game
-                    .path
-                    .file_stem()
-                    .is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(&game.name))
-            {
-                game.name = product.title().into();
-            }
-        }
-        let (writes, queued) = mpsc::channel::<(Data, async_channel::Sender<Result<()>>)>();
+        let (writes, queued) = mpsc::channel::<Save>();
+        let writer = db.clone();
         std::thread::Builder::new()
             .name("ninix-library".into())
             .spawn(move || {
-                for (snapshot, done) in queued {
-                    let result = save_snapshot(&path, &snapshot, &mut saved);
+                let mut pending = Vec::new();
+                for Save {
+                    state,
+                    sessions,
+                    done,
+                } in queued
+                {
+                    pending.extend(sessions);
+                    pending.retain(|row| state.games.iter().any(|g| g.path == row.path));
+                    let result = writer.save_library(&saved, &state, &pending);
+                    if result.is_ok() {
+                        saved = state;
+                        pending.clear();
+                    } else {
+                        pending.retain(|row| row.finished);
+                    }
                     let _ = done.try_send(result);
                 }
             })
             .context("无法启动游戏库保存线程")?;
         Ok(Self {
+            db,
+            restored: false,
             data,
+            cache: crate::profile::cache(&dir),
             dir,
             starting: Default::default(),
             sessions: Vec::new(),
@@ -365,21 +354,35 @@ impl Library {
     }
 
     pub fn save(&self) -> Result<()> {
-        // 需要失败回滚的操作和退出前的最后一次保存必须等待落盘。
         self.checkpoint()?.wait_blocking()
     }
 
     fn checkpoint(&self) -> Result<PendingSave> {
-        // 快照共享抽卡记录，只有实际合并记录时才复制。计时只加到快照，避免重复累加。
-        let mut snapshot = self.data.clone();
-        if self.active() {
-            for (index, game) in snapshot.games.iter_mut().enumerate() {
-                game.seconds = self.seconds(index);
+        self.save_sessions(Vec::new())
+    }
+
+    fn save_sessions(&self, mut sessions: Vec<PlaySession>) -> Result<PendingSave> {
+        self.data.validate()?;
+        let mut state = LibraryState {
+            games: self.data.games.clone(),
+            selected: self.data.selected,
+            wallpaper: self.data.wallpaper.clone(),
+        };
+        // 用同一个时间采样更新累计时长和游玩历史，内存基数只在进程退出时增加。
+        for live in &self.sessions {
+            let row = live.record(false);
+            if let Some(game) = state.games.iter_mut().find(|g| g.path == live.path) {
+                game.seconds = game.seconds.saturating_add(row.seconds);
             }
+            sessions.push(row);
         }
         let (done, pending) = async_channel::bounded(1);
         self.writes
-            .send((snapshot, done))
+            .send(Save {
+                state,
+                sessions,
+                done,
+            })
             .map_err(|_| anyhow::anyhow!("游戏库保存线程已停止"))?;
         self.last_save.set(Instant::now());
         Ok(PendingSave(pending))
@@ -530,6 +533,8 @@ impl Library {
                     let child = Process::spawn(&exe, stdin, auth.as_ref())
                         .with_context(|| format!("无法启动 {}", exe.display()))?;
                     Ok(Session {
+                        id: format!("{:032x}", rand::random::<u128>()),
+                        started_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         path: original,
                         started: Instant::now(),
                         executable: exe
@@ -558,8 +563,8 @@ impl Library {
             .iter_mut()
             .find(|g| g.path == session.path)
             .context("游戏已移除")?;
+        game.last_played = Some(session.started_at.clone());
         self.sessions.push(session);
-        game.last_played = Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
         self.checkpoint().context("游戏已启动，但无法保存启动记录")
     }
 
@@ -570,6 +575,10 @@ impl Library {
 
     pub fn running(&self, index: usize) -> bool {
         self.session(index).is_some()
+    }
+
+    pub fn launching(&self) -> bool {
+        !self.starting.is_empty()
     }
 
     pub fn active(&self) -> bool {
@@ -586,19 +595,20 @@ impl Library {
         if !self.active() {
             return Ok(None);
         }
-        let mut exited = false;
+        let mut exited = Vec::new();
         for index in (0..self.sessions.len()).rev() {
             let session = &mut self.sessions[index];
             if session.child.exited().context("无法检查游戏进程")? {
+                let record = session.record(true);
                 if let Some(game) = self.data.games.iter_mut().find(|g| g.path == session.path) {
-                    game.seconds = game.seconds.saturating_add(session.seconds());
+                    game.seconds = game.seconds.saturating_add(record.seconds);
                 }
                 self.sessions.swap_remove(index);
-                exited = true;
+                exited.push(record);
             }
         }
-        if exited || self.last_save.get().elapsed() >= SAVE_INTERVAL {
-            return self.checkpoint().map(Some);
+        if !exited.is_empty() || self.last_save.get().elapsed() >= SAVE_INTERVAL {
+            return self.save_sessions(exited).map(Some);
         }
         Ok(None)
     }
@@ -607,7 +617,9 @@ impl Library {
 impl Drop for Library {
     fn drop(&mut self) {
         // 释放 Child 只会关闭启动器持有的句柄，不会等待或终止游戏进程。
-        let _ = self.save();
+        if !self.restored {
+            let _ = self.save();
+        }
     }
 }
 
@@ -624,23 +636,6 @@ pub fn write_export(mut path: PathBuf, json: &[u8]) -> Result<()> {
     file.write_all(json)?;
     file.sync_all()?;
     Ok(())
-}
-
-fn file_digest(path: &Path) -> Result<Option<[u8; 32]>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("无法读取 {}", path.display())),
-    };
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            return Ok(Some(digest.finalize().into()));
-        }
-        digest.update(&buffer[..n]);
-    }
 }
 
 pub(crate) fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
@@ -681,14 +676,6 @@ fn executable(path: &Path) -> Result<PathBuf> {
         return Ok(PathBuf::from(normal));
     }
     Ok(path)
-}
-
-fn path_key(path: &Path) -> PathBuf {
-    if cfg!(windows) {
-        PathBuf::from(path.to_string_lossy().to_lowercase())
-    } else {
-        path.to_owned()
-    }
 }
 
 fn game_name(path: &Path) -> String {
@@ -815,7 +802,19 @@ mod tests {
         }
 
         fn saved(&self) -> Result<Data> {
-            Ok(serde_json::from_slice(&fs::read(self.0.join(FILE_NAME))?)?)
+            let db = Database::open(&self.0)?;
+            let library = db.library()?;
+            let mut accounts = db.accounts()?;
+            for a in &mut accounts {
+                a.records = db.pulls(&a.id)?;
+            }
+            Ok(Data {
+                games: library.games,
+                selected: library.selected,
+                wallpaper: library.wallpaper,
+                accounts,
+                preview: None,
+            })
         }
 
         // 两个平台的工具都会等待标准输入结束，测试可通过关闭输入来控制子进程退出时机。
@@ -844,25 +843,10 @@ mod tests {
     }
 
     #[test]
-    fn ninix_profile_uses_only_the_explicit_path_or_local_app_data() -> Result<()> {
-        let root = TestDir::new()?;
-        let local = Some(root.0.clone());
-        let expected = root.0.join("Ninix");
-        let other = root.0.join("other");
-        fs::create_dir(&other)?;
-        fs::write(other.join(FILE_NAME), b"{}")?;
-        assert_eq!(data_dir(None, local.clone())?, expected);
-        assert_eq!(data_dir(Some(OsString::new()), local.clone())?, expected);
-        assert_eq!(data_dir(Some(other.clone().into()), local)?, other);
-        assert!(data_dir(None, None).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn theme_changes_preserve_media_settings_on_restart() -> Result<()> {
         use crate::{media::Media, theme::Theme};
         let dir = TestDir::new()?;
-        let path = dir.0.join("appearance.json");
+        let path = dir.0.join("settings.json");
         let prefs = serde_json::json!({"modes":{"demo.exe":"Picture"}, "offline":true, "theme":"LV.999", "records_collapsed":true});
         fs::write(&path, serde_json::to_vec(&prefs)?)?;
         let mut media = Media::open(&dir.0);
@@ -934,16 +918,20 @@ mod tests {
         assert_eq!(library.data.selected, 0);
         assert!(first.is_file());
         library.data.wallpaper = Some(dir.file("背景.png")?);
-        library.data.accounts = Arc::new(ninix_core::uigf::parse_str(
+        library.db.merge_gacha(ninix_core::uigf::parse_str(
             r#"{"hk4e":[{"uid":"DEMO-01","list":[{"id":"1","gacha_type":"301","name":"测试","rank_type":"4","time":"2026-01-01 00:00:00"}]}]}"#,
-        )?);
+        )?)?;
         library.save()?;
         drop(library);
 
         let mut library = Library::open(dir.0.clone())?;
         assert_eq!(library.data.games[0].name, "崩坏：星穹铁道");
         assert_eq!(library.data.wallpaper, Some(dir.0.join("背景.png")));
-        assert_eq!(library.data.accounts[0].records[0].name, "测试");
+        assert!(library.data.accounts[0].records.is_empty());
+        assert_eq!(
+            library.db.pulls(&library.data.accounts[0].id)?[0].name,
+            "测试"
+        );
         library.remove(0)?;
         library.remove(0)?;
         assert!(library.remove(0).is_err());
@@ -954,24 +942,12 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_externally_modified_data_is_never_overwritten() -> Result<()> {
+    fn invalid_database_is_never_overwritten() -> Result<()> {
         let dir = TestDir::new()?;
-        let path = dir.0.join(FILE_NAME);
-        let mut library = Library::open(dir.0.clone())?;
-        library.add(dir.file("Game.exe")?)?;
-        fs::write(&path, b"{broken")?;
-        assert!(library.remove(0).is_err());
-        assert!(library.add(dir.file("Other.exe")?).is_err());
-        assert_eq!(library.data.games.len(), 1);
-        assert_eq!(library.data.games[0].name, "Game");
-        drop(library);
+        let path = dir.0.join(ninix_storage::FILE_NAME);
+        fs::write(&path, b"not a database")?;
         assert!(Library::open(dir.0.clone()).is_err());
-        assert_eq!(fs::read(&path)?, b"{broken");
-        for text in ["{}", r#"{"games":[],"selected":4,"accounts":[]}"#] {
-            fs::write(&path, text)?;
-            assert!(Library::open(dir.0.clone()).is_err());
-            assert_eq!(fs::read_to_string(&path)?, text);
-        }
+        assert_eq!(fs::read(&path)?, b"not a database");
         Ok(())
     }
 
@@ -997,27 +973,21 @@ mod tests {
     }
 
     #[test]
-    fn same_length_edit_in_a_large_library_is_not_overwritten() -> Result<()> {
+    fn failed_transaction_leaves_library_intact() -> Result<()> {
         let dir = TestDir::new()?;
-        let path = dir.0.join(FILE_NAME);
         let mut library = Library::open(dir.0.clone())?;
         library.add(dir.file("Game.exe")?)?;
-        library.data.games[0].name = "x".repeat(150_000);
-        library.save()?;
-        let mut other = fs::read(&path)?;
-        other[140_000] = b'y';
-        fs::write(&path, &other)?;
-        library.data.games[0].seconds = 42;
-        assert!(library.save().is_err());
-        drop(library);
-        assert_eq!(fs::read(path)?, other);
+        library.data.games[0].seconds = u64::MAX;
+        assert!(library.add(dir.file("Other.exe")?).is_err());
+        assert_eq!(library.data.games.len(), 1);
+        assert_eq!(dir.saved()?.games[0].seconds, 0);
         Ok(())
     }
 
     #[test]
     fn failed_replacement_cleans_up_only_the_temporary_file() -> Result<()> {
         let dir = TestDir::new()?;
-        let target = dir.0.join(FILE_NAME);
+        let target = dir.0.join("settings.json");
         fs::create_dir(&target)?;
         let original = target.join("keep");
         fs::write(&original, b"original")?;
@@ -1119,7 +1089,7 @@ mod tests {
         library.add(dir.file("Other.exe")?)?;
         library.add(dir.reader()?)?;
         let accounts = ninix_core::uigf::parse_str(include_str!("../../../samples/demo.json"))?;
-        library.data.accounts = Arc::new(accounts.clone());
+        library.db.merge_gacha(accounts.clone())?;
         let base = 17;
         library.data.games[1].seconds = base;
         let before = Instant::now();

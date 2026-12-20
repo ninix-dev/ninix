@@ -6,7 +6,7 @@ use anyhow::Result;
 use ninix_core::GameId;
 use ninix_hoyo_sdk::gacha::{Error, Grant, History, Pager};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+
 use url::Url;
 
 const KEY: &str = "hk4e\u{5f}ugc";
@@ -345,13 +345,6 @@ fn repeated_page_and_cross_uid_response_abort_sync() -> Result<()> {
     Ok(())
 }
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 #[test]
 fn event_variants_share_pity_and_rank_filters_do_not_change_intervals() -> Result<()> {
     let account = archive::Archive::parse(&json!({"uid":123,"timezone":8,"list":[
@@ -375,14 +368,10 @@ fn event_variants_share_pity_and_rank_filters_do_not_change_intervals() -> Resul
 }
 
 #[test]
-fn mixed_uigf_roundtrip_dedup_timezone_and_external_edits() -> Result<()> {
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "ninix-odes-{}-{}.json",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
-    )));
-    let path = &scratch.0;
-    let mut store = Store::load(path)?;
+fn mixed_uigf_roundtrip_dedup_and_timezone() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = ninix_storage::Database::open(dir.path())?;
+
     let mut first = ode(9, 20011, 5);
     first["region"] = json!("cn_gf01");
     first["is_up"] = json!(1);
@@ -391,17 +380,13 @@ fn mixed_uigf_roundtrip_dedup_timezone_and_external_edits() -> Result<()> {
         {"uid":"123","timezone":-5,"list":[ode(11,1000,4)]},
         {"uid":"456","timezone":8,"list":[ode(9,20021,4)]}
     ]});
-    fs::File::create_new(path)?;
-    fs::write(path, format!("\u{feff}{doc}"))?;
     assert!(archive::has_beyond(&doc) && !archive::only_beyond(&doc));
-    let batch = archive::parse(&fs::read(path)?)?;
-    fs::remove_file(path)?;
-    store.save(path, batch.clone())?;
-    let saved = fs::read(path)?;
+    let batch = archive::parse(format!("\u{feff}{doc}").as_bytes())?;
+    let store = db.merge_beyond(batch.clone())?;
+    let saved = archive::export(&store.accounts)?;
     assert!(archive::only_beyond(&serde_json::from_slice(&saved)?));
-    store.save(path, batch.clone())?;
-    assert_eq!(fs::read(path)?, saved);
-    let reloaded = Store::load(path)?;
+    assert_eq!(db.merge_beyond(batch)?.added, 0);
+    let reloaded = Store::load(&db)?;
     assert!(reloaded.accounts == store.accounts);
     assert_eq!(reloaded.accounts.len(), 2);
     let rows = &reloaded.accounts[0].list;
@@ -431,9 +416,5 @@ fn mixed_uigf_roundtrip_dedup_timezone_and_external_edits() -> Result<()> {
     assert_eq!(item["is_up"], "1");
     doc[KEY][0]["list"][0]["uid"] = json!(234);
     assert!(archive::parse(&serde_json::to_vec(&doc)?).is_err());
-    fs::write(path, "{broken")?;
-    assert!(Store::load(path).is_err());
-    assert!(store.save(path, batch).is_err());
-    assert_eq!(fs::read(path)?, b"{broken");
     Ok(())
 }

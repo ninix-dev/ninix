@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import storage_fixture as storage
 import shutil
 import subprocess
 import tempfile
@@ -76,30 +77,28 @@ def main():
             os.link(args.exe.resolve(), exe)
         except OSError:
             shutil.copyfile(args.exe, exe)
-        worker = root / 'installer'
-        worker.mkdir()
+        worker = root
         source = worker / 'fixture.rs'
         source.write_text(WORKER, encoding='utf-8')
-        subprocess.run(['rustc', source, '-o', worker / 'Ninix.Install.exe'], check=True)
+        subprocess.run(['rustc', source, '-o', worker / 'ninix-install.exe'], check=True)
         profile = root / 'profile'
         profile.mkdir()
-        library = profile / 'library.json'
-        task = profile / 'download.json'
+
         games = []
         for name, filename in [('原神', 'YuanShen.exe'), ('崩坏：星穹铁道', 'StarRail.exe')]:
             path = profile / filename
             path.touch()
             games.append(dict(name=name, path=str(path), seconds=0, last_played=None))
-        library.write_text(json.dumps(dict(games=games, selected=0, accounts=[], wallpaper=None)), encoding='utf-8')
+        storage.seed(profile, dict(games=games, selected=0, accounts=[], wallpaper=None))
         modes = {g['path']: 'Picture' for g in games}
         modes[str(worker / 'ZenlessZoneZero.exe')] = 'Picture'
-        (profile / 'appearance.json').write_text(json.dumps(dict(modes=modes)), encoding='utf-8')
+        (storage.data(profile) / 'settings.json').write_text(json.dumps(dict(modes=modes, preview_modes={'zenless':'Picture'})), encoding='utf-8')
 
         def options(_, hwnd):
             wait_for((worker / 'info.json').is_file, 'No version request')
             request = json.loads((worker / 'info.json').read_text())
             assert request['biz'] == 'nap_cn' and request['fresh'] and request['audio'] == 1
-            assert not task.exists()
+            assert storage.download(profile) is None
             shot = capture(hwnd)
             shot.save(args.output / 'options.png')
             # Locate the primary action below the size estimate.
@@ -112,8 +111,8 @@ def main():
             wait_for(request.is_file, 'No install request')
             sent = json.loads(request.read_text())
             assert sent['op'] == 'install' and sent['target'] == '3.4.0'
-            assert json.loads(task.read_text())['game'] == 'zenless'
-            assert len(json.loads(library.read_text())['games']) == 2
+            assert storage.download(profile)['game'] == 'zenless'
+            assert len(storage.read(profile)['games']) == 2
             request.unlink()
             shot = capture(hwnd)
             shot.save(args.output / 'transfer.png')
@@ -126,14 +125,14 @@ def main():
 
         def paused(_, hwnd):
             wait_for((worker / 'paused').is_file, 'Pause command not received')
-            assert task.is_file()
+            assert storage.download(profile) is not None
             capture(hwnd).save(args.output / 'paused.png')
 
         def complete(_, hwnd):
             (worker / 'finish').touch()
-            wait_for(lambda: not task.exists() and len(json.loads(library.read_text())['games']) == 3,
+            wait_for(lambda: storage.download(profile) is None and len(storage.read(profile)['games']) == 3,
                      'Install did not finish')
-            state = json.loads(library.read_text())
+            state = storage.read(profile)
             assert state['selected'] == 2 and state['games'][2]['name'] == '绝区零'
             time.sleep(.6)
             capture(hwnd).save(args.output / 'installed.png')
@@ -142,14 +141,14 @@ def main():
             run(SimpleNamespace(exe=exe, profile=profile, output=args.output,
                                 client=(1184, 668), reference=None, delay=2, open=[], steps=steps))
 
-        session(['delay=1', 'home', '@home-game3', 'delay=3', 'preview', '1045,606', leave, options,
+        session(['delay=1', 'home', '@home-add2', '@catalog3', 'delay=3', 'preview', '1045,606', leave, options,
                  leave, transfer, '@home-game1', 'delay=1', 'background',
                  '800,606', leave, 'delay=.55', 'return', '930,606', leave, paused,
                  '1122,606', leave, 'delay=.35', 'details', '40,450', leave])
         # The saved library index still points at Genshin. The new install must
         # remain selectable after restarting the launcher.
-        assert json.loads(library.read_text())['selected'] == 0
-        session(['@home-game3', 'delay=1', 'restored', '930,606', leave, transfer, complete])
+        assert storage.read(profile)['selected'] == 0
+        session(['@home-add2', '@catalog3', 'delay=1', 'restored', '930,606', leave, transfer, complete])
     print('Home download checks passed')
 
 

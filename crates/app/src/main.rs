@@ -9,12 +9,14 @@ mod hoyo;
 mod login;
 mod media;
 mod net;
+mod profile;
 mod store;
 mod theme;
 mod ui;
 mod vault;
 mod video;
 
+use crate::store::GameExt as _;
 use anyhow::{Context as _, Result, ensure};
 use art::Art;
 use gpui::{
@@ -22,7 +24,7 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 use media::{Media, Mode};
-use ninix_core::{AccountAnalysis, GachaAccount, GameId, PityInput, analysis, rules, uigf};
+use ninix_core::{AccountAnalysis, GameId, PityInput, analysis, beyond, rules, uigf};
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -57,25 +59,30 @@ enum Pick {
 
 enum Import {
     Battle(ui::battle::Backup),
-    Wishes(Vec<GachaAccount>, Option<ui::wish::ImportedOdes>),
+    Wishes(ninix_storage::Updates),
 }
 
 impl Import {
-    fn read(path: PathBuf) -> Result<Self> {
+    fn read(path: PathBuf, only_odes: bool, db: &ninix_storage::Database) -> Result<Self> {
         let text = fs::read_to_string(path).context("读取记录文件失败")?;
         let doc: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .context("文件不是有效的 JSON")?;
-        if doc["roles"].is_array() {
+        if !only_odes && doc["roles"].is_array() {
             ensure!(text.len() <= 16 * 1024 * 1024, "战绩文件不能超过 16 MiB");
             return ui::battle::Backup::parse(&doc).map(Self::Battle);
         }
-        let odes = ui::wish::ImportedOdes::from_document(&doc)?;
-        let accounts = if ui::wish::only_beyond(&doc) {
+        let odes = if only_odes || beyond::has_beyond(&doc) {
+            beyond::parse_document(&doc)?
+        } else {
+            Vec::new()
+        };
+        let accounts = if only_odes || beyond::only_beyond(&doc) {
             Vec::new()
         } else {
             uigf::parse_document_for_merge(&doc)?
         };
-        Ok(Self::Wishes(accounts, odes))
+        ensure!(!accounts.is_empty() || !odes.is_empty(), "文件中没有账号");
+        Ok(Self::Wishes(db.import(accounts, odes)?))
     }
 }
 
@@ -118,6 +125,7 @@ enum Action {
     Preview(ninix_hoyo_sdk::catalog::LauncherGame),
     BrowseGames(usize),
     Mode(Mode),
+    Background(usize),
     Theme(theme::Theme),
     News(&'static str),
     Slide(usize),
@@ -138,6 +146,7 @@ enum Action {
     Cancel,
     Dismiss,
     DataDir,
+    Storage(ui::storage::Event),
     Standard,
     Account(usize),
     Pool(usize),
@@ -154,6 +163,8 @@ enum Action {
 struct Ninix {
     downloads: ui::downloads::Downloads,
     lib: Library,
+    storage: ui::storage::Storage,
+    imports: std::collections::VecDeque<(PathBuf, bool)>,
     _lock: File,
     page: Page,
     menu: Option<Menu>,
@@ -195,13 +206,22 @@ fn fresh_plan(game: GameId) -> PityInput {
 }
 
 impl Ninix {
-    fn open() -> Result<Self> {
-        let dir = store::data_dir(std::env::var_os("NINIX_DATA_DIR"), dirs::data_local_dir())?;
-        Self::open_at(dir)
+    fn open(cx: &mut App) -> Result<Option<Self>> {
+        let dir = if let Some(root) = profile::override_root() {
+            std::path::absolute(root)?.join("data")
+        } else {
+            let locations = profile::Locations::detect()?;
+            let Some(dir) = locations.configured()? else {
+                ui::storage::Chooser::open(locations, cx)?;
+                return Ok(None);
+            };
+            dir
+        };
+        Self::open_at(dir).map(Some)
     }
 
     fn open_at(dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&dir)?;
+        profile::prepare(&dir)?;
         // 锁定数据目录，避免两个窗口各自保存游戏库时相互覆盖。
         let lock = File::options()
             .create(true)
@@ -212,7 +232,7 @@ impl Ninix {
         lock.try_lock()
             .context("数据目录已被占用，请检查 Ninix 是否正在运行")?;
         let mut lib = Library::open(dir)?;
-        let downloads = ui::downloads::Downloads::open(&lib.dir);
+        let downloads = ui::downloads::Downloads::open(&lib.db)?;
         if lib.data.games.is_empty() {
             lib.data.preview = Some(downloads.initial_game());
         }
@@ -238,6 +258,8 @@ impl Ninix {
         media.ui_theme().apply();
         let mut app = Self {
             downloads,
+            storage: Default::default(),
+            imports: Default::default(),
             lib,
             _lock: lock,
             page: Page::Home,
@@ -318,10 +340,15 @@ impl Ninix {
             self.notice = None;
             self.hovered = self.hovered.filter(|hot| *hot == ui::motion::Hot::Sidebar);
         }
+        // 返回首页后立即让出游戏竖栏的点击区域。
+        if page == Page::Home {
+            self.hovered = None;
+        }
         self.page = page;
         self.game_strip_start = None;
         self.downloads.close_dialog();
         match page {
+            Page::Settings => self.storage_enter(cx),
             Page::Album => self.album_refresh(cx),
             Page::Gacha => self.gacha_enter(cx),
             Page::Battle => self.battle_enter(cx),
@@ -391,6 +418,7 @@ impl Ninix {
             Action::Prompt(event) => self.prompt_event(event, cx)?,
             Action::Pick(kind) => self.pick(kind, cx),
             Action::Mode(mode) => self.choose_mode(mode, cx)?,
+            Action::Background(index) => self.choose_background(index, cx)?,
             Action::Theme(theme) => {
                 if theme == self.media.ui_theme() {
                     return Ok(());
@@ -449,6 +477,7 @@ impl Ninix {
                 }
                 if self.lib.data.preview != Some(game) {
                     self.lib.data.preview = Some(game);
+                    self.gacha_preview();
                     self.follow_game(cx);
                     self.enter_page(self.page, cx);
                 }
@@ -526,6 +555,7 @@ impl Ninix {
             }
             Action::Cancel => (),
             Action::Dismiss => self.notice = None,
+            Action::Storage(event) => self.storage_event(event, cx)?,
             Action::DataDir => cx.open_with_system(&self.lib.dir),
             Action::Standard => cx.open_url("https://uigf.org"),
             Action::Account(i) => self.gacha_select(i, cx)?,
@@ -748,53 +778,59 @@ impl Ninix {
             },
             Pick::Wallpaper => self.pick_wallpaper(path, cx),
             Pick::Battle => self.battle_import(path, cx),
-            Pick::Beyond => self.import_beyond(path, cx),
-            Pick::Import => {
-                let work = cx.background_spawn(async move { Import::read(path) });
-                cx.spawn(async move |this, cx| {
-                    let parsed = work.await;
-                    let _ = this.update(cx, |app, cx| {
-                        let result = parsed.and_then(|import| app.apply_import(import, cx));
-                        app.sync_playback(cx);
-                        match result {
-                            Ok(()) => (),
-                            Err(e) => app.message(format!("导入失败 · {e:#}"), true, cx),
-                        }
-                    });
-                })
-                .detach();
+            Pick::Import | Pick::Beyond => {
+                self.imports.push_back((path, matches!(kind, Pick::Beyond)));
+                if self.imports.len() == 1 {
+                    self.next_import(cx);
+                }
             }
         }
     }
 
+    fn next_import(&mut self, cx: &mut Context<Self>) {
+        let Some((path, only_odes)) = self.imports.front().cloned() else {
+            return;
+        };
+        self.wish.cancel();
+        let db = self.lib.db.clone();
+        let work = cx.background_spawn(async move { Import::read(path, only_odes, &db) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |app, cx| {
+                app.imports.pop_front();
+                if let Err(e) = result.and_then(|import| app.apply_import(import, cx)) {
+                    app.message(format!("导入失败 · {e:#}"), true, cx);
+                }
+                app.sync_playback(cx);
+                app.next_import(cx);
+            });
+        })
+        .detach();
+    }
+
     fn apply_import(&mut self, import: Import, cx: &mut Context<Self>) -> Result<()> {
-        let (accounts, odes) = match import {
+        let updates = match import {
             Import::Battle(backup) => {
                 self.show_battle_backup(backup, cx);
                 return Ok(());
             }
-            Import::Wishes(accounts, odes) => (accounts, odes),
+            Import::Wishes(updates) => updates,
         };
         let mut messages = Vec::new();
-        if !accounts.is_empty() {
-            self.enter_page(Page::Gacha, cx);
-            messages.push(self.merge(accounts, cx)?);
-        } else {
-            self.enter_page(Page::Beyond, cx);
+        let regular = updates.gacha.is_some();
+        if let Some(update) = updates.gacha {
+            messages.push(self.apply_gacha(update, false, cx)?);
         }
-        if let Some(odes) = odes {
-            let saved = self.save_imported_odes(odes);
-            messages.push(if messages.is_empty() {
-                saved?
-            } else {
-                saved.context("普通抽卡已保存，颂愿保存失败")?
-            });
+        if let Some(update) = updates.beyond {
+            messages.push(self.apply_odes(update));
         }
+        self.enter_page(if regular { Page::Gacha } else { Page::Beyond }, cx);
         self.message(messages.join(" · "), false, cx);
         Ok(())
     }
 
     fn export(&self, cx: &Context<Self>) -> Result<()> {
+        self.gacha_analysis().context("请先读取抽卡记录")?;
         let account = self.gacha_account().context("请先导入记录")?;
         let json = serde_json::to_vec_pretty(&uigf::export_v4(account)?)?;
         let dir = dirs::document_dir().unwrap_or_else(|| self.lib.dir.clone());
@@ -847,8 +883,9 @@ fn main() {
                 }
             })
             .detach();
-            let mut app = match Ninix::open() {
-                Ok(app) => app,
+            match Ninix::open(cx) {
+                Ok(Some(app)) => open_main(app, cx).detach_and_log_err(cx),
+                Ok(None) => (),
                 Err(e) => {
                     let bounds = Bounds::centered(None, size(px(540.), px(208.)), cx);
                     cx.open_window(
@@ -861,45 +898,50 @@ fn main() {
                         },
                     )
                     .detach_and_log_err(cx);
-                    return;
                 }
-            };
-            let mut window_size = size(px(1184.), px(668.));
-            if let Some(display) = cx.primary_display() {
-                let screen = display.visible_bounds().size;
-                window_size.width = window_size.width.min(screen.width - px(30.));
-                window_size.height = window_size.height.min(screen.height - px(30.));
             }
-            let bounds = Bounds::centered(None, window_size, cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(960.), px(620.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Ninix".into()),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    app_owns_titlebar_drag: true,
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let content = cx.new(|cx| {
-                        app.setup_media(window, cx);
-                        app.profile_avatar(cx);
-                        // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
-                        // 游戏路径仅用于添加游戏，仍需用户另行点击才能启动。
-                        for path in std::env::args_os().skip(1) {
-                            if let Ok(absolute) = std::path::absolute(path) {
-                                app.open_path(absolute, cx);
-                            }
-                        }
-                        app
-                    });
-                    cx.new(|_| ui::MainWindow(content))
-                },
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
         });
+}
+
+fn open_main(
+    mut app: Ninix,
+    cx: &mut App,
+) -> gpui::Task<Result<gpui::WindowHandle<ui::MainWindow>>> {
+    let mut window_size = size(px(1184.), px(668.));
+    if let Some(display) = cx.primary_display() {
+        let screen = display.visible_bounds().size;
+        window_size.width = window_size.width.min(screen.width - px(30.));
+        window_size.height = window_size.height.min(screen.height - px(30.));
+    }
+    let bounds = Bounds::centered(None, window_size, cx);
+    let task = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(960.), px(620.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Ninix".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            app_owns_titlebar_drag: true,
+            ..Default::default()
+        },
+        |window, cx| {
+            let content = cx.new(|cx| {
+                app.setup_media(window, cx);
+                app.profile_avatar(cx);
+                // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
+                // 游戏路径仅用于添加游戏，仍需用户另行点击才能启动。
+                for path in std::env::args_os().skip(1) {
+                    if let Ok(absolute) = std::path::absolute(path) {
+                        app.open_path(absolute, cx);
+                    }
+                }
+                app
+            });
+            cx.new(|_| ui::MainWindow(content))
+        },
+    );
+    cx.activate(true);
+    task
 }

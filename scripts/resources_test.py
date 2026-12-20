@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 import time
 from types import SimpleNamespace
@@ -23,8 +24,8 @@ def main():
     (game / 'YuanShen.exe').write_bytes(b'fixture')
     (game / 'config.ini').write_text('game_biz=hk4e_cn\ngame_version=7.3.0\n')
     games = [dict(name='原神', path=str(game / 'YuanShen.exe'), seconds=900, last_played=None)]
-    (root / 'library.json').write_text(json.dumps(dict(games=games, selected=0, accounts=[], wallpaper=None)))
-    (root / 'appearance.json').write_text('{"offline":true}')
+    storage.seed(root, dict(games=games, selected=0, accounts=[], wallpaper=None))
+    (storage.data(root) / 'settings.json').write_text('{"offline":true}')
     package, tags = [], []
     paths = []
     for i in range(12):
@@ -40,7 +41,8 @@ def main():
                          version='7.3' if i < 2 else '7.2', character='荧' if i % 2 else '空',
                          category='魔神任务', quest=f'测试剧情 {i}', chapter='测试章节', act='第一幕'))
     (game / 'pkg_version').write_text('\n'.join(package))
-    (root / 'cutscenes-CNRELWin7.3.0.json').write_text(json.dumps(tags))
+    (root / 'cache').mkdir(exist_ok=True)
+    (root / 'cache/cutscenes-cnrelwin7.3.0.json').write_text(json.dumps(tags))
     other = videos / 'unlisted.usm'
     other.write_bytes(b'keep')
     original = {p: p.read_bytes() for p in videos.iterdir()}

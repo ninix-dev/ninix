@@ -1,11 +1,13 @@
 # Rust 构建、发行包和桌面回归产物
 /target/
 /dist/
-/records/obj/
-/records/bin/
-/installer/obj/
-/installer/bin/
 /installer-cache/
+/data/
+/cache/
+/logs/
+/config.ini
+*.db-wal
+*.db-shm
 /download.json
 /OfficialRecords/
 /RecordAvatars/

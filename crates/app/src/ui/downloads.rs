@@ -90,20 +90,20 @@ pub(crate) struct Downloads {
 }
 
 impl Downloads {
-    pub fn open(dir: &Path) -> Self {
-        Self {
+    pub fn open(db: &ninix_storage::Database) -> Result<Self> {
+        Ok(Self {
             focus: None,
             directory: Default::default(),
             loading_directory: false,
             folder: None,
-            job: Job::restore(dir),
+            job: Job::restore(db)?,
             info: None,
             control: None,
             stopping: false,
-            progress: None,
+            progress: db.progress()?,
             error: None,
             completed: None,
-        }
+        })
     }
 
     pub fn choosing_folder(&self) -> bool {
@@ -388,7 +388,7 @@ impl Ninix {
         {
             return;
         }
-        let dir = self.lib.dir.clone();
+        let dir = self.lib.cache.clone();
         let offline = self.media.offline();
         self.downloads.loading_directory = true;
         let work = cx.background_spawn(async move {
@@ -559,10 +559,7 @@ impl Ninix {
     }
 
     fn forget_download(&self) -> Result<()> {
-        match fs::remove_file(self.lib.dir.join("download.json")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        self.lib.db.clear_download()
     }
 
     fn start_download(&mut self, op: Op, cx: &mut Cx) -> Result<()> {
@@ -595,7 +592,7 @@ impl Ninix {
             }
         }
         job.op = op;
-        let (control, rx) = Control::start(job.clone(), &self.lib.dir)?;
+        let (control, rx) = Control::start(job.clone(), &self.lib.db)?;
         let last_progress = if d.pending() { d.progress.take() } else { None };
         d.reset(job);
         d.progress = last_progress;
@@ -1022,7 +1019,8 @@ mod tests {
     fn preview_never_uses_the_previous_installation() {
         use crate::store::{Data, Game};
         let profile = tempfile::tempdir().unwrap();
-        let mut d = Downloads::open(profile.path());
+        let mut d =
+            Downloads::open(&ninix_storage::Database::open(profile.path()).unwrap()).unwrap();
         let mut data = Data::default();
         data.games.push(Game {
             name: "原神".into(),
@@ -1041,7 +1039,10 @@ mod tests {
         assert_eq!(data.current_name(), Some("绝区零"));
         assert_eq!(data.selected_game(), Some(GameId::Zenless));
         assert!(!data.has_product(LauncherGame::Zenless));
-        let saved: Data = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let saved = Data {
+            preview: None,
+            ..data.clone()
+        };
         assert_eq!(saved.current_name(), Some("原神"));
         data.preview = Some(LauncherGame::Genshin);
         assert!(Job::default().validate_new(&data).is_err());
@@ -1058,7 +1059,8 @@ mod tests {
     #[test]
     fn home_control_follows_the_installation_and_transfer_state() {
         let profile = tempfile::tempdir().unwrap();
-        let mut d = Downloads::open(profile.path());
+        let mut d =
+            Downloads::open(&ninix_storage::Database::open(profile.path()).unwrap()).unwrap();
         d.job.path = profile.path().join("one");
         let game = d.job.path.join("YuanShen.exe");
         let other = profile.path().join("two/YuanShen.exe");

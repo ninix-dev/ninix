@@ -2,6 +2,7 @@
 use crate::store;
 use anyhow::{Context, Result, bail, ensure};
 use ninix_hoyo_sdk::catalog::LauncherGame;
+use ninix_storage::{Database, Download};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -139,16 +140,42 @@ impl Job {
         })
     }
 
-    pub fn save(&self, dir: &Path) -> Result<()> {
-        store::replace_file(&dir.join("download.json"), &serde_json::to_vec(self)?)
+    pub fn save(&self, db: &Database) -> Result<()> {
+        db.save_download(&Download {
+            game: self.game.key().into(),
+            global: self.global,
+            audio: self.audio,
+            path: self.path.clone(),
+            fresh: self.fresh,
+            target: self.target.clone(),
+            op: serde_json::to_value(self.op)?
+                .as_str()
+                .context("无效的下载操作")?
+                .into(),
+        })
     }
 
-    pub fn restore(dir: &Path) -> Self {
-        fs::read(dir.join("download.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Self>(&raw).ok())
-            .filter(|job| job.op != Op::Info && job.path.is_absolute() && !job.target.is_empty())
-            .unwrap_or_default()
+    pub fn restore(db: &Database) -> Result<Self> {
+        let Some(task) = db.download()? else {
+            return Ok(Self::default());
+        };
+        let game = LauncherGame::ALL
+            .into_iter()
+            .find(|g| g.key() == task.game)
+            .context("未知的下载游戏")?;
+        ensure!(
+            task.path.is_absolute() && !task.target.is_empty(),
+            "下载任务无效"
+        );
+        Ok(Self {
+            game,
+            global: task.global,
+            audio: task.audio,
+            path: task.path,
+            fresh: task.fresh,
+            op: serde_json::from_value(task.op.into())?,
+            target: task.target,
+        })
     }
 }
 
@@ -165,14 +192,7 @@ pub(crate) struct Info {
     pub audio: u8,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct Progress {
-    pub step: String,
-    pub percent: f64,
-    pub speed: i64,
-    pub finished: i64,
-    pub total: i64,
-}
+pub(crate) use ninix_storage::Progress;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -202,25 +222,25 @@ impl Control {
         }
     }
 
-    pub fn start(job: Job, dir: &Path) -> Result<(Self, async_channel::Receiver<Reply>)> {
+    pub fn start(job: Job, db: &Database) -> Result<(Self, async_channel::Receiver<Reply>)> {
         let exe = std::env::current_exe()?
             .parent()
             .context("找不到应用目录")?
-            .join("installer/Ninix.Install.exe");
-        ensure!(exe.is_file(), "缺少 installer 组件，请使用完整安装包");
+            .join("ninix-install.exe");
+        ensure!(exe.is_file(), "缺少 ninix-install.exe，请使用完整安装包");
         let mut request = serde_json::to_value(&job)?;
         request["biz"] = job.biz().into();
-        request["cache"] = serde_json::to_value(dir.join("installer-cache"))?;
         if job.op != Op::Info {
-            job.save(dir)?;
+            job.save(db)?;
         }
+        let db = (job.op != Op::Info).then(|| db.clone());
         let control = Control::default();
         let input = control.0.clone();
         let (tx, rx) = async_channel::unbounded();
         std::thread::Builder::new()
             .name("ninix-installer".into())
             .spawn(move || {
-                let result = run(&exe, request, input, &tx);
+                let result = run(&exe, request, input, &tx, db);
                 let reply = result.unwrap_or_else(|e| Reply::Error {
                     message: format!("{e:#}"),
                 });
@@ -235,17 +255,17 @@ fn run(
     request: serde_json::Value,
     input: Arc<Mutex<Input>>,
     tx: &async_channel::Sender<Reply>,
+    db: Option<Database>,
 ) -> Result<Reply> {
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // No console, below-normal priority. Bound the .NET thread pool independently of Cargo.
+        // No console, below-normal priority.
         cmd.creation_flags(0x08000000 | 0x00004000);
     }
     let mut child = cmd
         .current_dir(exe.parent().unwrap())
-        .env("DOTNET_PROCESSOR_COUNT", "3")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -261,9 +281,26 @@ fn run(
             }
             guard.pipe = Some(pipe);
         }
+        let mut saved = None;
+        let mut latest = None;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let reply: Reply = serde_json::from_str(&line?).context("安装组件返回了无效结果")?;
-            if !matches!(reply, Reply::Progress(_)) {
+            if let Reply::Progress(progress) = &reply {
+                latest = Some(progress.clone());
+                if let Some(db) = &db
+                    && saved.is_none_or(|last: std::time::Instant| last.elapsed().as_secs() >= 5)
+                {
+                    // 下载分块由安装组件管理，进度写盘失败不能中断正在进行的文件更新。
+                    if db.save_progress(progress).is_ok() {
+                        saved = Some(std::time::Instant::now());
+                    }
+                }
+            } else {
+                if let (Some(db), Some(progress)) = (&db, &latest)
+                    && !matches!(reply, Reply::Done { .. })
+                {
+                    db.save_progress(progress)?;
+                }
                 return Ok(reply);
             }
             if tx.send_blocking(reply).is_err() {
@@ -302,8 +339,9 @@ mod tests {
                 };
                 job.select_folder(dir.path());
                 assert!(paths.insert(job.path.clone()));
-                job.save(dir.path()).unwrap();
-                let restored = Job::restore(dir.path());
+                let db = Database::open(dir.path()).unwrap();
+                job.save(&db).unwrap();
+                let restored = Job::restore(&db).unwrap();
                 assert_eq!(restored.biz(), job.biz());
                 assert_eq!(restored.audio, 5);
                 assert_eq!(restored.op, Op::Install);
@@ -311,8 +349,9 @@ mod tests {
                 assert!(!restored.matches(&dir.path().join("Game.exe")));
             }
         }
-        fs::write(dir.path().join("download.json"), "{").unwrap();
-        assert_eq!(Job::restore(dir.path()).op, Op::Info);
+        let db = Database::open(dir.path()).unwrap();
+        db.clear_download().unwrap();
+        assert_eq!(Job::restore(&db).unwrap().op, Op::Info);
     }
 
     #[test]

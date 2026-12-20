@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 
@@ -84,7 +85,7 @@ fn main() {
         poster = profile / 'background.png'
         Image.new('RGB', (1184, 668), '#91b6e4').save(poster)
         game['cover'] = str(poster)
-    library = profile / 'library.json'
+
     accounts = []
     if args.pulls:
         pull = dict(pool='301', name='普通武器', time='2026-01-01 12:00:00', item_type='武器',
@@ -93,9 +94,8 @@ fn main() {
         records = [dict(pull, id=str(i + 1)) for i in range(args.pulls)]
         accounts.append(dict(id='genshin:demo', game='genshin', uid='demo', uid_is_number=False,
                              timezone=8, lang='zh-cn', records=records))
-    library.write_text(json.dumps(dict(games=[game], selected=0, accounts=accounts, wallpaper=None),
-                                  ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
-    (profile / 'appearance.json').write_text('{"offline":true}', encoding='utf-8')
+    storage.seed(profile, dict(games=[game], selected=0, accounts=accounts, wallpaper=None))
+    (storage.data(profile) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
 
     def wait_for_background(_, hwnd):
         if args.video:
@@ -172,7 +172,7 @@ fn main() {
         check_video('before launch')
         # 正常启动后，临时修改文件名来模拟程序丢失，再恢复原名并在同一窗口重试。
         for attempt in range(1, args.repeat + 2):
-            previous = json.loads(library.read_text('utf-8'))['games'][0]
+            previous = storage.read(profile, records=False)['games'][0]
             if attempt == 1:
                 (fixture / 'inspect-timer').touch()
             if attempt == args.repeat + 1:
@@ -182,7 +182,7 @@ fn main() {
                 assert proc.poll() is None, 'Crashed on missing path'
                 capture(hwnd).save(profile / 'screens/missing.png')
                 check_video('after failed launch')
-                assert json.loads(library.read_text('utf-8'))['games'][0] == previous
+                assert storage.read(profile, records=False)['games'][0] == previous
                 assert len(list(fixture.glob('started-*'))) == attempt - 1
                 unavailable.rename(helper)
                 print('Retrying after missing path', flush=True)
@@ -227,7 +227,7 @@ fn main() {
             assert len(list(fixture.glob('stopped-*'))) == attempt - 1, 'Missed running state'
             until = time.monotonic() + 6
             while time.monotonic() < until and proc.poll() is None:
-                saved = json.loads(library.read_text('utf-8'))['games'][0]
+                saved = storage.read(profile, records=False)['games'][0]
                 if len(list(fixture.glob('stopped-*'))) == attempt and saved['seconds'] >= previous['seconds'] + 2:
                     break
                 time.sleep(.1)
@@ -251,7 +251,7 @@ fn main() {
 
     run(SimpleNamespace(exe=args.exe, profile=profile, output=profile / 'screens', reference=None,
                         size=None, delay=1.6, steps=[wait_for_background, 'home', exercise, '@album', 'album'], open=[]))
-    assert json.loads(library.read_text('utf-8'))['accounts'] == accounts
+    assert storage.read(profile)['accounts'] == accounts
     print('Launch checks passed')
 
 

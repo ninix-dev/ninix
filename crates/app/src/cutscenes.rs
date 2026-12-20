@@ -208,7 +208,10 @@ fn json_get<T: serde::de::DeserializeOwned>(host: &str, path: &str) -> Result<T>
 }
 
 fn labels(dir: &Path, key: &str, online: bool) -> Result<Vec<Descriptor>> {
-    let path = dir.join(format!("cutscenes-{key}.json"));
+    let path = dir.join(format!(
+        "cutscenes-{}.json",
+        key.to_ascii_lowercase().replace('_', "-")
+    ));
     if let Ok(bytes) = read_small(&path, 4 * MIB)
         && let Ok(items) = serde_json::from_slice(&bytes)
     {

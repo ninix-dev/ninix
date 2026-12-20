@@ -28,7 +28,7 @@ fn records_bounds(work: RECT) -> RECT {
     }
 }
 
-pub(super) fn host(game: GameId) -> Result<Host> {
+pub(super) fn host() -> Result<Host> {
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -37,8 +37,7 @@ pub(super) fn host(game: GameId) -> Result<Host> {
         let display = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(display, &mut monitor).ok()?;
     }
-    let title = HSTRING::from(format!("{}  ·  米游社战绩  ·  Ninix", game.title()));
-    create_host_at(PCWSTR(title.as_ptr()), records_bounds(monitor.rcWork))
+    frame::create(records_bounds(monitor.rcWork))
 }
 
 pub(super) fn follow_title(web: &ICoreWebView2, hwnd: HWND, game: GameId) -> Result<()> {
@@ -58,8 +57,10 @@ pub(super) fn follow_title(web: &ICoreWebView2, hwnd: HWND, game: GameId) -> Res
                 let title = title.trim();
                 if !title.is_empty() && !title.contains("://") && !title.contains(char::is_control)
                 {
-                    let title: String = title.chars().take(60).collect();
+                    let title: String = title.chars().take(512).collect();
                     let _ = SetWindowTextW(hwnd, &HSTRING::from(title));
+                } else {
+                    let _ = SetWindowTextW(hwnd, w!("战绩"));
                 }
                 Ok(())
             })),
@@ -247,16 +248,13 @@ pub(crate) fn open_records(
     if active.strong_count() == 0 {
         return Ok(None);
     }
-    std::fs::create_dir_all(dir)?;
     if let Some(value) = session {
-        // 未发布 WinUI 组件的本地 Cargo 构建仍可直接使用 WebView2。
-        if !component_available() {
-            return show(dir, game, Page::Records(value, role), Some(&active));
-        }
-        winui::open(dir, game, Session::parse(value)?, role, active, warm)?;
+        window::open(dir, game, Session::parse(value)?, role, active, warm)?;
         return Ok(None);
     }
-    show(dir, game, Page::Login, Some(&active))
+    let login = crate::profile::cache(dir).join("webview2/login");
+    std::fs::create_dir_all(&login)?;
+    show_login(&login, game, Some(&active))
 }
 
 pub(super) fn device_pair(records: &str) -> Option<(&str, &str)> {
@@ -475,7 +473,13 @@ mod tests {
         let fixture = "account_id_v2=123; cookie_token_v2=example; stoken=sample; mid=sample; DEVICEFP=fixture; _MHYUUID=fixture";
         let ctrl = create_controller(&dir, first.0, Some((GameId::Genshin, fixture)))?;
         let web = unsafe { ctrl.0.CoreWebView2()? };
-        configure(&web, first.0, Some(GameId::Genshin), Some(fixture), None)?;
+        configure(
+            &web,
+            first.0,
+            Some(GameId::Genshin),
+            Some(&Session::parse(fixture)?),
+            None,
+        )?;
         let binding =
             "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie?game_biz=hk4e_cn";
         assert_eq!(

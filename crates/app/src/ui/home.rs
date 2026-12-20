@@ -449,13 +449,9 @@ impl Ninix {
             .child(launch)
     }
 
-    fn shortcuts(&self, cx: &Cx, panel: Div) -> Div {
+    fn shortcut_bar(&self, cx: &Cx, panel: Div) -> Div {
         let daily = self.lib.data.selected_game().is_some();
-        if !daily
-            && self
-                .current_feed()
-                .is_none_or(|feed| feed.shortcuts.is_empty())
-        {
+        if !daily && self.shortcuts().next().is_none() {
             return div();
         }
         let mut links = panel
@@ -465,24 +461,22 @@ impl Ninix {
             .p(px(4.))
             .gap(px(2.))
             .when(daily, |s| s.child(self.daily_button(cx)));
-        if let Some(feed) = self.current_feed() {
-            for (i, link) in feed.shortcuts.iter().take(2).enumerate() {
-                links = links.child(
-                    press(cx, Action::Shortcut(i))
-                        .size(px(40.))
-                        .rounded(px(11.))
-                        .tooltip(hint(&link.title))
-                        .hover(|s| s.bg(rgba(0xffffff20)))
-                        .child(if link.title == "版本亮点" {
-                            icon("moon", 23., 0xe1edff).into_any_element()
-                        } else {
-                            img(link.image.clone())
-                                .size(px(26.))
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element()
-                        }),
-                );
-            }
+        for (i, link) in self.shortcuts().take(2).enumerate() {
+            links = links.child(
+                press(cx, Action::Shortcut(i))
+                    .size(px(40.))
+                    .rounded(px(11.))
+                    .tooltip(hint(&link.title))
+                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .child(if link.title == "版本亮点" {
+                        icon("moon", 23., 0xe1edff).into_any_element()
+                    } else {
+                        img(link.image.clone())
+                            .size(px(26.))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    }),
+            );
         }
         links
     }
@@ -498,19 +492,22 @@ impl Ninix {
             .items_center()
             .px(px(EDGE))
             .pb(px(EDGE))
-            .child(self.shortcuts(cx, panel()));
+            .child(self.shortcut_bar(cx, panel()));
         if game.is_some()
             && self.mode() == Mode::Video
             && self.media.frame.is_some()
             && let Some(logo) = self
                 .current_feed()
-                .filter(|f| f.theme.is_none())
+                .filter(|_| {
+                    self.official_background()
+                        .is_none_or(|bg| bg.theme.is_none())
+                })
                 .and_then(|f| f.logo.as_ref())
         {
             scene = scene.child(
                 img(logo.clone())
                     .absolute()
-                    .left(px(width * 0.10))
+                    .left(px((width * 0.10).max(118.)))
                     .top(px(10.))
                     .w(px(width * 0.077))
                     .h(px(height * 0.075))
@@ -561,12 +558,9 @@ impl Ninix {
                     false,
                 ))
         };
-        // 单独给游戏切换预留宽度，公告区在最小窗口仍能显示轮播和标题。
-        let strip_width = width - 2. * EDGE - 418. - 28.;
         let launch = launch
             .pr(px(8.))
             .pb(px(12.))
-            .child(self.game_switcher(cx, strip_width, true))
             .child(self.launch_area(cx, poster).mr(px(4.)));
         scene.child(
             row()
@@ -579,7 +573,97 @@ impl Ninix {
         )
     }
 
-    fn backgrounds(&self, cx: &Cx) -> Div {
+    fn official_gallery(&self, cx: &Cx, width: f32) -> Div {
+        let choices = self
+            .current_feed()
+            .map_or(&[][..], |feed| &feed.backgrounds[..]);
+        let active = self
+            .official_background()
+            .filter(|_| self.mode() != Mode::Local);
+        let mut cards = row().flex_wrap().gap(px(12.));
+        let size = ((width - 114.) / 5.).floor().clamp(130., 188.);
+        for (index, bg) in choices.iter().enumerate() {
+            let selected = active.is_some_and(|current| std::ptr::eq(current, bg));
+            let (glyph, label) = if bg.video_url.is_some() {
+                ("video", "动态")
+            } else {
+                ("image", "静态")
+            };
+            let path: std::sync::Arc<std::path::Path> = bg.image.as_path().into();
+            cards = cards.child(
+                press(cx, Action::Background(index))
+                    .relative()
+                    .w(px(size))
+                    .h(px(size * 9. / 16.))
+                    .rounded(px(12.))
+                    .border_2()
+                    .border_color(rgba(if selected {
+                        tint(colors().primary, 0xff)
+                    } else {
+                        0xffffff24
+                    }))
+                    .when(!selected, |s| s.hover(|s| s.border_color(rgba(0xffffffac))))
+                    .child(
+                        gpui::image_cache(gpui::retain_all(path.clone()))
+                            .size_full()
+                            .child(backdrop(path).rounded(px(10.))),
+                    )
+                    .child(
+                        row()
+                            .absolute()
+                            .bottom(px(6.))
+                            .left(px(6.))
+                            .gap(px(5.))
+                            .rounded(px(6.))
+                            .px(px(7.))
+                            .py(px(3.))
+                            .bg(rgba(0x0b1022c9))
+                            .child(icon(glyph, 13., 0xffffff))
+                            .child(strong(label, 12., 0xffffff)),
+                    )
+                    .when(selected, |s| {
+                        s.child(
+                            row()
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(6.))
+                                .size(px(21.))
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(colors().primary))
+                                .child(icon("check", 14., colors().on_primary())),
+                        )
+                    }),
+            );
+        }
+        let busy = self
+            .lib
+            .data
+            .launcher_game()
+            .is_some_and(|game| self.media.refreshing.contains(&game));
+        panel()
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(heading("layout-grid", "官方背景", colors().primary))
+                    .child(subtitle(&format!("{} 组", choices.len())))
+                    .child(space())
+                    .when(busy, |s| s.child(subtitle("正在更新…")))
+                    .when(!busy && !self.media.offline(), |s| {
+                        s.child(button(cx, Action::Refresh, "refresh-cw", "刷新", false))
+                    }),
+            )
+            .when(choices.is_empty() && !busy, |s| {
+                s.child(subtitle(if self.media.offline() {
+                    "本地暂无缓存，请联网后刷新。"
+                } else {
+                    "暂未获取到官方背景。"
+                }))
+            })
+            .when(!choices.is_empty(), |s| s.child(cards))
+    }
+
+    fn backgrounds(&self, cx: &Cx, width: f32) -> Div {
         let data = &self.lib.data;
         let current = data.current_name().unwrap_or("本地游戏");
         let mut modes = row().gap(px(10.)).flex_wrap();
@@ -631,10 +715,11 @@ impl Ninix {
         if let Some(error) = &self.media.movie_error {
             detail = detail.child(text(error, 12., colors().error).truncate());
         }
-        page().child(title("游戏背景","视频静音循环播放。切换页面或启动游戏时保持播放，最小化窗口时暂停解码。"))
+        page().child(title("游戏背景","选择一组背景即可应用。动态背景支持切换为静态海报。"))
             .child(panel().child(row().gap(px(25.))
                 .child(img(self.artwork(cx).poster.clone()).w(px(304.)).h(px(171.)).rounded(px(13.)).object_fit(ObjectFit::Cover))
                 .child(detail.child(actions))))
+            .when(data.launcher_game().is_some(), |s| s.child(self.official_gallery(cx, width)))
             .child(panel().child(heading("video","播放与缓存",colors().primary))
                 .child(subtitle("官方视频首次播放时下载，后续从本地缓存读取。静态模式保留版本背景和公告，不请求新视频。"))
                 .child(subtitle("解码使用 Windows Media Foundation。若系统未安装 VP9 视频扩展，可使用图片模式。"))
@@ -808,11 +893,7 @@ impl Ninix {
                 ),
             );
         }
-        content.child(panel().py(px(15.)).gap(px(8.)).child(heading("folder-open","本地数据",colors().primary))
-                .child(subtitle("游戏路径、计时、抽卡记录和背景缓存保存在本机。关闭 Ninix 后停止计时，游戏继续运行。"))
-                .child(row().gap(px(12.)).child(text(self.lib.dir.display().to_string(),13.,colors().subtle_text()).flex_1().truncate())
-                    .child(button(cx,Action::Pick(Pick::Battle),"upload","导入战绩备份",false))
-                    .child(button(cx,Action::DataDir,"folder-open","打开目录",false))))
+        content.child(self.storage_panel(cx))
             .child(panel().py(px(15.)).child(row().gap(px(18.)).child(col().gap(px(8.)).flex_1().child(heading("info","抽卡数据格式",colors().warning))
                 .child(subtitle("支持 UIGF 导入及单账号导出。缺少导出必需字段的记录仍可在本地分析。")))
                 .child(button(cx,Action::Standard,"external-link","UIGF-Org",false))))
@@ -874,7 +955,7 @@ impl Ninix {
                 shell = shell.child(
                     img(theme.image.clone())
                         .absolute()
-                        .left(px(x * tw))
+                        .left(px((x * tw).max(118.).min((width - w * tw).max(0.))))
                         .top(px(y * th))
                         .w(px(w * tw))
                         .h(px(h * th))
@@ -885,7 +966,7 @@ impl Ninix {
         let content = match self.page {
             Page::Home => self.home(cx, width, height, poster),
             Page::Games => self.games(cx),
-            Page::Background => self.backgrounds(cx),
+            Page::Background => self.backgrounds(cx, inner_width),
             Page::Album => self.album(cx, inner_width),
             Page::Gacha => self.gacha(cx, inner_width, inner_height),
             Page::Battle => self.battle(cx, inner_width, inner_height),
@@ -938,6 +1019,7 @@ impl Ninix {
         shell
             .child(self.titlebar(window, cx))
             .child(body)
+            .when(home, |s| s.child(self.home_games(cx, height, rail())))
             .when(!home, |s| s.child(self.game_footer(cx, width)))
             .child(self.sidebar(cx, height, rail))
             .when(self.page == Page::Home && self.battle.daily_open(), |s| {

@@ -1,0 +1,266 @@
+use super::*;
+use reqwest::{Client, redirect::Policy};
+use std::{
+    sync::{Mutex, atomic::AtomicUsize},
+    time::{Duration, Instant},
+};
+use url::Url;
+
+struct Progress {
+    step: &'static str,
+    total: u64,
+    finished: u64,
+    pending: u64,
+    received: u64,
+    last: Instant,
+    speed: u64,
+}
+
+pub struct Run {
+    #[cfg(test)]
+    pub fixtures: Option<std::collections::HashMap<String, Vec<u8>>>,
+    client: Client,
+    runtime: tokio::runtime::Runtime,
+    cancel: Arc<AtomicBool>,
+    progress: Mutex<Progress>,
+}
+
+impl Run {
+    pub fn new(cancel: Arc<AtomicBool>) -> Result<Self> {
+        let client = Client::builder()
+            .tls_backend_native()
+            .https_only(true)
+            .redirect(Policy::limited(4))
+            .connect_timeout(Duration::from_secs(12))
+            .read_timeout(Duration::from_secs(30))
+            .user_agent(concat!("Ninix/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            #[cfg(test)]
+            fixtures: None,
+            cancel,
+            client,
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()?,
+            progress: Mutex::new(Progress {
+                step: "Pending",
+                total: 0,
+                finished: 0,
+                pending: 0,
+                received: 0,
+                speed: 0,
+                last: Instant::now(),
+            }),
+        })
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(!self.cancel.load(Ordering::Acquire), "下载已暂停");
+        Ok(())
+    }
+    pub fn step(&self, step: &'static str, total: u64) -> Result<()> {
+        self.check()?;
+        let mut p = self.progress.lock().unwrap();
+        *p = Progress {
+            step,
+            total,
+            finished: 0,
+            pending: 0,
+            received: 0,
+            speed: 0,
+            last: Instant::now(),
+        };
+        p.emit()
+    }
+    pub fn advance(&self, n: u64) -> Result<()> {
+        self.check()?;
+        let mut p = self.progress.lock().unwrap();
+        p.finished = p.total.min(p.finished.saturating_add(n));
+        if p.finished == p.total || p.last.elapsed() >= Duration::from_millis(350) {
+            p.emit()?
+        }
+        Ok(())
+    }
+    pub fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut buf = vec![];
+        self.request(url, false, limit, &mut buf)?;
+        Ok(buf)
+    }
+    pub fn json(&self, url: &str, post: bool) -> Result<Value> {
+        let mut buf = vec![];
+        self.request(url, post, 32 << 20, &mut buf)?;
+        serde_json::from_slice(&buf).context("官方接口返回格式异常")
+    }
+    pub fn retry<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+        for attempt in 1..=3 {
+            self.check()?;
+            match f() {
+                Ok(v) => return Ok(v),
+                Err(e) if attempt == 3 => return Err(e),
+                Err(_) => {
+                    for _ in 0..attempt * 4 {
+                        self.check()?;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+        unreachable!()
+    }
+    fn request(&self, url: &str, post: bool, limit: u64, out: &mut impl Write) -> Result<()> {
+        self.stream(url, post, limit, None, out)
+    }
+    pub fn download(&self, url: &str, size: u64, offset: u64, out: &mut impl Write) -> Result<()> {
+        self.stream(url, false, size, Some(offset), out)
+    }
+    fn stream(
+        &self,
+        url: &str,
+        post: bool,
+        limit: u64,
+        resume: Option<u64>,
+        out: &mut impl Write,
+    ) -> Result<()> {
+        let offset = resume.unwrap_or(0);
+        ensure!(offset <= limit, "续传位置异常");
+        self.check()?;
+        let parsed = Url::parse(url)?;
+        ensure!(
+            parsed.scheme() == "https"
+                && parsed.port().is_none()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.fragment().is_none(),
+            "无效的官方资源地址"
+        );
+        #[cfg(test)]
+        if let Some(fixtures) = &self.fixtures {
+            let key = parsed
+                .path_segments()
+                .and_then(|mut p| p.next_back())
+                .unwrap_or_default();
+            let data = fixtures
+                .get(key)
+                .with_context(|| format!("缺少测试资源 {key}"))?;
+            ensure!(data.len() as u64 <= limit, "测试资源过大");
+            out.write_all(data.get(offset as usize..).context("测试资源不完整")?)?;
+            return Ok(());
+        }
+        let req = if post {
+            self.client.post(parsed).body(Vec::new())
+        } else {
+            self.client.get(parsed)
+        };
+        let req = if offset > 0 {
+            req.header(reqwest::header::RANGE, format!("bytes={offset}-"))
+        } else {
+            req
+        };
+        let mut credited = 0;
+        let task = async {
+            let mut response = req
+                .send()
+                .await
+                .map_err(|e| e.without_url())
+                .context("连接游戏服务器失败")?;
+            if offset > 0 {
+                let expected = format!("bytes {offset}-{}/{}", limit - 1, limit);
+                ensure!(
+                    response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                        && response
+                            .headers()
+                            .get(reqwest::header::CONTENT_RANGE)
+                            .is_some_and(|v| v == expected.as_str()),
+                    "服务器未返回所需分段"
+                );
+            } else {
+                ensure!(
+                    response.status() == reqwest::StatusCode::OK,
+                    "连接游戏服务器失败 {}",
+                    response.status()
+                );
+            }
+            ensure!(
+                response
+                    .content_length()
+                    .is_none_or(|n| n <= limit - offset),
+                "资源长度异常"
+            );
+            let mut total = offset;
+            while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
+                self.check()?;
+                total += bytes.len() as u64;
+                ensure!(total <= limit, "下载超过清单指定的长度");
+                out.write_all(&bytes)?;
+                let mut p = self.progress.lock().unwrap();
+                p.received += bytes.len() as u64;
+                if resume.is_some() {
+                    p.pending += total - credited;
+                    credited = total;
+                }
+                if p.step == "Downloading" && p.last.elapsed() >= Duration::from_millis(350) {
+                    p.emit()?;
+                }
+            }
+            Ok(())
+        };
+        // 暂停时也能及时中断正在等服务器响应的请求，已收到的字节由调用方保管。
+        let result = self.runtime.block_on(async {
+            let mut task = std::pin::pin!(task);
+            loop {
+                self.check()?;
+                if let Ok(r) = tokio::time::timeout(Duration::from_millis(100), task.as_mut()).await
+                {
+                    return r;
+                }
+            }
+        });
+        self.progress.lock().unwrap().pending -= credited;
+        result
+    }
+    pub fn parallel<T: Sync>(&self, list: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for _ in 0..3.min(list.len()) {
+                workers.push(scope.spawn(|| {
+                    while !failed.load(Ordering::Acquire) {
+                        self.check()?;
+                        let Some(item) = list.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                            break;
+                        };
+                        if let Err(e) = f(item) {
+                            failed.store(true, Ordering::Release);
+                            return Err(e);
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            for worker in workers {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("下载任务中断"))??;
+            }
+            Ok(())
+        })
+    }
+}
+impl Progress {
+    fn emit(&mut self) -> Result<()> {
+        let elapsed = self.last.elapsed().as_secs_f64();
+        if elapsed >= 0.25 {
+            self.speed = (self.received as f64 / elapsed) as u64;
+            self.received = 0;
+            self.last = Instant::now();
+        }
+        let finished = self.finished.saturating_add(self.pending).min(self.total);
+        let percent = finished as f64 / self.total.max(1) as f64;
+        send(
+            &json!({"kind":"progress","step":self.step,"total":self.total,"finished":finished,"speed":self.speed,"percent":percent}),
+        )?;
+        Ok(())
+    }
+}

@@ -2,6 +2,7 @@
 import argparse
 import ctypes as c
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 import time
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ def main():
     root = Path('target').resolve()
     root.mkdir(exist_ok=True)
     profile = Path(mkdtemp(prefix='motion-qa-', dir=root))
-    (profile / 'appearance.json').write_text('{"offline":true}', encoding='utf-8')
+    (storage.data(profile) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
     shots = profile / 'screens'
     print('Profile', profile, flush=True)
     animation = w.BOOL()

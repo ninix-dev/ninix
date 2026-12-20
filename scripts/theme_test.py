@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 
@@ -53,7 +54,7 @@ def main():
     profile = Path(mkdtemp(prefix='theme-qa-', dir=root))
     print('Profile', profile, flush=True)
     shots = profile / 'screens'
-    path = profile / 'appearance.json'
+    path = storage.data(profile) / 'settings.json'
     original = dict(offline=True, modes={'demo.exe': 'Picture'})
     path.write_text(json.dumps(original), encoding='utf-8')
 

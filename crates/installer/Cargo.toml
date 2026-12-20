@@ -1,0 +1,24 @@
+[package]
+name = "ninix-install"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+md5 = "0.8"
+prost = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "native-tls", "system-proxy"] }
+rsa = { version = "0.9", features = ["pkcs5", "getrandom"] }
+serde.workspace = true
+serde_json.workspace = true
+sevenz-rust2 = { version = "0.20", default-features = false, features = ["deflate"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+url = "2.5"
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
+zip = { version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = { version = "0.13", default-features = false }

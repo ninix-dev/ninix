@@ -3,11 +3,10 @@
 use super::*;
 use ninix_hoyo_sdk::records as api;
 use serde_json::{Value, json};
+use std::{cell::RefCell, rc::Rc};
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
 };
-use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 
 #[derive(serde::Deserialize)]
 struct Call {
@@ -113,57 +112,37 @@ fn target_page(game: GameId, source: &str, page: &str) -> Option<url::Url> {
     records::allowed_page(game, target.as_str()).then_some(target)
 }
 
-fn on_record_page(web: &ICoreWebView2, game: GameId) -> bool {
+pub(super) fn on_record_page(web: &ICoreWebView2, game: GameId) -> bool {
     let mut raw = PWSTR::null();
     unsafe { web.Source(&mut raw).is_ok() && records::allowed_page(game, &take_pwstr(raw)) }
 }
 
-fn record_request(game: GameId, uri: &url::Url) -> bool {
-    if &uri[..url::Position::BeforePath] != "https://api-takumi-record.mihoyo.com" {
-        return false;
-    }
-    let path = uri.path();
-    match game {
-        GameId::Genshin | GameId::StarRail => {
-            path == "/game_record/app/card/wapi/getGameRecordCard"
-                || path.starts_with(if game == GameId::Genshin {
-                    "/game_record/app/genshin/api/"
-                } else {
-                    "/game_record/app/hkrpg/api/"
-                })
-        }
-        GameId::Zenless => {
-            path == "/game_record/card/wapi/getGameRecordCard"
-                || path.starts_with("/event/game_record_zzz/api/zzz/")
+// 每个窗口只在其 STA 上读写这一份回调状态。角色变化时保留同一份 Cookie 和设备。
+pub(super) struct State {
+    pub user: RefCell<Value>,
+    pub device: RefCell<Option<api::Device>>,
+    pub sharing: share::Sharing,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            user: RefCell::new(user_info(None)),
+            device: RefCell::default(),
+            sharing: share::Sharing::default(),
         }
     }
 }
 
-pub(super) fn verification_request(game: GameId, method: &str, uri: &url::Url) -> bool {
-    let [create, submit] = match game {
-        GameId::Genshin => api::GENSHIN_WEB_VERIFICATION,
-        GameId::StarRail | GameId::Zenless => api::TOOL_WEB_VERIFICATION,
-    };
-    let endpoint = &uri[..url::Position::AfterPath];
-    uri.fragment().is_none()
-        && ((method == "GET" && endpoint == create) || (method == "POST" && endpoint == submit))
-}
-
-// 只读短 JSON。请求使用独立的流副本，避免移动 WebView 即将发送的请求体游标。
-fn short_json(stream: &IStream, limit: usize) -> Option<String> {
-    let mut bytes = vec![0u8; limit + 1];
-    let mut n = 0;
-    unsafe {
-        stream
-            .Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut n))
-            .ok()
-            .ok()?;
+impl State {
+    pub fn select(&self, user: Value) -> bool {
+        if *self.user.borrow() == user {
+            return false;
+        }
+        self.sharing.cancel();
+        self.user.replace(user);
+        true
     }
-    if n == 0 || n as usize >= bytes.len() {
-        return None;
-    }
-    bytes.truncate(n as usize);
-    String::from_utf8(bytes).ok()
 }
 
 pub(super) fn install(
@@ -171,7 +150,7 @@ pub(super) fn install(
     hwnd: HWND,
     game: GameId,
     session: Option<&api::Session>,
-    role: Option<(&str, &str)>,
+    state: Rc<State>,
 ) -> Result<()> {
     let view = web.clone();
     let init = HSTRING::from(script(game));
@@ -182,13 +161,9 @@ pub(super) fn install(
         }),
         Box::new(|hr, _| hr),
     )?;
-    let user = user_info(role);
     let account = session
         .map(|s| api::Session::parse(&s.records))
         .transpose()?;
-    let device = session
-        .and_then(|s| records::device_pair(&s.records))
-        .map(|(id, fp)| (HSTRING::from(id), HSTRING::from(fp)));
     let mut token = 0;
     unsafe {
         web.add_WebMessageReceived(
@@ -207,12 +182,15 @@ pub(super) fn install(
                     return Ok(());
                 }
                 let value = take_pwstr(value);
-                if value.len() > 65536 {
+                if value.encode_utf16().count() > 65536 {
                     return Ok(());
                 }
                 let Ok(call) = serde_json::from_str::<Call>(&value) else {
                     return Ok(());
                 };
+                let callback = call
+                    .callback
+                    .filter(|key| key.encode_utf16().count() <= 512);
                 match call.method.as_str() {
                     "closePage" => {
                         // 交由消息循环判断是否有浏览历史，首页不强制关窗。
@@ -225,11 +203,24 @@ pub(super) fn install(
                             navigate(&view, url.as_str())?;
                         }
                     }
+                    "share" => {
+                        let done = callback
+                            .as_ref()
+                            .map(|key| callback_script(game, key, None));
+                        if state.sharing.request(&view, &call.payload, done) {
+                            return Ok(());
+                        }
+                    }
                     _ => {}
                 }
-                if let Some(callback) = call.callback.filter(|key| key.len() <= 512) {
-                    let response =
-                        reply(&call.method, account.as_ref(), &user, None, &call.payload);
+                if let Some(callback) = callback {
+                    let response = reply(
+                        &call.method,
+                        account.as_ref(),
+                        &state.user.borrow(),
+                        state.device.borrow().as_ref(),
+                        &call.payload,
+                    );
                     let js = callback_script(game, &callback, response);
                     view.ExecuteScript(&HSTRING::from(js), None)?;
                 }
@@ -237,85 +228,7 @@ pub(super) fn install(
             })),
             &mut token,
         )?;
-        for filter in [
-            w!("https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie?*"),
-            w!("https://api-takumi.mihoyo.com/event/toolcomsrv/risk/*"),
-            w!("https://api-takumi.mihoyo.com/event/nap_ledger/*"),
-            w!("https://api-takumi-record.mihoyo.com/*"),
-        ] {
-            web.AddWebResourceRequestedFilter(filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-        }
-        web.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |view, args| {
-                let (Some(view), Some(args)) = (view, args) else {
-                    return Ok(());
-                };
-                if !on_record_page(&view, game) {
-                    return Ok(());
-                }
-                let request = args.Request()?;
-                let mut raw = PWSTR::null();
-                request.Method(&mut raw)?;
-                let method = take_pwstr(raw);
-                request.Uri(&mut raw)?;
-                let Ok(uri) = url::Url::parse(&take_pwstr(raw)) else {
-                    return Ok(());
-                };
-                let record = record_request(game, &uri);
-                let verification = verification_request(game, &method, &uri);
-                let endpoint = &uri[..url::Position::AfterPath];
-                let ledger =
-                    game == GameId::Zenless && api::ZZZ_LEDGER_ENDPOINTS.contains(&endpoint);
-                // 绝区零的绑定查询不调用 getDS2，也没有客户端请求头。
-                let binding = game != GameId::Zenless
-                    && endpoint
-                        == "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie";
-                if !(record || verification || ledger || binding) || uri.fragment().is_some() {
-                    return Ok(());
-                }
-                let calendar = record && uri.path() == "/game_record/app/genshin/api/act_calendar";
-                let body = match method.as_str() {
-                    "GET" => None,
-                    "POST" if verification || calendar => {
-                        let Ok(stream) = request.Content().and_then(|s| s.Clone()) else {
-                            return Ok(());
-                        };
-                        stream.Seek(0, STREAM_SEEK_SET, None)?;
-                        let Some(text) = short_json(&stream, 16384) else {
-                            return Ok(());
-                        };
-                        Some(text)
-                    }
-                    _ => return Ok(()),
-                };
-                let headers = request.Headers()?;
-                // 未部署 WinUI 时也优先保留官网根据回调生成的签名和成对设备信息。
-                let has = |key: PCWSTR| -> windows::core::Result<bool> {
-                    let mut present = windows::core::BOOL::default();
-                    headers.Contains(key, &mut present)?;
-                    Ok(present.as_bool())
-                };
-                if game != GameId::Zenless
-                    && !has(w!("DS"))?
-                    && let Some(ds) = api::web_record_ds(&uri, body.as_deref())
-                {
-                    headers.SetHeader(w!("DS"), &HSTRING::from(ds))?;
-                }
-                if !has(w!("x-rpc-app_version"))? {
-                    headers.SetHeader(w!("x-rpc-app_version"), &HSTRING::from(api::VERSION))?;
-                }
-                if !binding
-                    && let Some((id, fp)) = &device
-                    && !has(w!("x-rpc-device_id"))?
-                    && !has(w!("x-rpc-device_fp"))?
-                {
-                    headers.SetHeader(w!("x-rpc-device_id"), id)?;
-                    headers.SetHeader(w!("x-rpc-device_fp"), fp)?;
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
+        // 与原发布版一致，只通过官网回调提供请求参数，不拦截或修改验证请求。
     }
     Ok(())
 }
@@ -472,43 +385,51 @@ mod tests {
     }
 
     #[test]
-    fn verification_routes_match_the_game_origin_and_method() {
-        for game in GameId::ALL {
-            for routes in [api::GENSHIN_WEB_VERIFICATION, api::TOOL_WEB_VERIFICATION] {
-                let expected =
-                    (game == GameId::Genshin) == (routes == api::GENSHIN_WEB_VERIFICATION);
-                for (endpoint, method, other) in
-                    [(routes[0], "GET", "POST"), (routes[1], "POST", "GET")]
-                {
-                    let check = |s: &str, m: &str| {
-                        verification_request(game, m, &url::Url::parse(s).unwrap())
-                    };
-                    assert_eq!(check(endpoint, method), expected);
-                    assert!(!check(endpoint, other));
-                    assert!(!check(&format!("{endpoint}Extra"), method));
-                    assert!(!check(&endpoint.replace(".com/", ".com.invalid/"), method));
-                }
-            }
-        }
+    fn activate_only_reloads_a_different_role() {
+        let state = State::default();
+        let first = user_info(Some(("100000001", "甲")));
+        assert!(state.select(first.clone()));
+        assert!(!state.select(first));
+        let signal = WindowSignal::default();
+        signal.activate(None);
+        signal.activate(Some(("100000002", "乙")));
+        assert!(state.select(signal.take().unwrap().user()));
+        assert_eq!(state.user.borrow()["id"], 100000002);
+        assert!(signal.take().is_none());
     }
 
     #[test]
-    fn record_headers_do_not_follow_unrelated_urls() {
-        let allowed = |s| record_request(GameId::Genshin, &url::Url::parse(s).unwrap());
-        assert!(allowed(
-            "https://api-takumi-record.mihoyo.com/game_record/app/genshin/api/index"
-        ));
-        assert!(allowed(
-            "https://api-takumi-record.mihoyo.com/game_record/app/card/wapi/getGameRecordCard?uid=1"
-        ));
-        for s in [
-            "http://api-takumi-record.mihoyo.com/game_record/app/genshin/api/index",
-            "https://api-takumi-record.mihoyo.com.invalid/game_record/app/genshin/api/index",
-            "https://api-takumi-record.mihoyo.com/game_record/app/hkrpg/api/index",
-            "https://api-takumi-record.mihoyo.com/game_record/app/card/wapi/getGameRecordCardMore",
-            "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie",
-        ] {
-            assert!(!allowed(s));
-        }
+    fn registered_device_precedes_the_paired_session_device() -> Result<()> {
+        let session = api::Session::parse(
+            "ltuid_v2=123; cookie_token_v2=example; _MHYUUID=paired-id; DEVICEFP=paired-fp",
+        )?;
+        let headers = |device| {
+            reply(
+                "getHTTPRequestHeaders",
+                Some(&session),
+                &Value::Null,
+                device,
+                &Value::Null,
+            )
+            .unwrap()["data"]
+                .clone()
+        };
+        assert_eq!(headers(None)["x-rpc-device_id"], "paired-id");
+        let device = api::Device {
+            id: "app-id".into(),
+            fp: "app-fp".into(),
+            name: "Display name".into(),
+            model: "Test1".into(),
+            manufacturer: "Brand".into(),
+            os: "16".into(),
+            build: "Build".into(),
+        };
+        let h = headers(Some(&device));
+        assert_eq!(h["x-rpc-device_id"], "app-id");
+        assert_eq!(h["x-rpc-device_fp"], "app-fp");
+        assert_eq!(h["x-rpc-device_name"], "Display name");
+        assert_eq!(h["x-rpc-device_model"], "Test1");
+        assert!(!h.to_string().contains("example"));
+        Ok(())
     }
 }

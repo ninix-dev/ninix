@@ -30,6 +30,10 @@ struct Preferences {
     #[serde(default)]
     modes: HashMap<PathBuf, Mode>,
     #[serde(default)]
+    preview_modes: HashMap<LauncherGame, Mode>,
+    #[serde(default)]
+    backgrounds: HashMap<LauncherGame, String>,
+    #[serde(default)]
     offline: bool,
     #[serde(default)]
     theme: Theme,
@@ -37,12 +41,13 @@ struct Preferences {
     records_collapsed: bool,
     #[serde(default)]
     news_collapsed: bool,
+    #[serde(default)]
+    cache_limit_gib: u8,
 }
 
 #[derive(Default)]
 pub struct Media {
     prefs: Preferences,
-    preview_modes: HashMap<LauncherGame, Mode>,
     pub feeds: HashMap<LauncherGame, Feed>,
     pub refreshing: HashSet<LauncherGame>,
     checked: HashMap<LauncherGame, Instant>,
@@ -68,7 +73,7 @@ pub struct Media {
 
 impl Media {
     pub fn open(dir: &Path) -> Self {
-        let prefs = fs::read(dir.join("appearance.json"))
+        let prefs = fs::read(dir.join("settings.json"))
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
@@ -82,6 +87,26 @@ impl Media {
     pub fn offline(&self) -> bool {
         self.prefs.offline
     }
+    pub fn cache_limit(&self) -> u8 {
+        self.prefs.cache_limit_gib
+    }
+
+    pub fn cycle_cache_limit(&mut self, dir: &Path) -> Result<()> {
+        let cache_limit_gib = match self.cache_limit() {
+            0 => 1,
+            1 => 2,
+            2 => 5,
+            _ => 0,
+        };
+        self.save(
+            dir,
+            Preferences {
+                cache_limit_gib,
+                ..self.prefs.clone()
+            },
+        )
+    }
+
     pub fn ui_theme(&self) -> Theme {
         self.prefs.theme
     }
@@ -124,7 +149,7 @@ impl Media {
         Ok(())
     }
     fn save(&mut self, dir: &Path, next: Preferences) -> Result<()> {
-        store::replace_file(&dir.join("appearance.json"), &serde_json::to_vec(&next)?)?;
+        store::replace_file(&dir.join("settings.json"), &serde_json::to_vec(&next)?)?;
         self.prefs = next;
         Ok(())
     }
@@ -139,27 +164,48 @@ impl Ninix {
     pub fn current_feed(&self) -> Option<&Feed> {
         self.media.feeds.get(&self.lib.data.launcher_game()?)
     }
+    pub fn official_background(&self) -> Option<&feed::Background> {
+        let game = self.lib.data.launcher_game()?;
+        let key = self.media.prefs.backgrounds.get(&game).map(String::as_str);
+        self.current_feed()?
+            .background(key, self.mode() == Mode::Video)
+    }
+    fn official_video(&self) -> Option<&str> {
+        self.official_background()?.video_url.as_deref()
+    }
+    pub fn shortcuts(&self) -> impl Iterator<Item = &feed::Banner> {
+        self.current_feed()
+            .into_iter()
+            .flat_map(|feed| &feed.shortcuts)
+            .chain(
+                self.official_background()
+                    .and_then(|bg| bg.highlight.as_ref()),
+            )
+    }
+    fn has_only_posters(&self) -> bool {
+        self.current_feed().is_some_and(|feed| {
+            !feed.backgrounds.is_empty() && feed.backgrounds.iter().all(|bg| bg.video_url.is_none())
+        })
+    }
     pub fn mode(&self) -> Mode {
         let data = &self.lib.data;
-        if let Some(product) = data.preview {
-            // 未安装时默认用官方图片，避免与游戏安装争用带宽。
-            return self
-                .media
-                .preview_modes
-                .get(&product)
-                .copied()
-                .unwrap_or(Mode::Picture);
-        }
-        if let Some(game) = data.current()
-            && let Some(mode) = self.media.prefs.modes.get(&game.path)
-            && (*mode != Mode::Local || data.cover().is_some())
-        {
-            return *mode;
-        }
-        if data.cover().is_some() {
-            Mode::Local
+        let preferred = data
+            .current()
+            .and_then(|game| self.media.prefs.modes.get(&game.path).copied())
+            .filter(|mode| *mode != Mode::Local || data.cover().is_some())
+            .or_else(|| data.cover().map(|_| Mode::Local))
+            .or_else(|| {
+                self.media
+                    .prefs
+                    .preview_modes
+                    .get(&data.launcher_game()?)
+                    .copied()
+            })
+            .unwrap_or(Mode::Video);
+        if preferred == Mode::Video && self.has_only_posters() {
+            Mode::Picture
         } else {
-            Mode::Video
+            preferred
         }
     }
     fn video_size(window: &Window) -> u32 {
@@ -175,6 +221,14 @@ impl Ninix {
         }
     }
     pub fn setup_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let limit = self.media.cache_limit();
+        if limit > 0 {
+            let cache = self.lib.cache.clone();
+            cx.background_spawn(async move {
+                let _ = crate::profile::media_cache(&cache, Some(u64::from(limit) << 30));
+            })
+            .detach();
+        }
         self.media.video_size = Self::video_size(window);
         cx.observe_window_bounds(window, |app, window, cx| {
             let size = Self::video_size(window);
@@ -229,7 +283,7 @@ impl Ninix {
         self.reset_scene(cx);
         if let Some(game) = self.lib.data.launcher_game() {
             if !self.media.feeds.contains_key(&game)
-                && let Some(cache) = feed::cached(&self.lib.dir, game)
+                && let Some(cache) = feed::cached(&self.lib.cache, game)
             {
                 self.downloads.sync_directory(&cache);
                 self.media.feeds.insert(game, cache);
@@ -286,7 +340,7 @@ impl Ninix {
         if manual {
             self.media.movie_error = None;
         }
-        let dir = self.lib.dir.clone();
+        let dir = self.lib.cache.clone();
         let work = cx.background_spawn(async move { feed::refresh(&dir, game) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -295,15 +349,11 @@ impl Ninix {
                 let current = app.lib.data.launcher_game() == Some(game);
                 match result {
                     Ok(data) => {
-                        let different = app
-                            .media
-                            .feeds
-                            .get(&game)
-                            .is_none_or(|prev| prev.video_url != data.video_url);
+                        let previous = app.official_video().map(str::to_owned);
                         app.downloads.sync_directory(&data);
                         app.media.feeds.insert(game, data);
                         if current {
-                            if different {
+                            if app.official_video() != previous.as_deref() {
                                 app.media.movie_error = None;
                             }
                             if app
@@ -338,7 +388,7 @@ impl Ninix {
         let url = self.current_feed().and_then(|f| match action {
             Action::OpenSlide(i) => f.banners.get(i).map(|b| &b.url),
             Action::OpenPost(i) => f.posts.get(i).map(|p| &p.url),
-            Action::Shortcut(i) => f.shortcuts.get(i).map(|s| &s.url),
+            Action::Shortcut(i) => self.shortcuts().nth(i).map(|s| &s.url),
             _ => None,
         });
         let Some(url) =
@@ -349,25 +399,59 @@ impl Ninix {
         cx.open_url(url);
         Ok(())
     }
-    fn remember_mode(&mut self, mode: Mode) -> Result<()> {
+    fn remember_mode(&mut self, mode: Mode, choice: Option<String>) -> Result<()> {
+        let mut next = self.media.prefs.clone();
         if let Some(product) = self.lib.data.preview {
-            self.media.preview_modes.insert(product, mode);
+            next.preview_modes.insert(product, mode);
         } else if let Some(game) = self.lib.data.current() {
-            let mut next = self.media.prefs.clone();
             next.modes.insert(game.path.clone(), mode);
-            self.media.save(&self.lib.dir, next)?;
         }
+        if let (Some(id), Some(key)) = (self.lib.data.launcher_game(), choice) {
+            next.backgrounds.insert(id, key);
+        }
+        self.media.save(&self.lib.dir, next)
+    }
+    pub fn choose_background(&mut self, index: usize, cx: &mut Context<Self>) -> Result<()> {
+        let Some(bg) = self
+            .current_feed()
+            .and_then(|feed| feed.backgrounds.get(index))
+        else {
+            anyhow::bail!("官方背景已更新，请重新选择")
+        };
+        let mode = if bg.video_url.is_some() {
+            Mode::Video
+        } else {
+            Mode::Picture
+        };
+        self.remember_mode(mode, Some(bg.key()))?;
+        self.activate_background(cx);
         Ok(())
+    }
+    fn activate_background(&mut self, cx: &mut Context<Self>) {
+        self.media.selection += 1;
+        self.media.movie_error = None;
+        self.apply_scene(cx);
     }
     pub fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> Result<()> {
         ensure!(
             mode != Mode::Local || self.lib.data.cover().is_some(),
             "请先选择本地背景"
         );
-        self.remember_mode(mode)?;
-        self.media.selection += 1;
-        self.media.movie_error = None;
-        self.apply_scene(cx);
+        ensure!(
+            mode != Mode::Video || !self.has_only_posters(),
+            "该游戏当前只有官方图片"
+        );
+        let choice = match mode {
+            Mode::Video => self.current_feed().and_then(|feed| {
+                let id = self.lib.data.launcher_game()?;
+                let key = self.media.prefs.backgrounds.get(&id).map(String::as_str);
+                feed.background(key, true).map(feed::Background::key)
+            }),
+            Mode::Picture => self.official_background().map(feed::Background::key),
+            Mode::Local => None,
+        };
+        self.remember_mode(mode, choice)?;
+        self.activate_background(cx);
         Ok(())
     }
     pub fn pick_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -396,7 +480,7 @@ impl Ninix {
                 }
                 let result = result.and_then(|(path, decoded)| {
                     app.lib.set_cover(Some(path.clone()))?;
-                    app.remember_mode(Mode::Local)?;
+                    app.remember_mode(Mode::Local, None)?;
                     app.media.movie_error = None;
                     if let Some(pair) = decoded {
                         app.art_version += 1;
@@ -419,7 +503,7 @@ impl Ninix {
         let mode = self.mode();
         let game = self.lib.data.launcher_game();
         let theme = self
-            .current_feed()
+            .official_background()
             .filter(|_| mode == Mode::Video)
             .and_then(|f| f.theme.clone());
         if self.media.theme != theme {
@@ -450,20 +534,19 @@ impl Ninix {
         self.media.movie = custom.filter(|p| is_movie(p));
         if mode == Mode::Video
             && let Some(game) = game
-            && let Some(data) = self.current_feed()
-            && data.video_url.is_some()
+            && let Some(url) = self.official_video()
         {
-            let dir = self.lib.dir.clone();
-            if let Some(path) = feed::cached_video(&dir, game, data) {
+            let dir = self.lib.cache.clone();
+            if let Some(path) = feed::cached_video(&dir, game, url) {
                 self.media.movie = Some(path);
             } else if !self.media.offline()
                 && self.media.movie_error.is_none()
                 && !self.media.downloading.contains(&game)
             {
-                let data = data.clone();
+                let url = url.to_owned();
                 self.media.downloading.insert(game);
-                let url = data.video_url.clone();
-                let work = cx.background_spawn(async move { feed::video(&dir, game, &data) });
+                let request = url.clone();
+                let work = cx.background_spawn(async move { feed::video(&dir, game, &request) });
                 cx.spawn(async move |this, cx| {
                     let result = work.await;
                     let _ = this.update(cx, |app, cx| {
@@ -471,7 +554,7 @@ impl Ninix {
                         if app.lib.data.launcher_game() != Some(game) || app.mode() != Mode::Video {
                             return;
                         }
-                        if app.current_feed().is_some_and(|f| f.video_url != url) {
+                        if app.official_video() != Some(url.as_str()) {
                             app.apply_scene(cx);
                             return;
                         }
@@ -503,7 +586,7 @@ impl Ninix {
                 .cover()
                 .filter(|p| local && !is_movie(p))
                 .cloned()
-                .or_else(|| self.current_feed()?.background.clone())
+                .or_else(|| self.official_background().map(|bg| bg.image.clone()))
         };
         if self.media.poster == picture {
             return;

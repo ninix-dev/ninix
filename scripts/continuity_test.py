@@ -4,6 +4,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 
@@ -27,8 +28,8 @@ def main():
     subprocess.run([args.ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', pattern,
                     '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '6', '-pix_fmt', 'yuv420p', video], check=True)
     game = dict(name='原神', path=str(profile / 'missing.exe'), cover=str(video), seconds=0, last_played=None)
-    (profile / 'library.json').write_text(json.dumps(dict(games=[game], selected=0, accounts=[], wallpaper=None)), encoding='utf-8')
-    (profile / 'appearance.json').write_text('{"offline":true}', encoding='utf-8')
+    storage.seed(profile, dict(games=[game], selected=0, accounts=[], wallpaper=None))
+    (storage.data(profile) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
 
     def exercise(proc, hwnd):
         def sample(name, home=False):

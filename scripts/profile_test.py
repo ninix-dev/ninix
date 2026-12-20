@@ -4,6 +4,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 import time
 from types import SimpleNamespace
@@ -46,9 +47,9 @@ def main():
     root = Path(mkdtemp(prefix='profile-qa-', dir=Path('target').resolve()))
     print('Profile test directory', root, flush=True)
     opts = dict(exe=args.exe, profile=root, output=root/'screens', client=(1184, 668), reference=None, delay=1.6, open=[])
-    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
-    account = root / 'miyoushe.bin'
-    authorization = root / 'gacha-authorization.bin'
+    (storage.data(root) / 'settings.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
+    account = storage.data(root) / 'credentials/miyoushe.bin'
+    authorization = storage.data(root) / 'credentials/gacha-authorization.bin'
     authorization.write_bytes(protected_fixture(authorization.name, {}))
     first = sample('123456789', '星海旅人', True)
     second = sample('987654321', '示例账号', False)
@@ -92,7 +93,7 @@ def main():
 
     run(SimpleNamespace(**opts, steps=[logout]))
     run(SimpleNamespace(**opts, steps=[lambda _, hwnd: open_card(hwnd, 'signed-out')]))
-    assert not account.exists() and not (root/'OfficialWeb').exists()
+    assert not account.exists() and not (root/'cache/webview2/login').exists()
     menu_box = (184, 338, 364, 420)
     assert max(ImageStat.Stat(ImageChops.difference(frames['restored'].crop(menu_box),
                                                     frames['signed-out'].crop(menu_box))).mean) > 5
@@ -123,7 +124,7 @@ def main():
         click(hwnd, 753, 450)
         shot(hwnd, 'cancel-add')
         assert max(ImageStat.Stat(ImageChops.difference(frames['manual'], frames['cancel-add'])).mean) > 5
-        assert account.read_bytes() == saved and not (root / 'OfficialWeb').exists()
+        assert account.read_bytes() == saved and not (root / 'cache/webview2/login').exists()
 
     run(SimpleNamespace(**opts, steps=[change]))
     print('Profile, toggle, restart, logout, multi-account and cancelled add checks passed')

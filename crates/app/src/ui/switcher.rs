@@ -1,6 +1,6 @@
-//! 右下角游戏切换。滚动只改变可见范围，选中游戏才更新首页和游戏库。
+//! 首页竖排游戏库与其他页面底栏。滚动只改变可见范围，选中游戏才更新首页和游戏库。
 use super::home::hint;
-use super::navigation::FOOTER;
+use super::navigation::{FOOTER, GAME_RAIL_LEFT, HOME_RAIL_WIDTH, RAIL_TOP};
 use super::*;
 use gpui::{ScrollEvent, Transformation, radians};
 use motion::Hot;
@@ -20,6 +20,13 @@ impl<'a> Games<'a> {
             .filter(|&id| !data.has_product(id))
             .collect();
         Self { data, missing }
+    }
+
+    fn added(data: &'a crate::store::Data) -> Self {
+        Self {
+            data,
+            missing: Vec::new(),
+        }
     }
 
     fn len(&self) -> usize {
@@ -74,16 +81,16 @@ struct Strip {
 }
 
 impl Strip {
-    fn new(count: usize, selected: usize, width: f32, home: bool, start: Option<usize>) -> Self {
+    fn new(count: usize, selected: usize, extent: f32, home: bool, start: Option<usize>) -> Self {
         let slot = if home { 48. } else { 40. };
-        let grid = count > 3;
-        let mut space = width;
-        if home {
-            space -= 16.;
-        }
-        if grid {
-            space -= GRID_WIDTH;
-        }
+        let grid = !home && count > 3;
+        let space = if home {
+            extent - 54.
+        } else if grid {
+            extent - GRID_WIDTH
+        } else {
+            extent
+        };
         let capacity = |w: f32| ((w / slot) as usize).clamp(1, MAX_VISIBLE);
         let visible = if count > capacity(space) {
             capacity(space - 2. * ARROW)
@@ -103,7 +110,7 @@ impl Strip {
         }
     }
 
-    fn arrow(&self, cx: &Cx, forward: bool) -> Stateful<Div> {
+    fn arrow(&self, cx: &Cx, forward: bool, vertical: bool) -> Stateful<Div> {
         let target = if forward {
             (self.first + self.visible).min(self.last_start)
         } else {
@@ -115,8 +122,8 @@ impl Strip {
             Action::BrowseGames(target),
             if forward { "next" } else { "previous" },
         )
-        .w(px(ARROW))
-        .h(px(36.))
+        .w(px(if vertical { 40. } else { ARROW }))
+        .h(px(if vertical { ARROW } else { 36. }))
         .rounded(px(8.))
         .bg(rgba(0x11162988))
         .opacity(if target == self.first { 0.4 } else { 1. })
@@ -126,11 +133,14 @@ impl Strip {
         } else {
             "前面的游戏"
         }))
-        .child(if forward {
-            glyph
-        } else {
-            glyph.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
-        })
+        .child(glyph.with_transformation(Transformation::rotate(radians(
+            match (vertical, forward) {
+                (true, true) => std::f32::consts::FRAC_PI_2,
+                (true, false) => -std::f32::consts::FRAC_PI_2,
+                (false, true) => 0.,
+                (false, false) => std::f32::consts::PI,
+            },
+        ))))
     }
 }
 
@@ -202,17 +212,28 @@ impl Ninix {
         }
     }
 
-    pub(super) fn game_switcher(&self, cx: &Cx, width: f32, home: bool) -> Div {
+    pub(super) fn home_games(&self, cx: &Cx, height: f32, panel: Div) -> Div {
+        let space = height - RAIL_TOP - super::home::EXPANDED_NEWS - 10.;
+        panel
+            .absolute()
+            .top(px(RAIL_TOP))
+            .left(px(GAME_RAIL_LEFT))
+            .w(px(HOME_RAIL_WIDTH))
+            .py(px(5.))
+            .justify_center()
+            .child(self.game_switcher(cx, space, true))
+    }
+
+    fn game_switcher(&self, cx: &Cx, extent: f32, home: bool) -> Div {
         let data = &self.lib.data;
-        let games = Games::new(data);
-        let strip = Strip::new(
-            games.len(),
-            games.selected(),
-            width,
-            home,
-            self.game_strip_start,
-        );
-        let mut group = row().flex_none();
+        let games = if home {
+            Games::added(data)
+        } else {
+            Games::new(data)
+        };
+        let selected = games.selected();
+        let strip = Strip::new(games.len(), selected, extent, home, self.game_strip_start);
+        let mut group = if home { col().items_center() } else { row() }.flex_none();
         if strip.last_start > 0 {
             group = group
                 .on_scroll(cx.listener(move |app, event: &ScrollEvent, _, cx| {
@@ -241,14 +262,14 @@ impl Ninix {
                     }
                     cx.stop_propagation();
                 }))
-                .child(strip.arrow(cx, false));
+                .child(strip.arrow(cx, false, home));
         }
         for i in strip.first..strip.first + strip.visible {
             let Some((name, action, badge)) = games.item(i, &self.downloads) else {
                 continue;
             };
             let hot = Hot::Avatar(i);
-            let active = games.selected() == i;
+            let active = selected == i && (!home || data.preview.is_none());
             let hovered = self.hovered == Some(hot);
             let tile = press_named(cx, action, "quick-game")
                 .relative()
@@ -258,7 +279,8 @@ impl Ninix {
                     |(_, label)| format!("{name} · {label}"),
                 )))
                 .size(px(strip.slot - 4.))
-                .mx(px(2.))
+                .when(home, |s| s.my(px(2.)))
+                .when(!home, |s| s.mx(px(2.)))
                 .rounded(px(12.))
                 .border_2()
                 .border_color(rgba(if active {
@@ -322,23 +344,28 @@ impl Ninix {
             ));
         }
         if strip.last_start > 0 {
-            group = group.child(strip.arrow(cx, true));
+            group = group.child(strip.arrow(cx, true, home));
+        }
+        if home {
+            return group.child(
+                press(cx, Action::Menu(Menu::Games))
+                    .size(px(40.))
+                    .my(px(2.))
+                    .rounded(px(12.))
+                    .bg(rgba(0xffffff12))
+                    .hover(|s| s.bg(rgba(0xffffff30)))
+                    .tooltip(hint("添加游戏 · 下载或定位"))
+                    .child(icon("plus", 21., 0xffffff)),
+            );
         }
         if strip.grid {
             group = group
-                .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(22.))
-                        .mx(px(4.5))
-                        .when(!home, |s| s.bg(rgba(0xffffff35))),
-                )
+                .child(div().w(px(1.)).h(px(22.)).mx(px(4.5)).bg(rgba(0xffffff35)))
                 .child(
                     press(cx, Action::Menu(Menu::Games))
                         .size(px(36.))
                         .rounded(px(10.))
-                        .when(home, |s| s.bg(rgba(0x11162988)).shadow_sm())
-                        .hover(move |s| s.bg(rgba(if home { 0x111629be } else { 0xffffff20 })))
+                        .hover(|s| s.bg(rgba(0xffffff20)))
                         .tooltip(hint(format!("全部游戏 · {} 款", games.len())))
                         .child(icon("layout-grid", 19., 0xffffff)),
                 );
@@ -466,12 +493,13 @@ impl Ninix {
             .child(list);
         div()
             .absolute()
-            .right(px(28.))
-            .bottom(px(if self.page == Page::Home {
-                150.
-            } else {
-                FOOTER
-            }))
+            .when(self.page == Page::Home, |s| {
+                s.left(px(GAME_RAIL_LEFT + HOME_RAIL_WIDTH + 10.))
+                    .top(px(RAIL_TOP))
+            })
+            .when(self.page != Page::Home, |s| {
+                s.right(px(28.)).bottom(px(FOOTER))
+            })
             .child(motion::enter(games, "games-in", 5., 145))
     }
 }
@@ -503,6 +531,10 @@ mod tests {
         data.games.push(data.games[0].clone());
         assert_eq!(Games::new(&data).len(), 7);
         assert_eq!(Games::new(&Data::default()).len(), 6);
+        assert_eq!(Games::added(&data).len(), 3);
+        assert_eq!(Games::added(&Data::default()).len(), 0);
+        assert_eq!(Strip::new(0, 0, 315., true, None).visible, 0);
+        assert_eq!(Strip::new(8, 0, 315., true, None).visible, 4);
     }
 
     #[test]
@@ -510,7 +542,7 @@ mod tests {
         for count in [3, 6, 8] {
             let strip = Strip::new(count, 0, 458., true, None);
             assert_eq!(strip.visible, count);
-            assert_eq!(strip.grid, count > 3);
+            assert!(!strip.grid);
         }
         assert_eq!(Strip::new(24, 0, 458., true, None).visible, 7);
         assert_eq!(Strip::new(24, 0, 1000., true, None).visible, MAX_VISIBLE);

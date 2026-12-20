@@ -50,10 +50,33 @@ const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 const VIDEO_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Feed {
-    pub background: Option<PathBuf>,
+pub struct Background {
+    pub image: PathBuf,
     pub theme: Option<PathBuf>,
     pub video_url: Option<String>,
+    pub highlight: Option<Banner>,
+}
+
+impl Background {
+    // 移动数据目录或官方调整列表顺序时，仍能找到同一组素材。
+    pub fn key(&self) -> String {
+        let path = self
+            .video_url
+            .as_deref()
+            .and_then(|url| media_path(Path::new(""), url, true));
+        path.as_ref()
+            .unwrap_or(&self.image)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Feed {
+    #[serde(default)]
+    pub backgrounds: Vec<Background>,
     pub logo: Option<PathBuf>,
     pub icons: Vec<(LauncherGame, PathBuf)>,
     #[serde(default)]
@@ -101,6 +124,20 @@ fn posts(launcher: &Launcher) -> Vec<Post> {
 }
 
 impl Feed {
+    pub fn background(&self, key: Option<&str>, video: bool) -> Option<&Background> {
+        let choices = &self.backgrounds;
+        let preferred = key.and_then(|key| choices.iter().find(|b| b.key() == key));
+        if video {
+            preferred
+                .filter(|b| b.video_url.is_some())
+                .or_else(|| choices.iter().find(|b| b.video_url.is_some()))
+                .or(preferred)
+                .or_else(|| choices.first())
+        } else {
+            preferred.or_else(|| choices.first())
+        }
+    }
+
     fn current_icon(&self, game: LauncherGame) -> Option<PathBuf> {
         self.icons
             .iter()
@@ -150,28 +187,47 @@ impl Feed {
                 break;
             }
         }
-        if let Some(bg) = launcher.background()
-            && let Some(path) = image(bg.image)
-        {
-            if https(bg.link).is_some()
-                && let Some(path) = image(bg.icon)
-            {
-                shortcuts.push(Banner {
-                    image: path,
-                    title: "版本亮点".into(),
-                    url: bg.link.to_owned(),
-                });
-            }
-            self.background = Some(path);
-            self.video_url = bg.video.map(str::to_owned);
-            self.theme = bg.video.and_then(|_| image(bg.theme));
-        }
         if !shortcuts.is_empty() {
             self.shortcuts = shortcuts;
         }
-        if self.background.is_none() {
-            self.background = image(current.background);
+        let mut choices = Vec::new();
+        for bg in launcher.backgrounds() {
+            let Some(path) = image(bg.image) else {
+                continue;
+            };
+            if choices
+                .iter()
+                .any(|b: &Background| b.image == path && b.video_url.as_deref() == bg.video)
+            {
+                continue;
+            }
+            let highlight = https(bg.link).and_then(|_| {
+                Some(Banner {
+                    image: image(bg.icon)?,
+                    title: "版本亮点".into(),
+                    url: bg.link.to_owned(),
+                })
+            });
+            choices.push(Background {
+                image: path,
+                video_url: bg.video.map(str::to_owned),
+                theme: bg.video.and_then(|_| image(bg.theme)),
+                highlight,
+            });
         }
+        // 版本接口临时失败时保留上次可用的视频，目录封面单独作为一项。
+        if choices.is_empty() {
+            choices = std::mem::take(&mut self.backgrounds);
+        }
+        if let Some(path) = image(current.background)
+            && !choices.iter().any(|bg| bg.image == path)
+        {
+            choices.push(Background {
+                image: path,
+                ..Default::default()
+            });
+        }
+        self.backgrounds = choices;
         let news = posts(launcher);
         if !news.is_empty() {
             self.posts = news;
@@ -270,18 +326,18 @@ fn download(client: &Client, url: &str, path: &Path, video: bool) -> Result<()> 
 }
 
 fn manifest(root: &Path, game: LauncherGame) -> PathBuf {
-    root.join(format!("{}.json", game.key()))
+    root.join(format!("{}.json", game.key().replace('_', "-")))
 }
 
 /// 仅读取本地缓存。按清单中的文件名在当前缓存目录查找资源，
 /// 避免游戏库迁移或清单被篡改后读到目录外的文件。
 pub fn cached(dir: &Path, game: LauncherGame) -> Option<Feed> {
-    let root = dir.join("feed");
+    let root = dir.join("official-feed");
     read_feed(&root, manifest(&root, game))
 }
 
 pub fn cached_directory(dir: &Path) -> Option<Feed> {
-    let root = dir.join("feed");
+    let root = dir.join("official-feed");
     read_feed(&root, root.join("directory.json"))
 }
 
@@ -290,7 +346,27 @@ fn read_feed(root: &Path, file: PathBuf) -> Option<Feed> {
     if file.metadata().ok()?.len() > JSON_LIMIT {
         return None;
     }
-    let mut feed: Feed = serde_json::from_reader(BufReader::new(file.take(JSON_LIMIT))).ok()?;
+    #[derive(Deserialize)]
+    struct Manifest {
+        #[serde(flatten)]
+        feed: Feed,
+        // 首次刷新前仍可离线使用之前的单背景缓存。
+        background: Option<PathBuf>,
+        theme: Option<PathBuf>,
+        video_url: Option<String>,
+    }
+    let old: Manifest = serde_json::from_reader(BufReader::new(file.take(JSON_LIMIT))).ok()?;
+    let mut feed = old.feed;
+    if feed.backgrounds.is_empty()
+        && let Some(image) = old.background
+    {
+        feed.backgrounds.push(Background {
+            image,
+            theme: old.theme,
+            video_url: old.video_url,
+            highlight: None,
+        });
+    }
     let image = |p: &PathBuf| {
         let name = p.file_name()?.to_str()?;
         let (stem, ext) = name.strip_prefix("media-")?.split_once('.')?;
@@ -303,21 +379,38 @@ fn read_feed(root: &Path, file: PathBuf) -> Option<Feed> {
         let path = root.join(name);
         valid_media(&path, false).then_some(path)
     };
-    feed.background = feed.background.as_ref().and_then(image);
-    feed.theme = feed.theme.as_ref().and_then(image);
     feed.logo = feed.logo.as_ref().and_then(image);
-    feed.video_url = feed.video_url.filter(|url| media_ext(url, true).is_some());
     feed.icons = feed
         .icons
         .into_iter()
         .filter_map(|(id, p)| Some((id, image(&p)?)))
         .collect();
-    feed.shortcuts.retain_mut(|item| {
+    let validate_link = |item: &mut Banner| {
         let Some(path) = image(&item.image) else {
             return false;
         };
         item.image = path;
         https(&item.url).is_some()
+    };
+    feed.shortcuts.retain_mut(validate_link);
+    feed.backgrounds.retain_mut(|bg| {
+        let Some(path) = image(&bg.image) else {
+            return false;
+        };
+        bg.image = path;
+        bg.theme = bg.theme.as_ref().and_then(image);
+        bg.video_url = bg
+            .video_url
+            .take()
+            .filter(|url| media_ext(url, true).is_some());
+        if bg
+            .highlight
+            .as_mut()
+            .is_some_and(|item| !validate_link(item))
+        {
+            bg.highlight = None;
+        }
+        true
     });
     feed.posts
         .retain(|p| https(&p.url).is_some() && !p.title.is_empty());
@@ -344,7 +437,7 @@ fn image_file(client: &Client, root: &Path, url: &str) -> Option<PathBuf> {
 
 // 空游戏库也能浏览官方图标。只读取公开目录，沿用首页图片缓存。
 pub fn directory(dir: &Path) -> Result<Feed> {
-    let root = dir.join("feed");
+    let root = dir.join("official-feed");
     fs::create_dir_all(&root)?;
     let client = Client::new(Instant::now() + Duration::from_secs(25))?;
     let launcher = Launcher::directory(&client)?;
@@ -360,14 +453,14 @@ pub fn directory(dir: &Path) -> Result<Feed> {
 /// 只刷新当前游戏的首页。切换游戏用的图标来自共享游戏列表，
 /// 无需下载其他游戏的横幅和资讯。
 pub fn refresh(dir: &Path, game: LauncherGame) -> Result<Feed> {
-    let root = dir.join("feed");
+    let root = dir.join("official-feed");
     fs::create_dir_all(&root)?;
     let client = Client::new(Instant::now() + Duration::from_secs(45))?;
     let launcher = catalog::launcher(&client, game)?;
     let mut feed = cached(dir, game).unwrap_or_default();
     feed.update(game, &launcher, |url| image_file(&client, &root, url));
     ensure!(
-        feed.background.is_some() || !feed.banners.is_empty() || !feed.posts.is_empty(),
+        !feed.backgrounds.is_empty() || !feed.banners.is_empty() || !feed.posts.is_empty(),
         "未能获取启动器首页内容"
     );
     publish(&manifest(&root, game), |file, _| {
@@ -377,19 +470,18 @@ pub fn refresh(dir: &Path, game: LauncherGame) -> Result<Feed> {
     Ok(feed)
 }
 
-pub fn cached_video(dir: &Path, game: LauncherGame, feed: &Feed) -> Option<PathBuf> {
-    let root = dir.join("feed").join(game.key());
-    let path = media_path(&root, feed.video_url.as_deref()?, true)?;
+pub fn cached_video(dir: &Path, game: LauncherGame, url: &str) -> Option<PathBuf> {
+    let root = dir.join("official-feed").join(game.key().replace('_', "-"));
+    let path = media_path(&root, url, true)?;
     valid_media(&path, true).then_some(path)
 }
 
 /// 背景视频可能有数十 MiB，按需单独下载，不在 `refresh` 中获取。
-pub fn video(dir: &Path, game: LauncherGame, feed: &Feed) -> Result<PathBuf> {
-    if let Some(path) = cached_video(dir, game, feed) {
+pub fn video(dir: &Path, game: LauncherGame, url: &str) -> Result<PathBuf> {
+    if let Some(path) = cached_video(dir, game, url) {
         return Ok(path);
     }
-    let root = dir.join("feed").join(game.key());
-    let url = feed.video_url.as_deref().context("该版本暂无动态背景")?;
+    let root = dir.join("official-feed").join(game.key().replace('_', "-"));
     let path = media_path(&root, url, true).context("启动器视频地址无效")?;
     fs::create_dir_all(root)?;
     let client = Client::new(Instant::now() + Duration::from_secs(180))?;

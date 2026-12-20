@@ -1,6 +1,9 @@
 use super::{AccountAnalysis, Cx, GachaView, GameId, HashMap, Ninix, Page};
 use anyhow::{Context as _, Result, ensure};
-use ninix_core::{GachaAccount, analysis, uigf};
+use gpui::AppContext as _;
+#[cfg(test)]
+use ninix_core::uigf;
+use ninix_core::{GachaAccount, analysis};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -67,10 +70,27 @@ impl GachaView {
 }
 
 impl Ninix {
+    pub(super) fn gacha_home_game(&self) -> Option<GameId> {
+        // 空游戏库中的默认预览不能遮住用户上次手动选择的游戏。
+        if self.lib.data.games.is_empty() {
+            None
+        } else {
+            self.lib.data.selected_game()
+        }
+    }
+
+    pub(crate) fn gacha_preview(&mut self) {
+        if self.lib.data.games.is_empty()
+            && let Some(game) = self.lib.data.selected_game()
+        {
+            self.gacha_view.selection.manual_game = Some(game);
+        }
+    }
+
     pub(crate) fn gacha_game(&self) -> GameId {
         self.gacha_view
             .selection
-            .game(self.lib.data.selected_game(), &self.lib.data.accounts)
+            .game(self.gacha_home_game(), &self.lib.data.accounts)
     }
 
     pub(crate) fn gacha_account(&self) -> Option<&GachaAccount> {
@@ -83,6 +103,9 @@ impl Ninix {
 
     pub(crate) fn gacha_analysis(&self) -> Option<&AccountAnalysis> {
         let account = self.gacha_account()?;
+        if !self.gacha_view.loaded.contains(&account.id) {
+            return None;
+        }
         self.stats
             .get(self.account)
             .filter(|s| s.game == account.game && s.uid == account.uid)
@@ -100,6 +123,7 @@ impl Ninix {
             if self.page == Page::Gacha {
                 self.notice = None;
             }
+            self.gacha_view.loading = None;
             self.gacha_view.game = Some(game);
             self.gacha_view.details = false;
             self.gacha_view.accounts_open = false;
@@ -110,13 +134,60 @@ impl Ninix {
         }
     }
 
+    fn load_selected_pulls(&mut self, refresh: bool, cx: &mut Cx) {
+        self.gacha_view.loading = None;
+        if let Some(a) = self.lib.data.accounts.get(self.account)
+            && !self.gacha_view.loaded.contains(&a.id)
+        {
+            let mut account = a.clone();
+            let db = self.lib.db.clone();
+            let request = rand::random::<u64>();
+            self.gacha_view.loading = Some(request);
+            let work = cx.background_spawn(async move {
+                account.records = db.pulls(&account.id)?;
+                let stats = analysis::analyze_account(&account);
+                Ok::<_, anyhow::Error>((account, stats))
+            });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.gacha_view.loading != Some(request) {
+                        return;
+                    }
+                    app.gacha_view.loading = None;
+                    match result {
+                        Ok((account, stats)) => {
+                            app.gacha_view.loaded.insert(account.id.clone());
+                            app.lib.data.accounts[app.account] = account;
+                            app.stats[app.account] = stats;
+                            app.gacha_art(cx);
+                            if refresh {
+                                app.gacha_auto_refresh(cx);
+                            }
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            app.message(format!("读取抽卡记录失败 · {error:#}"), true, cx)
+                        }
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.gacha_art(cx);
+            if refresh {
+                self.gacha_auto_refresh(cx);
+            }
+        }
+    }
+
     pub(crate) fn gacha_enter(&mut self, cx: &mut Cx) {
         self.select_home_account();
-        self.gacha_art(cx);
-        self.gacha_auto_refresh(cx);
+        self.load_selected_pulls(true, cx);
     }
 
     pub(crate) fn gacha_leave(&mut self, cx: &mut Cx) {
+        self.gacha_view.loading = None;
         self.wish.cancel_regular();
         self.gacha_view.accounts_open = false;
         self.clear_gacha_art(cx);
@@ -141,62 +212,55 @@ impl Ninix {
     }
 
     pub(super) fn gacha_switch_game(&mut self, game: GameId, cx: &mut Cx) -> Result<()> {
-        ensure!(
-            self.lib.data.selected_game().is_none(),
-            "请从右下角切换游戏"
-        );
+        ensure!(self.gacha_home_game().is_none(), "请从右下角切换游戏");
         self.gacha_view.selection.manual_game = Some(game);
         self.notice = None;
         self.gacha_enter(cx);
         self.gacha_view.selection.save(&self.lib.dir)
     }
 
-    pub(crate) fn merge(&mut self, accounts: Vec<GachaAccount>, cx: &mut Cx) -> Result<String> {
-        self.merge_gacha(accounts, false, cx)
-    }
-
-    pub(in crate::ui) fn merge_gacha(
+    pub(crate) fn apply_gacha(
         &mut self,
-        accounts: Vec<GachaAccount>,
+        update: ninix_storage::GachaUpdate,
         synced: bool,
         cx: &mut Cx,
     ) -> Result<String> {
-        let first = accounts.first().context("文件中没有账号")?;
+        let ninix_storage::GachaUpdate {
+            sources,
+            stats,
+            accounts,
+        } = update;
+        let first = sources.first().context("文件中没有账号")?;
         let game = self.gacha_game();
-        let manual = self.lib.data.selected_game().is_none();
-        let includes_game = accounts.iter().any(|a| a.game == game);
+        let manual = self.gacha_home_game().is_none();
+        let includes_game = sources.iter().any(|a| a.0 == game);
         let target_game = if manual && !includes_game {
-            first.game
+            first.0
         } else {
             game
         };
         let selected = if synced {
-            ensure!(
-                accounts.len() == 1 && first.game == game,
-                "更新的游戏与当前游戏不符"
-            );
-            Some(first.uid.clone())
+            Some(first.1.clone())
         } else {
             self.gacha_view
                 .selection
                 .account(target_game, &self.lib.data.accounts)
                 .and_then(|index| self.lib.data.accounts.get(index))
-                .or_else(|| accounts.iter().find(|a| a.game == target_game))
                 .map(|a| a.uid.clone())
+                .or_else(|| {
+                    sources
+                        .iter()
+                        .find(|a| a.0 == target_game)
+                        .map(|a| a.1.clone())
+                })
         };
-        let original = self.lib.data.accounts.clone();
         // 合并前记下各游戏原有的默认账号，以免新导入的 UID 排到首位后取而代之。
         for game in GameId::ALL {
-            self.gacha_view.selection.resolve(game, &original);
+            self.gacha_view
+                .selection
+                .resolve(game, &self.lib.data.accounts);
         }
-        let stats = uigf::merge_accounts(
-            std::sync::Arc::make_mut(&mut self.lib.data.accounts),
-            accounts,
-        );
-        if let Err(e) = self.lib.save() {
-            self.lib.data.accounts = original;
-            return Err(e);
-        }
+        self.lib.data.accounts = accounts;
         if manual {
             self.gacha_view.selection.manual_game = Some(target_game);
         }
@@ -212,8 +276,8 @@ impl Ninix {
         // 即使只导入其他游戏的记录，合并也会重排整个账号列表。先按所选 UID 重新定位账号。
         self.gacha_view.reset_records();
         self.select_home_account();
-        if self.page == Page::Gacha {
-            self.gacha_art(cx);
+        if synced && self.page == Page::Gacha {
+            self.load_selected_pulls(false, cx);
         }
         let mut summary = format!(
             "新增 {} 抽，跳过 {} 条重复记录",

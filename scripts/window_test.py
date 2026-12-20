@@ -76,12 +76,14 @@ def resize_client(hwnd, width=1280, height=720):
         raise c.WinError()
 
 
-def toolbar(hwnd, target, games=6):
+def toolbar(hwnd, target, games=None):
     """定位侧栏、标题栏和游戏头像。首页用 home-game1，其他页面用 game1。"""
     rect = w.RECT()
     if not user.GetClientRect(hwnd, c.byref(rect)):
         raise c.WinError()
     width = rect.right
+    if games is None:
+        games = 3 if target.startswith('home-') else 6
     if target == 'game-settings':
         return width - 62, rect.bottom - 62
     if target == 'menu':
@@ -91,23 +93,34 @@ def toolbar(hwnd, target, games=6):
         account_top = 98 + 6 * tab
         if target.endswith('-login'):
             return 274, account_top + (24 if target == 'web-login' else 59)
-        return 45, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
-    if target.startswith(('game', 'home-game')):
-        home = target.startswith('home-')
+        return 36, account_top + 5 + tab // 2 + (tab + 2 if target == 'settings' else 0)
+    if target.startswith('catalog'):
+        index = int(target[7:]) - 1
+        return 232 + index % 2 * 230, 155 + index // 2 * 52
+    if target.startswith(('home-game', 'home-add')):
+        add = target.startswith('home-add')
+        count = int(target[8:]) if add else games
+        room = rect.bottom - 359
+        arrows = count > min(12, room // 48)
+        visible = min(count, 12, (room - 48 * arrows) // 48)
+        if add:
+            return 83, 95 + visible * 48 + 48 * arrows
         slot = int(target.split('game')[-1])
-        # 超出一排时，数字对应当前可见的第几个头像。
-        pitch = 48 if home else 40
+        assert 1 <= slot <= visible, (target, visible)
+        return 83, 97 + 24 * arrows + (slot - 1) * 48
+    if target.startswith('game'):
+        slot = int(target.split('game')[-1])
         grid = 46 if games > 3 else 0
-        right = width - (36 if home else 28) - grid
-        room = width - (518 if home else 320) - grid
+        right = width - 28 - grid
+        room = width - 320 - grid
         visible = games
-        if games > min(12, room // pitch):
-            visible = min(12, (room - 48) // pitch)
+        if games > min(12, room // 40):
+            visible = min(12, (room - 48) // 40)
             right -= 24
         assert 1 <= slot <= visible, (target, visible)
-        return right - pitch // 2 - (visible - slot) * pitch, rect.bottom - (118 if home else 27)
+        return right - 20 - (visible - slot) * 40, rect.bottom - 27
     tabs = ('home', 'album', 'gacha', 'battle', 'ledger', 'odes')
-    return 45, 73 + tabs.index(target) * (tab + 2) + tab // 2
+    return 36, 73 + tabs.index(target) * (tab + 2) + tab // 2
 
 
 def click(hwnd, x, y):
@@ -190,7 +203,7 @@ def run(opts):
             elif step.startswith('@'):
                 click(hwnd, *toolbar(hwnd, step[1:]))
                 # 移出侧栏，避免展开的文字遮住下一页的内容。
-                user.PostMessageW(hwnd, 0x200, 0, (310 << 16) | 8)
+                user.PostMessageW(hwnd, 0x200, 0, (310 << 16) | 3)
                 time.sleep(.25)
             elif ',' in step:
                 click(hwnd,*map(int,step.split(',')))

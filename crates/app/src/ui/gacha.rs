@@ -21,6 +21,8 @@ const COLUMN_GAP: f32 = 12.;
 #[derive(Default)]
 pub(crate) struct GachaView {
     selection: scope::Selection,
+    loaded: HashSet<String>,
+    loading: Option<u64>,
     game: Option<GameId>,
     details: bool,
     accounts_open: bool,
@@ -389,6 +391,13 @@ impl Ninix {
 
     pub(crate) fn gacha(&self, cx: &Cx, width: f32, height: f32) -> Div {
         let width = (width - 2. * MARGIN).max(1.);
+        if self.gacha_view.loading.is_some() {
+            return col()
+                .h(px(height))
+                .items_center()
+                .justify_center()
+                .child(subtitle("正在读取抽卡记录…"));
+        }
         let selected = self.gacha_analysis();
         let game = self.gacha_game();
         let history = hoyo::draws(game);
@@ -402,7 +411,7 @@ impl Ninix {
             .gap(px(8.))
             .overflow_hidden()
             .child(self.gacha_header(cx, width, game, pools));
-        if self.lib.data.selected_game().is_none() {
+        if self.gacha_home_game().is_none() {
             let mut games = row().gap(px(8.)).flex_none();
             for option in GameId::ALL {
                 games = games.child(chip(

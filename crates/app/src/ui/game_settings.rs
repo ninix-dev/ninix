@@ -166,7 +166,7 @@ impl Ninix {
         d.selected.clear();
         d.visible.clear();
         let exe = d.exe.clone();
-        let dir = self.lib.dir.clone();
+        let dir = self.lib.cache.clone();
         let online = !self.media.offline();
         let work = cx.background_spawn(async move { cutscenes::scan(&exe, &dir, online) });
         // 对话框关闭时丢弃回调，避免旧扫描覆盖下一个安装的状态。

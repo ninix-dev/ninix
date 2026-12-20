@@ -45,20 +45,53 @@ pub(super) fn prepare(
             .iter()
             .filter(|a| a.game == game && uid.is_none_or(|id| id == a.uid))
         {
-            let Ok(id) = a.uid.parse::<u64>() else {
-                continue;
-            };
-            if id == 0 || id.to_string() != a.uid {
-                continue;
-            }
-            let ids = a.records.iter().filter_map(|r| {
-                let pool = rules::rule_for(game, &r.pool)?.code.parse().ok()?;
-                Some((pool, r.id.parse().ok()?))
-            });
-            pager.remember(account(id), ids)?;
+            remember(
+                &mut pager,
+                &a.uid,
+                a.records.iter().map(|r| (&*r.pool, &*r.id)),
+            )?;
         }
     }
     Ok(pager)
+}
+
+fn remember<'a>(
+    pager: &mut Pager,
+    uid: &str,
+    known: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let Ok(id) = uid.parse::<u64>() else {
+        return Ok(());
+    };
+    if id == 0 || id.to_string() != uid {
+        return Ok(());
+    }
+    let history = pager.grant().history();
+    let game = hoyo::game_id(history.game());
+    let account = Account {
+        history,
+        region: pager.grant().region(),
+        uid: id,
+    };
+    let ids = known.filter_map(|(pool, id)| {
+        let pool = rules::rule_for(game, pool)?.code.parse().ok()?;
+        Some((pool, id.parse().ok()?))
+    });
+    pager.remember(account, ids)?;
+    Ok(())
+}
+
+pub(super) fn remember_game(pager: &mut Pager, db: &ninix_storage::Database) -> Result<()> {
+    let game = hoyo::game_id(pager.grant().history().game());
+    for a in db.accounts()?.into_iter().filter(|a| a.game == game) {
+        let known = db.pull_ids(&a.id)?;
+        remember(
+            pager,
+            &a.uid,
+            known.iter().map(|(pool, id)| (&**pool, &**id)),
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn progress(pager: &Pager) -> String {

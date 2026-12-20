@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, ensure};
 use api::Batch;
 use archive::{Archive, Store};
 use ninix_hoyo_sdk::gacha::{Error as HistoryError, Grant, History, cache};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 mod api;
 mod archive;
@@ -12,18 +12,6 @@ mod authorization;
 #[cfg(test)]
 mod tests;
 mod view;
-
-pub(crate) struct ImportedOdes(Vec<Archive>);
-
-impl ImportedOdes {
-    pub(crate) fn from_document(doc: &serde_json::Value) -> Result<Option<Self>> {
-        archive::has_beyond(doc)
-            .then(|| archive::parse_document(doc).map(Self))
-            .transpose()
-    }
-}
-
-pub(crate) use archive::only_beyond;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -50,6 +38,7 @@ pub(crate) enum Event {
 pub(crate) struct Wish {
     store: Option<Store>,
     load_failed: bool,
+    loading: bool,
     selected: usize,
     menu: bool,
     ranks: [usize; 2],
@@ -107,49 +96,45 @@ impl Wish {
 }
 
 impl Ninix {
-    fn load_odes(&mut self) -> Result<()> {
-        if self.wish.store.is_none() {
-            let store = Store::load(&self.lib.dir.join("beyond.json"));
-            self.wish.load_failed = store.is_err();
-            self.wish.store = Some(store?);
-        }
-        Ok(())
-    }
-
     pub(crate) fn beyond_enter(&mut self, cx: &mut Cx) {
         self.wish.menu = false;
-        if let Err(error) = self.load_odes() {
-            self.message(format!("{error:#}"), true, cx);
+        if self.wish.store.is_some() || self.wish.loading {
+            return;
         }
-    }
-
-    fn merge_odes(&mut self, accounts: Vec<Archive>) -> Result<String> {
-        self.load_odes()?;
-        let store = self.wish.store.as_mut().context("未能打开本地颂愿记录")?;
-        let (selected, summary) = store.save(&self.lib.dir.join("beyond.json"), accounts)?;
-        self.wish.select(selected);
-        Ok(summary)
-    }
-
-    pub(crate) fn save_imported_odes(&mut self, batch: ImportedOdes) -> Result<String> {
-        self.merge_odes(batch.0)
-    }
-
-    pub(crate) fn import_beyond(&mut self, path: PathBuf, cx: &mut Cx) {
-        let read = cx.background_spawn(async move {
-            let bytes = fs::read(path).context("无法打开颂愿文件")?;
-            archive::parse(&bytes)
-        });
+        self.wish.loading = true;
+        let db = self.lib.db.clone();
+        let task = cx.background_spawn(async move { Store::load(&db) });
         cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                match result.and_then(|accounts| app.merge_odes(accounts)) {
-                    Ok(summary) => app.message(summary, false, cx),
-                    Err(error) => app.message(format!("颂愿导入失败 · {error:#}"), true, cx),
+                app.wish.loading = false;
+                if app.wish.store.is_some() {
+                    return;
+                }
+                app.wish.load_failed = result.is_err();
+                match result {
+                    Ok(store) => {
+                        app.wish.store = Some(store);
+                        cx.notify();
+                    }
+                    Err(error) => app.message(format!("{error:#}"), true, cx),
                 }
             });
         })
         .detach();
+    }
+
+    pub(crate) fn apply_odes(&mut self, update: ninix_storage::BeyondUpdate) -> String {
+        let ninix_storage::BeyondUpdate {
+            accounts,
+            selected,
+            added,
+            total,
+        } = update;
+        self.wish.store = Some(Store { accounts });
+        self.wish.load_failed = false;
+        self.wish.select(selected);
+        format!("颂愿新增 {added} 抽，跳过 {} 条重复记录", total - added)
     }
 
     fn export_odes(&self, cx: &Cx) -> Result<()> {
@@ -202,10 +187,7 @@ impl Ninix {
             }
             Event::History(pool, index) => self.wish.pages[pool] = index,
             Event::Export => self.export_odes(cx)?,
-            Event::Reload => {
-                self.load_odes()?;
-                self.message("已重新读取颂愿记录", false, cx);
-            }
+            Event::Reload => self.beyond_enter(cx),
             Event::Cancel => {
                 self.wish.cancel();
                 self.message("已取消更新，本地记录未改变", false, cx);
@@ -267,10 +249,11 @@ impl Ninix {
             !self.media.offline(),
             "当前为离线模式，请先在设置中开启联网更新"
         );
+        ensure!(self.imports.is_empty(), "正在导入记录，请稍候");
         ensure!(self.wish.progress.is_none(), "已有抽卡记录正在更新");
         let beyond = matches!(source, Source::Beyond | Source::Game(History::Beyond));
+        let mut lookup = None;
         let mut pager = if beyond {
-            self.load_odes()?;
             api::prepare(grant, History::Beyond, None, &[])?
         } else {
             ensure!(self.page == Page::Gacha, "请打开抽卡记录页");
@@ -280,12 +263,13 @@ impl Ninix {
                 }
                 _ => None,
             };
-            api::prepare(
-                grant,
-                hoyo::draws(self.gacha_game()),
-                uid,
-                &self.lib.data.accounts,
-            )?
+            let accounts = if uid.is_none() {
+                lookup = Some(self.lib.db.clone());
+                &[][..]
+            } else {
+                &self.lib.data.accounts[..]
+            };
+            api::prepare(grant, hoyo::draws(self.gacha_game()), uid, accounts)?
         };
         let grant = pager.grant().clone();
         let id = self.begin_request(beyond, api::progress(&pager));
@@ -299,6 +283,19 @@ impl Ninix {
                 let active = this.update(cx, |app, cx| app.wish_active(id, cx));
                 if !matches!(active, Ok(true)) {
                     return;
+                }
+                if let Some(db) = lookup.take() {
+                    let (next, result) = cx
+                        .background_spawn(async move {
+                            let result = api::remember_game(&mut pager, &db);
+                            (pager, result)
+                        })
+                        .await;
+                    pager = next;
+                    if let Err(e) = result {
+                        break Err(e);
+                    }
+                    continue;
                 }
                 let (next, accepted) = cx
                     .background_spawn(async move {
@@ -345,7 +342,11 @@ impl Ninix {
                 let grant = (!beyond && source != Source::Saved).then_some(grant);
                 let result = result.and_then(|batch| match batch {
                     Batch::Regular(accounts) => app.finish_regular(accounts, grant, cx),
-                    Batch::Beyond(accounts) => app.merge_odes(accounts),
+                    Batch::Beyond(accounts) => app
+                        .lib
+                        .db
+                        .merge_beyond(accounts)
+                        .map(|update| app.apply_odes(update)),
                 });
                 app.sync_playback(cx);
                 match result {

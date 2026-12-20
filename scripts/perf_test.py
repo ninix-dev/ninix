@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 import json
 from pathlib import Path
+import storage_fixture as storage
 import shutil
 from statistics import median
 from tempfile import TemporaryDirectory
@@ -64,11 +65,10 @@ def main():
 
     with TemporaryDirectory(prefix='perf-', dir='target') as tmp:
         profile = Path(tmp).resolve()
-        shutil.copytree(args.feed, profile / 'feed')
+        shutil.copytree(args.feed, profile / 'cache/official-feed')
         games = [dict(name=name, path=str(profile / f'game-{i}.exe'), seconds=0, last_played=None)
                  for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
-        (profile / 'library.json').write_text(json.dumps(
-            dict(games=games, selected=0, accounts=[], wallpaper=None)), encoding='utf8')
+        storage.seed(profile, dict(games=games, selected=0, accounts=[], wallpaper=None))
 
         def exercise(proc, hwnd):
             def record(name):
@@ -93,7 +93,7 @@ def main():
         for _ in range(args.repeat):
             for mode in ('Picture', 'Video'):
                 prefs = dict(offline=True, modes={games[0]['path']: mode})
-                (profile / 'appearance.json').write_text(json.dumps(prefs), encoding='utf8')
+                (storage.data(profile) / 'settings.json').write_text(json.dumps(prefs), encoding='utf8')
                 run(SimpleNamespace(exe=args.exe, profile=profile, output=profile, reference=None,
                                     size=None, delay=2, open=[], steps=[exercise]))
 

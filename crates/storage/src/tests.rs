@@ -1,0 +1,184 @@
+use super::*;
+use crate::{Download, Progress};
+use ninix_core::{beyond, uigf};
+
+#[test]
+fn database_contract_and_version_guard() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Database::open(tmp.path())?;
+    {
+        let conn = db.lock()?;
+        assert_eq!(identity(&conn)?, (APP_ID, VERSION));
+        for (key, expected) in [
+            ("foreign_keys", 1),
+            ("synchronous", 2),
+            ("busy_timeout", 5000),
+        ] {
+            assert_eq!(
+                conn.query_row(&format!("PRAGMA {key}"), [], |r| r.get::<_, i32>(0))?,
+                expected
+            );
+        }
+        assert_eq!(
+            conn.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?,
+            "wal"
+        );
+        conn.execute_batch("PRAGMA user_version=99")?;
+    }
+    drop(db);
+    assert!(Database::open(tmp.path()).is_err());
+    let conn = Connection::open(tmp.path().join(FILE_NAME))?;
+    assert_eq!(identity(&conn)?, (APP_ID, 99));
+    let foreign = tempfile::tempdir()?;
+    let other = Connection::open(foreign.path().join(FILE_NAME))?;
+    other.execute_batch("CREATE TABLE unrelated(value TEXT)")?;
+    assert!(Database::open(foreign.path()).is_err());
+    assert_eq!(identity(&other)?, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn backup_is_consistent_and_bad_restore_is_non_destructive() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Database::open(tmp.path())?;
+    let sample = uigf::parse_str(include_str!("../../../samples/demo.json"))?;
+    assert_eq!(db.merge_gacha(sample.clone())?.stats.new_records, 882);
+    let before = db.lock()?.total_changes();
+    assert_eq!(db.merge_gacha(sample.clone())?.stats.new_records, 0);
+    assert_eq!(db.lock()?.total_changes(), before);
+    let path = tmp.path().join("backups/test.db");
+    db.backup(&path)?;
+    assert!(db.backup(&path).is_err());
+    let batch = beyond::parse(include_bytes!("../../../samples/beyond.json"))?;
+    assert_eq!(db.merge_beyond(batch)?.added, 6);
+    let safety = tmp.path().join("before.db");
+    let broken = tmp.path().join("broken.db");
+    fs::write(&broken, b"broken")?;
+    assert!(db.restore(&broken, &safety).is_err());
+    assert!(!safety.exists());
+    assert_eq!(db.beyond()?[0].list.len(), 6);
+    db.restore(&path, &safety)?;
+    assert!(db.beyond()?.is_empty());
+    assert_eq!(db.accounts()?.len(), 3);
+    for a in sample {
+        assert_eq!(db.pulls(&a.id)?, a.records);
+    }
+    db.restore(&safety, &tmp.path().join("second.db"))?;
+    assert_eq!(db.beyond()?[0].list.len(), 6);
+    Ok(())
+}
+
+#[test]
+fn mixed_import_rolls_back_both_histories() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Database::open(tmp.path())?;
+    let sample = uigf::parse_str(include_str!("../../../samples/demo.json"))?;
+    let mut odes = beyond::parse(include_bytes!("../../../samples/beyond.json"))?;
+    odes[0].list[0].rank_type = "999".into();
+    assert!(db.import(sample, odes).is_err());
+    assert!(db.accounts()?.is_empty());
+    assert!(db.beyond()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rollback_and_enrichment_are_atomic() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = Database::open(temp.path())?;
+    let sample = uigf::parse_str(include_str!("../../../samples/demo.json"))?;
+    db.lock()?.execute_batch(
+        "CREATE TEMP TRIGGER fail BEFORE INSERT ON gacha_records
+        WHEN (SELECT count(*) FROM gacha_records)>10 BEGIN SELECT RAISE(ABORT,'stopped'); END",
+    )?;
+    assert!(db.merge_gacha(sample.clone()).is_err());
+    assert!(db.accounts()?.is_empty());
+    db.lock()?.execute_batch("DROP TRIGGER fail")?;
+    let mut partial = sample[0].clone();
+    partial.records.truncate(1);
+    partial.records[0].name_is_fallback = true;
+    partial.records[0].name = "unknown".into();
+    db.merge_gacha(vec![partial])?;
+    let stats = db.merge_gacha(sample.clone())?.stats;
+    assert_eq!(stats.duplicate_records, 1);
+    assert_eq!(db.pulls(&sample[0].id)?, sample[0].records);
+    Ok(())
+}
+
+#[test]
+fn timing_only_updates_one_game_and_session() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Database::open(tmp.path())?;
+    let state = LibraryState {
+        games: ["one.exe", "two.exe"]
+            .into_iter()
+            .map(|p| Game {
+                path: tmp.path().join(p),
+                ..Game::default()
+            })
+            .collect(),
+        ..LibraryState::default()
+    };
+    db.save_library(&LibraryState::default(), &state, &[])?;
+    let mut row = PlaySession {
+        id: "one".into(),
+        path: state.games[1].path.clone(),
+        started_at: "2026-12-10 12:00:00".into(),
+        seconds: 10,
+        finished: false,
+    };
+    for seconds in [10, 20] {
+        let prev = db.library()?;
+        let mut next = prev.clone();
+        next.games[1].seconds = seconds;
+        row.seconds = seconds;
+        row.finished = seconds == 20;
+        let before = db.lock()?.total_changes();
+        db.save_library(&prev, &next, std::slice::from_ref(&row))?;
+        assert_eq!(db.lock()?.total_changes() - before, 2);
+    }
+    let (count, elapsed): (i32, i32) = db.lock()?.query_row(
+        "SELECT count(*),sum(seconds) FROM play_sessions WHERE finished=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!((count, elapsed), (1, 20));
+    Ok(())
+}
+
+#[test]
+fn task_progress_survives_restart_and_resets_on_replacement() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut task = Download {
+        game: "genshin".into(),
+        global: false,
+        audio: 1,
+        path: tmp.path().join("game"),
+        fresh: true,
+        op: "install".into(),
+        target: "1.0".into(),
+    };
+    let db = Database::open(tmp.path())?;
+    db.save_download(&task)?;
+    db.save_progress(&Progress {
+        step: "Downloading".into(),
+        percent: 0.2,
+        speed: 400,
+        finished: 20,
+        total: 100,
+    })?;
+    drop(db);
+    let db = Database::open(tmp.path())?;
+    assert_eq!(db.download()?.as_ref(), Some(&task));
+    db.save_download(&task)?;
+    let progress = db.progress()?.unwrap();
+    assert_eq!(
+        (progress.finished, progress.total, progress.speed),
+        (20, 100, 0)
+    );
+    task.target = "2.0".into();
+    db.save_download(&task)?;
+    assert!(db.progress()?.is_none());
+    db.clear_download()?;
+    assert!(db.download()?.is_none());
+    Ok(())
+}

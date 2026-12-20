@@ -5,6 +5,7 @@ from ctypes import wintypes as w
 import json
 import time
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 
@@ -23,12 +24,12 @@ def main():
     shots = profile / 'screens'
     library = [dict(name=name, path=str(profile / str(i) / 'missing.exe'), seconds=621120, last_played=None)
                for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
-    (profile / 'library.json').write_text(json.dumps(dict(games=library, selected=0, accounts=[], wallpaper=None)), encoding='utf-8')
+    storage.seed(profile, dict(games=library, selected=0, accounts=[], wallpaper=None))
     # 固定图片模式，避免视频回退提示覆盖待检查的下载状态区域。
-    (profile / 'appearance.json').write_text(json.dumps(dict(
+    (storage.data(profile) / 'settings.json').write_text(json.dumps(dict(
         offline=True, modes={game['path']: 'Picture' for game in library})), encoding='utf-8')
-    cache = profile / 'feed'
-    cache.mkdir()
+    cache = profile / 'cache/official-feed'
+    cache.mkdir(parents=True)
     poster = Image.new('RGB', (1920, 1080), '#671422')
     poster.paste('#143994', (960, 0, 1920, 1080))
     # 分界线穿过两个面板，用来验证各自的毛玻璃跟随海报的位置。
@@ -66,7 +67,7 @@ def main():
             time.sleep(.2)
         raise AssertionError('Timed out loading the test poster')
 
-    steps = [wait_for_poster, 'home', hover(45, 135), 'rail-open', hover(125, 135), 'rail-label',
+    steps = [wait_for_poster, 'home', hover(31, 135), 'rail-open', hover(125, 135), 'rail-label',
              hover(125, 333), 'rail-gap', leave_control, 'delay=.48', 'rail-closed',
              '@menu', 'menu', '1122,606', leave_control, 'delay=.35', 'dismissed',
              '556,540', 'short', '340,540', '556,540', 'four', '386,515', 'six',
@@ -77,7 +78,7 @@ def main():
              '@odes', 'odes', '@menu', '114,84', 'library', '@menu', '114,122', 'tools',
              '@menu', '114,160', 'background', '@settings', 'settings', '@home', 'back',
              '1102,466', leave_control, 'delay=.35', 'no-download',
-             hover(45, 405), '126,405', leave_control, 'delay=.45', 'gear', '@home', '895,606', 'clock']
+             hover(31, 405), '126,405', leave_control, 'delay=.45', 'gear', '@home', '895,606', 'clock']
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         size=None, delay=2.8, open=[], steps=steps))
 
@@ -98,8 +99,7 @@ def main():
     home = get('home')
     # 移到文字或两个区块之间也要保持展开，正文和右下角的启动区始终不动。
     labels = [(80, 73, 165, 326), (80, 345, 165, 421)]
-    for box in labels:
-        assert home.crop(box).convert('L').getextrema()[1] < 235
+    assert home.getpixel((154, 188)) == (103, 20, 34)
     for name in ['rail-open', 'rail-label', 'rail-gap']:
         opened = get(name)
         for box in labels:
@@ -121,15 +121,16 @@ def main():
     hidden = get('hidden')
     assert hidden.getpixel((110, 572)) == (103, 20, 34)
     assert hidden.getpixel((40, 617)) != (103, 20, 34)
-    assert not json.loads((profile / 'appearance.json').read_text('utf-8'))['news_collapsed']
+    assert not json.loads((storage.data(profile) / 'settings.json').read_text('utf-8'))['news_collapsed']
     # 面板下方可辨认背景分界线，且从两边逐渐向中间过渡。
     for edge, y, direction in [(445, 576, 1), (885, 593, -1)]:
         blue = [home.getpixel((edge + direction * dx, y))[2] for dx in (-36, -8, 8, 36)]
         assert blue[0] < blue[1] < blue[2] < blue[3] and blue[3] - blue[0] >= 35, (edge, blue)
-    measure(home, (810, 521, 864, 577), '#a78bfa', (817, 528, 861, 572))
-    for x in [839, 887, 935, 983, 1031, 1079]:
-        # 没有图标的游戏用白色文字标识，未选中时透明度为 80%。
-        assert home.crop((x-18, 532, x+18, 568)).convert('L').getextrema()[1] > 195, x
+    measure(home, (59, 69, 108, 124), '#a78bfa', (61, 75, 105, 119))
+    for y in [97, 145, 193]:
+        assert home.crop((65, y-18, 101, y+18)).convert('L').getextrema()[1] > 195, y
+    assert home.getpixel((83, 300)) == (103, 20, 34)
+    assert home.getpixel((839, 550)) == (20, 57, 148)
     for x, width in [(874, 52), (938, 80), (1030, 122)]:
         buttons = get('album')
         # 含 1 像素描边，量取按钮的内部填充色。
@@ -151,12 +152,12 @@ def main():
     # 没有进行中的任务时，启动区上方不出现额外下载条。
     assert not ImageChops.difference(home, get('no-download')).getbbox()
     assert home.crop((1050, 452, 1150, 480)).getextrema() == ((103, 103), (20, 20), (34, 34))
-    assert not (profile / 'download.json').exists()
+    assert storage.download(profile) is None
     for a, b in [('settings', 'gear'), ('library', 'clock')]:
         assert not ImageChops.difference(get(a), get(b)).crop((320, 120, 930, 510)).getbbox(), (a, b)
     # 确保在首页和其他页面都能切换游戏，且菜单关闭时不会触发下方控件。
     def selected():
-        return json.loads((profile / 'library.json').read_text('utf-8'))['selected']
+        return storage.read(profile)['selected']
 
     def exercise(_, hwnd):
         def choose(x, y, expected):
@@ -176,14 +177,14 @@ def main():
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         client=(960, 620), delay=1.5, open=[], steps=[exercise]))
     # 未安装的游戏可以切换、查看安装选项，预览不会在游戏库生成占位记录。
-    (profile / 'library.json').write_text(json.dumps(dict(games=library[:2], selected=0, accounts=[])), encoding='utf-8')
+    storage.seed(profile, dict(games=library[:2], selected=0, accounts=[]))
     run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                         client=(1184, 668), delay=1.5, open=[],
-                        steps=[wait_for_poster, 'two-games', '@home-game3', 'delay=2', 'preview',
+                        steps=[wait_for_poster, 'two-games', '@home-add2', '@catalog3', 'delay=2', 'preview',
                                '987,603', leave_control, 'delay=.4', 'options',
                                '40,450', leave_control, 'delay=.4', 'closed',
-                               '@home-game4', '987,603', leave_control, 'delay=.4', 'honkai3',
-                               '40,450', '@home-game5', '987,603', leave_control, 'delay=.4', 'petit-planet',
+                               '@home-add2', '@catalog4', '987,603', leave_control, 'delay=.4', 'honkai3',
+                               '40,450', '@home-add2', '@catalog5', '987,603', leave_control, 'delay=.4', 'petit-planet',
                                '40,450', '@home-game1', wait_for_poster, 'delay=.45', 'preview-back']))
     assert ImageChops.difference(get('preview'), get('options')).crop((240, 215, 944, 410)).getbbox()
     launch = (732, 490, 1156, 642)
@@ -192,8 +193,8 @@ def main():
     # 崩坏3的语音随游戏安装，其他游戏可选择语言。
     for name in ['options', 'petit-planet']:
         assert ImageChops.difference(get(name), get('honkai3')).crop((570, 290, 845, 328)).getbbox()
-    assert selected() == 0 and not (profile / 'download.json').exists()
-    assert len(json.loads((profile / 'library.json').read_text('utf-8'))['games']) == 2
+    assert selected() == 0 and storage.download(profile) is None
+    assert len(storage.read(profile)['games']) == 2
 
     def check_selection(index):
         def check(_, __):
@@ -202,31 +203,32 @@ def main():
 
     def wheel(_, hwnd):
         # WM_MOUSEWHEEL 的坐标相对于屏幕，仅向测试窗口投递消息。
-        point = w.POINT(830, 502)
+        point = w.POINT(83, 169)
         assert user.ClientToScreen(hwnd, c.byref(point))
-        user.PostMessageW(hwnd, 0x200, 0, (502 << 16) | 830)
+        user.PostMessageW(hwnd, 0x200, 0, (169 << 16) | 83)
         time.sleep(.1)
         user.PostMessageW(hwnd, 0x20a, (-120 & 0xffff) << 16, (point.y << 16) | (point.x & 0xffff))
         time.sleep(.35)
 
     def switch_test(games, steps):
-        (profile / 'library.json').write_text(
-            json.dumps(dict(games=games, selected=0, accounts=[])), encoding='utf-8')
+        storage.seed(profile, dict(games=games, selected=0, accounts=[]))
         run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
                             client=(960, 620), delay=1.5, open=[], steps=steps))
 
-    # 最小窗口也可以直接选择第八款游戏，展开列表时点击外部只关闭菜单。
+    # 最小窗口也可以翻页选择第八款游戏，展开列表时点击外部只关闭菜单。
     games = library + [dict(name=name, path=str(profile / str(i) / 'missing.exe'),
                             seconds=0, last_played=None)
                        for i, name in enumerate(['崩坏3', '崩坏因缘精灵', '星布谷地', '鸣潮', '异环'], 3)]
 
     # 预约中的游戏也可以预览，不能触发安装。
     available = [games[i] for i in (0, 1, 2, 3, 5)]
-    switch_test(available, [wait_for_poster, '@home-game6', 'delay=.4', 'reservation', check_selection(0)])
-    assert not (profile / 'download.json').exists()
+    switch_test(available, [wait_for_poster, '@home-add5', '@catalog6', 'delay=.4', 'reservation', check_selection(0)])
+    assert storage.download(profile) is None
 
     def choose_eighth(_, hwnd):
-        click(hwnd, *toolbar(hwnd, 'home-game8', games=8))
+        click(hwnd, 83, 301)
+        time.sleep(.4)
+        click(hwnd, *toolbar(hwnd, 'home-game4', games=8))
         # 切换到本地游戏后，等待内置背景解码完成，再比较菜单关闭前后的画面。
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -237,20 +239,20 @@ def main():
         raise AssertionError('Timed out loading the local game background')
 
     switch_test(games, [wait_for_poster, 'eight-games', choose_eighth, check_selection(7),
-                        leave_control, 'delay=.4', 'eighth-game', '906,502', 'more-games',
+                        leave_control, 'delay=.4', 'eighth-game', '@home-add8', 'more-games',
                         '760,555', leave_control, 'delay=.4', 'dismiss-games', check_selection(7)])
     with Image.open(shots / 'eighth-game.png') as before, Image.open(shots / 'dismiss-games.png') as after:
         assert not ImageChops.difference(before, after).getbbox(), 'Menu click reached launch button'
-    assert not (profile / 'download.json').exists()
+    assert storage.download(profile) is None
 
     # 滚轮只前进一格，箭头翻页。点击图标才会写入新的选中游戏。
     games.extend(dict(name=f'Game {i+1}', path=str(profile / str(i) / 'missing.exe'),
                       seconds=0, last_played=None) for i in range(8, 24))
-    switch_test(games, [wait_for_poster, 'many-games', '906,502', 'all-games', '580,329', check_selection(4),
+    switch_test(games, [wait_for_poster, 'many-games', '@home-add24', 'all-games', '@catalog5', check_selection(4),
                         'fifth-game', '@album', '912,593', '808,373', check_selection(3),
-                        'fourth-game', '@home', wheel, check_selection(3), '830,502', check_selection(7),
-                        '866,502', check_selection(7), '830,502', check_selection(17),
-                        '906,502', 'selected-in-list', '580,329', check_selection(16)])
+                        'fourth-game', '@home', wheel, check_selection(3), '83,265', check_selection(5),
+                        '83,301', check_selection(5), '83,265', check_selection(10),
+                        '@home-add24', 'selected-in-list', '@catalog6', check_selection(11)])
     print('Layout, navigation and blur checks passed')
 
 

@@ -88,6 +88,9 @@ pub(crate) fn load(path: &Path) -> Result<Option<Vec<u8>>> {
 pub(crate) fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     let protected = transform(path, bytes, true)?;
     ensure!(protected.len() <= LIMIT, "授权文件过大");
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
     crate::store::replace_file(path, &protected).context("无法保存本地授权")
 }
 

@@ -3,10 +3,12 @@
 桌面缩放设为 100%，并留出 1280 × 720 的客户区。游戏路径均为虚构路径，测试不会点击启动按钮。
 """
 from pathlib import Path
+import storage_fixture as storage
 from types import SimpleNamespace
 from tempfile import mkdtemp
 import argparse
 import json
+import time
 
 from PIL import Image, ImageChops, ImageStat
 from window_test import run
@@ -15,6 +17,7 @@ from window_test import run
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--preview-only', action='store_true')
     parser.add_argument('--delay', type=float, default=7, help='time allowed per game for network transfers')
     args = parser.parse_args()
     root = Path('target').resolve()
@@ -25,7 +28,6 @@ def main():
     games = [dict(name=name, path=str(profile / f'fixture-{i}.exe'), seconds=0, last_played=None)
              for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
     library = dict(games=games, selected=0, accounts=[], wallpaper=None)
-    (profile / 'library.json').write_text(json.dumps(library), encoding='utf-8')
 
     def session(delay, steps):
         run(SimpleNamespace(exe=args.exe, profile=profile, output=shots, reference=None,
@@ -39,6 +41,55 @@ def main():
             print(a, b, 'mean absolute difference', round(delta, 2))
             return delta
 
+    # 首次打开不预填游戏库。验证下载的仅是首组视频，切换静态封面后离线重启。
+    cache = profile / 'cache/official-feed'
+    def wait_video(count):
+        def ready(_, hwnd):
+            start = time.monotonic()
+            while time.monotonic() - start < 65:
+                videos = [p for p in (cache / 'genshin').glob('media-*') if p.suffix in ('.webm', '.mp4')]
+                if len(videos) >= count:
+                    time.sleep(1.8)
+                    return
+                time.sleep(.25)
+            raise AssertionError(f'Expected {count} official videos in an empty library')
+        return ready
+
+    session(1, [wait_video(1), 'first', 'delay=1.2', 'first-motion', '@home-add0', 'catalog',
+                '832,325', '@menu', '112,160', 'delay=1.4', 'gallery-first'])
+    assert not storage.read(profile)['games']
+    assert diff('first', 'first-motion') > .2
+    assert len(list((cache / 'genshin').glob('media-*'))) == 1
+    choices = json.loads((cache / 'genshin.json').read_text('utf-8'))['backgrounds']
+    dynamic = [i for i, bg in enumerate(choices) if bg['video_url']]
+    assert dynamic and len(choices) >= 2
+    settings = storage.data(profile) / 'settings.json'
+    if len(dynamic) > 1 and dynamic[1] < 5:
+        # 从同一游戏的第二组视频返回首页，重启后也应使用已选的那一组。
+        session(2, ['@menu', '112,160', 'delay=1.2', f'{226+200*dynamic[1]},520',
+                    wait_video(2), 'selected-clip', '@home', 'delay=.8', 'clip', 'delay=1.1', 'clip2'])
+        assert diff('clip', 'clip2') > .2
+        prefs = json.loads(settings.read_text('utf-8'))
+        assert prefs['preview_modes']['genshin'] == 'Video'
+        assert (cache / 'genshin' / prefs['backgrounds']['genshin']).is_file()
+    still = next(i for i, bg in enumerate(choices) if not bg['video_url'])
+    assert still < 5
+    session(2, ['@menu', '112,160', 'delay=1.2', f'{226+200*still},520', 'delay=1.4',
+                'selected-still', '@home', 'delay=.8', 'cover', 'delay=1.1', 'cover2'])
+    prefs = json.loads(settings.read_text('utf-8'))
+    assert prefs['preview_modes']['genshin'] == 'Picture'
+    assert prefs['backgrounds']['genshin'] == Path(choices[still]['image']).name
+    assert diff('cover', 'cover2') == 0
+    settings.write_text(json.dumps(dict(prefs, offline=True)), encoding='utf-8')
+    session(2, ['cover-offline'])
+    assert diff('cover', 'cover-offline') == 0
+    assert not storage.read(profile)['games']
+    print('First-run preview checks passed', flush=True)
+    if args.preview_only:
+        return
+
+    settings.write_text('{}', encoding='utf-8')
+    storage.seed(profile, library)
     wait = f'delay={args.delay}'
     session(args.delay, ['genshin', 'delay=1.1', 'genshin2', 'delay=1.4', 'genshin3',
                          '@album', 'delay=.6', 'gallery', 'delay=.75', 'gallery2',
@@ -52,7 +103,7 @@ def main():
                          '@home-game3', wait, 'zzz', 'delay=1.2', 'zzz2',
                          '@home-game1', 'delay=1', 'back', '@settings', 'delay=.4',
                          '1176,396', 'delay=.4', 'offline-settings'])
-    prefs = json.loads((profile / 'appearance.json').read_text('utf-8'))
+    prefs = json.loads((storage.data(profile) / 'settings.json').read_text('utf-8'))
     assert prefs['modes'][games[0]['path']] == 'Picture' and prefs['offline']
     for key in ['genshin', 'rail', 'zzz']:
         assert diff(key, key+'2') > .2, 'No motion detected. Check VP9 support or increase --delay.'
@@ -62,7 +113,6 @@ def main():
     assert diff('poster-blur', 'poster-blur2') == 0, 'Picture mode must remain static'
     assert diff('picture', 'picture2') == 0 and diff('picture', 'back') == 0
     assert diff('notice', 'news', (278, 578, 598, 682)) > 2
-    cache = profile / 'feed'
     stamps = {path: path.stat().st_mtime_ns for path in cache.rglob('*') if path.is_file()}
     session(2, ['offline', '@home-game2', 'delay=2', 'cached', 'delay=1', 'cached2', '@menu', '114,160', 'media'])
     assert stamps == {path: path.stat().st_mtime_ns for path in cache.rglob('*') if path.is_file()}

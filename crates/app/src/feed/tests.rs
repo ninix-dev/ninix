@@ -61,6 +61,7 @@ fn launcher_content_keeps_related_assets_together() {
     let games = json!({"games":[
         {"id":game_id(LauncherGame::Zenless),"display":{"icon":{"url":IMAGE}}},
         {"id":id,"display":{"icon":{"url":format!("{IMAGE}?icon")},
+         "background":{"url":format!("{IMAGE}?cover")},
          "logo":{"url":IMAGE},"top_left_logo":{"url":format!("{IMAGE}?logo")}}}
     ]});
     let responses = Responses(RefCell::new(
@@ -70,9 +71,38 @@ fn launcher_content_keeps_related_assets_together() {
     let path = |url: &str| media_path(Path::new("test"), url, false);
     let mut feed = Feed::default();
     feed.update(game, &launcher, path);
-    assert_eq!(feed.background, path(&format!("{IMAGE}?poster")));
-    assert_eq!(feed.theme, path(&format!("{IMAGE}?overlay")));
-    assert_eq!(feed.video_url.as_deref(), Some(VIDEO));
+    assert_eq!(feed.backgrounds.len(), 3);
+    let default = feed.background(None, true).unwrap();
+    assert_eq!(
+        Some(default.image.clone()),
+        path(&format!("{IMAGE}?poster"))
+    );
+    assert_eq!(default.theme, path(&format!("{IMAGE}?overlay")));
+    assert_eq!(default.video_url.as_deref(), Some(VIDEO));
+    assert_eq!(default.highlight.as_ref().unwrap().url, link);
+    let key = feed.backgrounds[2].key();
+    assert_eq!(
+        feed.background(Some(&key), true)
+            .unwrap()
+            .video_url
+            .as_deref(),
+        Some(VIDEO)
+    );
+    assert!(
+        feed.background(Some(&key), false)
+            .unwrap()
+            .highlight
+            .is_none()
+    );
+    feed.backgrounds.reverse();
+    assert_eq!(feed.background(Some(&key), false).unwrap().key(), key);
+    assert_eq!(
+        feed.background(Some("expired"), true)
+            .unwrap()
+            .video_url
+            .as_deref(),
+        Some(VIDEO)
+    );
     assert_eq!(feed.current_icon(game), path(&format!("{IMAGE}?icon")));
     assert_eq!(feed.logo, path(&format!("{IMAGE}?logo")));
     assert_eq!(feed.icons.len(), 2);
@@ -86,7 +116,7 @@ fn launcher_content_keeps_related_assets_together() {
     assert_eq!(feed.posts[0].date, "12/16");
     assert_eq!(feed.banners[0].title, "版本公告");
     assert_eq!(feed.banners[0].url, link);
-    assert_eq!(feed.shortcuts.len(), 2);
+    assert_eq!(feed.shortcuts.len(), 1);
     assert_eq!(feed.shortcuts[0].url, link);
 }
 
@@ -94,19 +124,33 @@ fn launcher_content_keeps_related_assets_together() {
 fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     let temp = Temp::new()?;
     let game = LauncherGame::Genshin;
-    let root = temp.0.join("feed");
+    let root = temp.0.join("official-feed");
     fs::create_dir(&root)?;
     let image = media_path(&root, IMAGE, false).unwrap();
     image::RgbaImage::new(2, 1).save(&image)?;
     let foreign = temp.0.join("external.png");
     fs::copy(&image, &foreign)?;
     let feed = Feed {
-        background: Some(image.clone()),
+        backgrounds: vec![
+            Background {
+                image: image.clone(),
+                theme: Some(foreign.clone()),
+                video_url: Some(
+                    "https://launcher-webstatic.mihoyo.com.evil.test/launcher-public/x.webm".into(),
+                ),
+                highlight: Some(Banner {
+                    image: image.clone(),
+                    url: "file:///unknown".into(),
+                    ..Default::default()
+                }),
+            },
+            Background {
+                image: foreign.clone(),
+                ..Default::default()
+            },
+        ],
         icons: vec![(game, image.clone())],
         logo: Some(foreign),
-        video_url: Some(
-            "https://launcher-webstatic.mihoyo.com.evil.test/launcher-public/x.webm".into(),
-        ),
         banners: vec![Banner {
             image: image.clone(),
             url: "file:///c:/test".into(),
@@ -121,14 +165,17 @@ fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     };
     fs::write(manifest(&root, game), serde_json::to_vec(&feed)?)?;
     let read = cached(&temp.0, game).unwrap();
-    assert_eq!(read.background, feed.background);
+    assert_eq!(read.backgrounds.len(), 1);
+    let bg = &read.backgrounds[0];
+    assert_eq!(bg.image, image);
+    assert!(bg.theme.is_none() && bg.highlight.is_none());
     assert_eq!(read.current_icon(game).as_ref(), Some(&image));
-    assert!(read.logo.is_none() && read.video_url.is_none());
+    assert!(read.logo.is_none() && bg.video_url.is_none());
     assert!(read.posts.is_empty() && read.banners[0].url.is_empty());
     assert!(cached(&temp.0, LauncherGame::StarRail).is_none());
     fs::write(image, b"bad image")?;
     let read = cached(&temp.0, game).unwrap();
-    assert!(read.background.is_none() && read.banners.is_empty() && read.icons.is_empty());
+    assert!(read.backgrounds.is_empty() && read.banners.is_empty() && read.icons.is_empty());
     Ok(())
 }
 
@@ -153,22 +200,17 @@ fn interrupted_download_preserves_previous_file() -> Result<()> {
 fn cached_video_is_scoped_to_game_and_url() -> Result<()> {
     let temp = Temp::new()?;
     let game = LauncherGame::Zenless;
-    let root = temp.0.join("feed").join(game.key());
+    let root = temp.0.join("official-feed").join(game.key());
     fs::create_dir_all(&root)?;
-    let mut feed = Feed {
-        video_url: Some(VIDEO.into()),
-        ..Default::default()
-    };
     let path = media_path(&root, VIDEO, true).unwrap();
     fs::write(&path, b"<html>error</html>")?;
-    assert!(cached_video(&temp.0, game, &feed).is_none());
+    assert!(cached_video(&temp.0, game, VIDEO).is_none());
     let mut data = [0u8; 128];
     data[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
     fs::write(&path, data)?;
-    assert_eq!(video(&temp.0, game, &feed)?, path);
-    assert!(cached_video(&temp.0, LauncherGame::StarRail, &feed).is_none());
-    feed.video_url = Some(format!("{VIDEO}?new"));
-    assert!(cached_video(&temp.0, game, &feed).is_none());
+    assert_eq!(video(&temp.0, game, VIDEO)?, path);
+    assert!(cached_video(&temp.0, LauncherGame::StarRail, VIDEO).is_none());
+    assert!(cached_video(&temp.0, game, &format!("{VIDEO}?new")).is_none());
     Ok(())
 }
 
@@ -202,16 +244,17 @@ fn official_feeds() -> Result<()> {
     assert!(err.to_string().contains("过大") && bytes.len() <= 1);
     for game in LauncherGame::ALL {
         let feed = refresh(&temp.0, game)?;
+        let bg = feed.background(None, true).unwrap();
         println!(
-            "{} banners={} posts={} theme={} video={:?}",
+            "{} banners={} posts={} backgrounds={} video={:?}",
             game.title(),
             feed.banners.len(),
             feed.posts.len(),
-            feed.theme.is_some(),
-            feed.video_url
+            feed.backgrounds.len(),
+            bg.video_url
         );
-        assert!(feed.background.is_some() && feed.logo.is_some());
-        if let Some(theme) = &feed.theme {
+        assert!(feed.logo.is_some());
+        if let Some(theme) = &bg.theme {
             let overlay = crate::art::Overlay::load(theme)?;
             assert!(overlay.bounds.iter().all(|x| (0.0..=1.0).contains(x)));
         }
@@ -226,12 +269,18 @@ fn official_feeds() -> Result<()> {
             );
         }
         assert_eq!(feed.releases.len(), LauncherGame::ALL.len());
-        assert!(cached_video(&temp.0, game, &feed).is_none());
+        for url in feed
+            .backgrounds
+            .iter()
+            .filter_map(|b| b.video_url.as_deref())
+        {
+            assert!(cached_video(&temp.0, game, url).is_none());
+        }
         let offline = cached(&temp.0, game).unwrap();
         assert_eq!(offline.posts.len(), feed.posts.len());
         assert_eq!(offline.banners.len(), feed.banners.len());
-        assert_eq!(offline.background, feed.background);
-        assert_eq!(offline.video_url, feed.video_url);
+        assert_eq!(offline.backgrounds.len(), feed.backgrounds.len());
+        assert_eq!(offline.background(None, true).unwrap().key(), bg.key());
     }
     Ok(())
 }
@@ -243,12 +292,18 @@ fn official_video() -> Result<()> {
     let temp = Temp::new()?;
     let game = LauncherGame::Genshin;
     let feed = refresh(&temp.0, game)?;
-    let path = video(&temp.0, game, &feed)?;
+    let url = feed
+        .background(None, true)
+        .unwrap()
+        .video_url
+        .as_deref()
+        .unwrap();
+    let path = video(&temp.0, game, url)?;
     println!(
         "{} video bytes={}",
         game.title(),
         fs::metadata(&path)?.len()
     );
-    assert_eq!(cached_video(&temp.0, game, &feed), Some(path));
+    assert_eq!(cached_video(&temp.0, game, url), Some(path));
     Ok(())
 }

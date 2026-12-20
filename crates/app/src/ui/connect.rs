@@ -327,7 +327,7 @@ impl Ninix {
         ensure!(!self.signing_in, "官方窗口已打开，请切换到该窗口继续");
         self.battle.close_records();
         let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
-        let dir = self.lib.dir.join("OfficialWeb");
+        let dir = self.lib.cache.join("webview2/login");
         let epoch = self.battle.account_epoch();
         let task = std::thread::Builder::new()
             .name("official-account".into())

@@ -286,9 +286,8 @@ impl Ninix {
             && b.session.is_some()
             && b.official.is_none()
             && b.warm.is_none()
-            && crate::login::component_available()
         {
-            b.warm = crate::login::WarmWindow::prepare(self.lib.dir.join("OfficialRecords"));
+            b.warm = crate::login::WarmWindow::prepare();
         }
     }
 
@@ -445,7 +444,7 @@ impl Ninix {
         let warm = b.warm.take();
         b.close_records();
         let session = b.session.clone();
-        let dir = self.lib.dir.join("OfficialRecords");
+        let dir = self.lib.dir.clone();
         let marker = Arc::new(crate::login::WindowSignal::default());
         let active = Arc::downgrade(&marker);
         let pending = active.clone();
@@ -616,7 +615,7 @@ impl Ninix {
         let role = &b.roles[index];
         let id = role.id.clone();
         let names = role.names.clone();
-        let dir = self.lib.dir.join("OfficialRecords");
+        let dir = self.lib.dir.join("credentials");
         let work = cx.background_spawn(async move {
             let device = crate::login::record_device(&dir).ok();
             weak.upgrade().map(|session| {
@@ -676,7 +675,7 @@ impl Ninix {
     }
 
     fn battle_portrait(&self, index: usize, generation: u64, url: String, cx: &mut Cx) {
-        let dir = self.lib.dir.clone();
+        let dir = self.lib.cache.clone();
         let work = cx.background_spawn(async move { portraits::load(&dir, &url) });
         cx.spawn(async move |this, cx| {
             let Some(texture) = work.await else {

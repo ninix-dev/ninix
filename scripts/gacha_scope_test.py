@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 import time
@@ -26,9 +27,9 @@ def main():
     shots = root / 'screens'
     games = [dict(name=name, path=str(root / str(i) / 'missing.exe'), seconds=0, last_played=None)
              for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
-    library = root / 'library.json'
-    library.write_text(json.dumps(dict(games=games, selected=0, accounts=[], wallpaper=None)))
-    (root / 'appearance.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
+
+    storage.seed(root, dict(games=games, selected=0, accounts=[], wallpaper=None))
+    (storage.data(root) / 'settings.json').write_text(json.dumps(dict(offline=True, theme='Furina', modes={})))
     multi = root / 'draws.json'
     multi.write_text(json.dumps(dict(hk4e=[draws('100000001','301',11,'月光'),draws('200000002','301',21,'清风')],
                                      hkrpg=[draws('100000001','11',16,'星光')])))
@@ -60,8 +61,8 @@ def main():
         shot(hwnd, 'back')
 
     run(SimpleNamespace(**opts, open=[str(multi)], steps=[switch]))
-    data = json.loads(library.read_text('utf8'))
-    selected = json.loads((root / 'gacha-selection.json').read_text('utf8'))
+    data = storage.read(root)
+    selected = json.loads((storage.data(root) / 'gacha-selection.json').read_text('utf8'))
     assert len(data['accounts']) == 3 and sorted(len(a['records']) for a in data['accounts']) == [11,16,21]
     assert selected['uids']['genshin'] == '200000002', selected
     assert selected['uids']['star_rail'] == '100000001', selected
@@ -81,16 +82,16 @@ def main():
                                                           lambda _,h: shot(h, 'rail-again')]))
     assert difference('second', 'imported') < .35
     assert difference('rail', 'rail-again') < .35
-    assert json.loads((root / 'gacha-selection.json').read_text('utf8')) == selected
-    assert len(json.loads(library.read_text('utf8'))['accounts']) == 4
+    assert json.loads((storage.data(root) / 'gacha-selection.json').read_text('utf8')) == selected
+    assert len(storage.read(root)['accounts']) == 4
     # 只移除已登记的游戏，保留抽卡记录，在小窗口中测试手动切换游戏。
-    data = json.loads(library.read_text('utf8'))
+    data = storage.read(root)
     data['games'], data['selected'] = [], 0
-    library.write_text(json.dumps(data))
+    storage.seed(root, data)
     opts['client'] = (960,620)
     run(SimpleNamespace(**opts, open=[], steps=['@gacha',lambda _,h: shot(h,'no-install'),
                                                 '220,136',lambda _,h: shot(h,'manual-rail')]))
-    state = json.loads((root / 'gacha-selection.json').read_text('utf8'))
+    state = json.loads((storage.data(root) / 'gacha-selection.json').read_text('utf8'))
     assert state['manual_game'] == 'star_rail' and state['uids'] == selected['uids'], state
     print('Three games, two UIDs, overlapping record IDs, empty game and independent restoration passed')
 

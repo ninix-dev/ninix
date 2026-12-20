@@ -1,0 +1,146 @@
+"""Exercise first run and portable storage in an isolated, offline release copy."""
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+from workspace import copy_probe
+from window_test import choose, window_for, capture, click, user, toolbar, resize_client
+import storage_fixture as storage
+
+
+def wait(check, seconds=12):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if value := check():
+            return value
+        time.sleep(.1)
+    raise AssertionError(f'Timeout waiting for {check}')
+
+
+@contextmanager
+def session(root, *files):
+    env = os.environ.copy()
+    env.pop('NINIX_DATA_DIR', None)
+    proc = subprocess.Popen([root / 'Ninix.exe', *files], env=env, cwd=root)
+    try:
+        hwnd = wait(lambda: window_for(proc))
+        time.sleep(1)
+        yield proc, hwnd
+    finally:
+        if proc.poll() is None and (hwnd := window_for(proc)):
+            user.PostMessageW(hwnd, 0x10, 0, 0)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait()
+        assert proc.returncode == 0, proc.returncode
+
+
+def mock_dialog_build(root):
+    """Return the test path directly when third-party dialogs replace the native file picker."""
+    source = copy_probe(Path.cwd(), root)
+    view = source / 'crates/app/src/ui/storage.rs'
+    code = view.read_text(encoding='utf-8')
+    start = code.index('let receiver = cx.prompt_for_paths(paths(')
+    end = code.index('cx.spawn(', start)
+    view.write_text(code[:start] + """
+        let path = self.lib.dir.with_file_name("fixture-path");
+        let selected = std::path::PathBuf::from(std::fs::read_to_string(path)?);
+        let receiver = std::future::ready(
+            Ok::<_,()>(Ok::<_,()>(Some(vec![selected]))));
+        """ + code[end:], encoding='utf-8')
+    target = Path('target/shell-probe-build').resolve()
+    subprocess.run(['cargo', 'build', '--release', '--locked', '--offline', '-p', 'ninix',
+                    '--target-dir', target], cwd=source, check=True)
+    return target / 'release/ninix.exe'
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--mock-dialogs', action='store_true')
+    parser.add_argument('--portable-only', action='store_true')
+    args = parser.parse_args()
+    root = Path(tempfile.mkdtemp(prefix='storage-qa-', dir=Path('target').resolve()))
+    print('Profile', root, flush=True)
+    shutil.copyfile(mock_dialog_build(root) if args.mock_dialogs else args.exe, root / 'Ninix.exe')
+
+    def select(proc, hwnd, x, path):
+        if args.mock_dialogs:
+            (root / 'fixture-path').write_text(str(path), encoding='utf-8')
+        click(hwnd, x, 580)
+        if not args.mock_dialogs:
+            choose(proc, path)
+        time.sleep(.45)
+
+    (storage.data(root) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
+    legacy = storage.data(root) / 'library.json'
+    legacy.write_bytes(b'legacy fixture')
+    sample = Path('samples/demo.json').resolve()
+    with session(root, sample) as (proc, first):
+        screen = capture(first)
+        screen.save(root / 'first.png')
+        assert screen.width < 900
+        click(first, screen.width - 80, screen.height - 45)
+        wait(lambda: (root / 'config.ini').exists())
+        wait(lambda: not user.IsWindow(first))
+        hwnd = wait(lambda: window_for(proc))
+        time.sleep(1.5)
+        capture(hwnd).save(root / 'imported.png')
+        assert sum(len(a['records']) for a in storage.read(root)['accounts']) == 882
+        assert legacy.read_bytes() == b'legacy fixture'
+        assert 'data-dir=.' in (root / 'config.ini').read_text()
+
+    def settings(hwnd):
+        resize_client(hwnd, 1184, 720)
+        time.sleep(.9)
+        click(hwnd, *toolbar(hwnd, 'settings'))
+        user.PostMessageW(hwnd, 0x200, 0, (520 << 16) | 360)
+        time.sleep(.7)
+
+    backups = storage.data(root) / 'backups'
+    with session(root, sample) as (proc, hwnd):
+        settings(hwnd)
+        capture(hwnd).save(root / 'settings.png')
+        assert sum(len(a['records']) for a in storage.read(root)['accounts']) == 882
+        click(hwnd, 185, 580)
+        backup = wait(lambda: next(backups.glob('*.db'), None))
+        time.sleep(.4)
+
+    if args.portable_only:
+        print('First run, restart, import and database backup passed')
+        return
+
+    with session(root, Path('samples/beyond.json').resolve()) as (proc, hwnd):
+        settings(hwnd)
+        assert storage.odes(root) == 6
+        select(proc, hwnd, 290, backup)
+        capture(hwnd).save(root / 'restore.png')
+        click(hwnd, 1060, 605)
+        proc.wait(timeout=5)
+        assert storage.odes(root) == 0 and len(list(backups.glob('*.db'))) == 2
+
+    target = root / '新位置'
+    target.mkdir()
+    with session(root) as (proc, hwnd):
+        settings(hwnd)
+        select(proc, hwnd, 410, target)
+        capture(hwnd).save(root / 'move.png')
+        click(hwnd, 1060, 605)
+        proc.wait(timeout=5)
+    with session(root) as (_, hwnd):
+        assert str(target) in (root / 'config.ini').read_text(encoding='utf-8')
+        assert storage.read(root) == storage.read(target)
+        assert not (storage.data(target) / 'library.json').exists()
+        assert legacy.read_bytes() == b'legacy fixture'
+    print('Portable profile checks passed')
+
+
+if __name__ == '__main__':
+    main()

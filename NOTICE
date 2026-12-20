@@ -7,15 +7,15 @@ Ninix 0.1.0
 部分图标来自 Lucide 和 Feather，随附的 LICENSE-LUCIDE 保留其许可和版权声明。
 源码中的对应文件位于 crates/app/assets/icons 目录。SDK 和其他依赖的许可随各自源码提供。
 
-米游社战绩组件使用 Starward 0.19.6 的 BBSWebBridgeWindow、WindowBase 和应用清单，
-并在 records/DeviceFp 中适配了 Starward.Core 的 Android 设备配置和注册请求。
+米游社战绩窗口的布局和交互参考 Starward 0.19.6 的 BBSWebBridgeWindow 与 WindowBase。
+crates/app/src/login/device/ 以 Rust 适配了 Starward.Core 的 Android 设备模板和注册请求。
 游戏安装组件基于 Starward 0.19.6 的 Starward.Core 与 GameInstall 分块安装和热更新步骤。
 Ninix 自行实现任务调度、界面、权限和路径检查，不启用跨目录硬链接或插件命令。
-构建时使用的原始压缩包随源码提供，适配过程见 scripts/build_installer.py。
-7-Zip 动态库及源码见 https://www.7-zip.org/ ，SharpSevenZip 等依赖见 THIRD-PARTY.txt。
+安装进程由 Rust 实现，使用 zip、sevenz-rust2 和 Zstandard 解压资源。依赖及许可见 THIRD-PARTY.txt。
+HDIFF13 读取逻辑参考 HDiffPatch 文件格式 https://github.com/sisong/HDiffPatch 。
 《原神》过场动画管理参考 Starward 0.19.6 的 CutsceneInfo、CutsceneManageStep 和 Sophon.proto，
 在 Rust 中实现资源清单匹配与分块下载。中文任务清单来自 starward-static.scighost.com。
-Copyright (c) 2023 Scighost，MIT 许可全文见 records/LICENSE-Starward。
+Copyright (c) 2023 Scighost，MIT 许可全文见 LICENSE-Starward。
 https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward
 https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward.Core/DeviceFp
 https://github.com/Scighost/Starward/tree/7970990a251f7dfffe3920204dda12beaa3dbf5e/src/Starward.GameInstall

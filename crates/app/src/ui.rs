@@ -1,3 +1,4 @@
+use crate::store::GameExt as _;
 use crate::{Action, Counter, Menu, Ninix, Page, Pick};
 use gpui::{
     AnimationExt, Background, Context, Div, FontWeight, IntoElement, ObjectFit, Stateful, Svg,
@@ -16,6 +17,7 @@ mod home;
 pub(crate) mod ledger;
 pub(crate) mod motion;
 mod navigation;
+pub(crate) mod storage;
 mod switcher;
 mod tools;
 pub(crate) mod wish;

@@ -261,6 +261,15 @@ impl Dialog {
                                 .child(modes),
                         )
                         .child(space())
+                        .when(game.product().is_some(), |s| {
+                            s.child(button(
+                                cx,
+                                Action::Go(Page::Background),
+                                "layout-grid",
+                                "官方背景",
+                                false,
+                            ))
+                        })
                         .child(button(
                             cx,
                             Action::Pick(Pick::Wallpaper),

@@ -22,7 +22,7 @@ const RETRY: Duration = Duration::from_secs(30);
 fn cache_path(root: &Path, url: &str) -> PathBuf {
     let mut hash = DefaultHasher::new();
     url.hash(&mut hash);
-    root.join("RecordAvatars")
+    root.join("record-avatars")
         .join(format!("{:016x}.png", hash.finish()))
 }
 
@@ -214,7 +214,7 @@ mod tests {
         assert!(cached(&root, url, || None).is_some());
         assert!(read(&path).is_some_and(|(_, fresh)| !fresh));
         fs::remove_file(path)?;
-        fs::remove_dir(root.join("RecordAvatars"))?;
+        fs::remove_dir(root.join("record-avatars"))?;
         fs::remove_dir(root)?;
         Ok(())
     }

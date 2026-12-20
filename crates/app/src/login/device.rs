@@ -2,7 +2,10 @@
 use super::*;
 use ninix_hoyo_sdk::records::Device;
 use serde_json::Value;
-use std::{path::PathBuf, process::Stdio, time::Instant};
+use std::{path::PathBuf, time::Instant};
+
+mod profile;
+use profile::generate as new_profile;
 
 struct Cached {
     path: PathBuf,
@@ -11,15 +14,6 @@ struct Cached {
 }
 
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-
-fn new_profile() -> Result<Value> {
-    let output = winui::command()?
-        .arg("--device-profile")
-        .stdin(Stdio::null())
-        .output()?;
-    ensure!(output.status.success(), "无法初始化战绩设备");
-    Ok(serde_json::from_slice(&output.stdout)?)
-}
 
 fn register(body: &[u8]) -> Result<Vec<u8>> {
     let client = crate::feed::http::Client::new(Instant::now() + Duration::from_secs(8))?;
@@ -110,10 +104,6 @@ fn refresh(
 
 // 首次查询串行更新，成功后本次运行复用。失败时保留可用设备，下次查询按退避时间重试。
 pub(crate) fn get(dir: &Path) -> Result<Device> {
-    get_or_create(dir, new_profile)
-}
-
-pub(super) fn get_or_create(dir: &Path, create: impl FnOnce() -> Result<Value>) -> Result<Device> {
     let path = dir.join("record-device.bin");
     let mut cache = CACHE.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(entry) = &*cache
@@ -123,7 +113,7 @@ pub(super) fn get_or_create(dir: &Path, create: impl FnOnce() -> Result<Value>) 
         return entry.device.clone().context("战绩设备注册暂不可用");
     }
     std::fs::create_dir_all(dir)?;
-    let result = refresh(&path, create, register);
+    let result = refresh(&path, new_profile, register);
     *cache = Some(Cached {
         path,
         device: result.as_ref().ok().map(|(device, _)| device.clone()),
@@ -139,16 +129,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    #[ignore = "需要已发布的 Release 战绩组件。仅向官网注册一份临时战绩设备，不使用登录会话"]
-    fn component_profile_registers_with_official_service() -> Result<()> {
-        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/release/records/Ninix.Records.exe");
-        let output = std::process::Command::new(helper)
-            .arg("--device-profile")
-            .stdin(Stdio::null())
-            .output()?;
-        ensure!(output.status.success());
-        let profile: Value = serde_json::from_slice(&output.stdout)?;
+    #[ignore = "仅向官网注册一份临时战绩设备，不使用登录会话"]
+    fn profile_registers_with_official_service() -> Result<()> {
+        let profile = new_profile()?;
         let original = extract(&profile)?;
         let file =
             std::env::temp_dir().join(format!("record-test-{:?}.bin", windows::core::GUID::new()?));

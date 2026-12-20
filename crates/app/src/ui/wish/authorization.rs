@@ -2,7 +2,7 @@ use super::*;
 use crate::vault;
 use std::{collections::HashMap, path::Path};
 
-const FILE: &str = "gacha-authorization.bin";
+const FILE: &str = "credentials/gacha-authorization.bin";
 
 // 只保存经筛选的官方查询参数，按游戏和服务端响应确认的 UID 归档。
 // 授权内容不得出现在调试输出或错误信息中。
@@ -304,7 +304,12 @@ impl Ninix {
         {
             "已是最新记录".to_owned()
         } else {
-            self.merge_gacha(accounts, true, cx)?
+            anyhow::ensure!(
+                accounts.len() == 1 && game == self.gacha_game(),
+                "更新的游戏与当前游戏不符"
+            );
+            let update = self.lib.db.merge_gacha(accounts)?;
+            self.apply_gacha(update, true, cx)?
         };
         if let Some(grant) = grant
             && Grants::update(&self.lib.dir, game, &uid, Some(grant.expose_for_storage())).is_err()
@@ -325,6 +330,7 @@ impl Ninix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn encrypted_grants_are_scoped_and_can_be_revoked_individually() -> Result<()> {
@@ -350,6 +356,7 @@ mod tests {
         Grants::update(&dir, GameId::Genshin, "202", None)?;
         Grants::update(&dir, GameId::StarRail, "101", None)?;
         assert!(!path.exists());
+        fs::remove_dir(dir.join("credentials"))?;
         fs::remove_dir(dir)?;
         Ok(())
     }

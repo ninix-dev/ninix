@@ -4,6 +4,7 @@ Windows 桌面缩放设为 100%，并留出 1280 × 720 的客户区。
 无需安装游戏或登录真实账号，测试不访问剪贴板，也不点击游戏启动区。
 """
 from pathlib import Path
+import storage_fixture as storage
 from tempfile import mkdtemp
 from types import SimpleNamespace
 import argparse
@@ -80,7 +81,7 @@ def check_prompt(exe, profile):
         box = (392, 226, 882, 489)
         assert not ImageChops.difference(first.crop(box), second.crop(box)).getbbox()
         assert max(ImageStat.Stat(ImageChops.difference(first.crop(box), last.crop(box))).mean) > 3
-    assert not (profile / 'miyoushe.bin').exists() and not (profile / 'OfficialWeb').exists()
+    assert not (storage.data(profile) / 'credentials/miyoushe.bin').exists() and not (profile / 'cache/webview2/login').exists()
 
 
 def main():
@@ -97,8 +98,8 @@ def main():
     games = [dict(name=name, path=str(profile / str(i) / 'missing.exe'), seconds=0, last_played=None)
              for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
     library = dict(games=games, selected=0, accounts=[], wallpaper=None)
-    (profile / 'library.json').write_text(json.dumps(library), encoding='utf-8')
-    (profile / 'appearance.json').write_text(
+    storage.seed(profile, library)
+    (storage.data(profile) / 'settings.json').write_text(
         json.dumps(dict(offline=True, modes={}, theme=args.theme)), encoding='utf-8')
     check_prompt(args.exe, profile)
     source = profile / '0' / 'ScreenShot'
@@ -128,8 +129,8 @@ def main():
                      '@menu','114,160','media',
                      '@settings','delay=.4','settings'])
     check_picker(shots / 'settings.png', args.theme)
-    assert not (profile/'OfficialRecords').exists()
-    assert json.loads((profile/'appearance.json').read_text('utf8'))['records_collapsed'] is False
+    assert not (profile/'cache/webview2/records').exists()
+    assert json.loads((storage.data(profile) / 'settings.json').read_text('utf8'))['records_collapsed'] is False
     changed('welcome','collapsed',box=(100,68,332,480))
     # 离线时右侧只有离线标记和空状态，分别检查选中项与内容区。
     changed('expanded','native-abyss',box=(93,222,332,260))
@@ -170,11 +171,10 @@ def main():
         with Image.open(path) as converted:
             assert converted.format == 'PNG'
             converted.verify()
-    data = json.loads((profile / 'library.json').read_text('utf-8'))
+    data = storage.read(profile)
     assert len(data['accounts']) == 3 and sum(len(a['records']) for a in data['accounts']) == 882
-    archive = json.loads((profile / 'beyond.json').read_text('utf-8'))
-    assert len(archive['hk4e'+'_ugc'][0]['list']) == 6
-    assert not (profile / 'OfficialWeb').exists()
+    assert storage.odes(profile) == 6
+    assert not (profile / 'cache/webview2/login').exists()
     print('Page checks passed. Captures:', shots)
 
 

@@ -1,0 +1,238 @@
+//! Windows 游戏安装进程。只从父进程的管道接收一个请求，不启动游戏或插件。
+mod api;
+mod assets;
+mod disk;
+mod hdiff;
+mod hot;
+mod network;
+mod packages;
+mod sophon;
+
+use anyhow::{Context, Result, bail, ensure};
+use network::Run;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Info,
+    Install,
+    Update,
+    Pre,
+    Hot,
+}
+
+#[derive(Deserialize)]
+struct Request {
+    op: Op,
+    biz: String,
+    audio: u8,
+    fresh: bool,
+    target: String,
+    path: PathBuf,
+}
+
+impl Request {
+    fn validate(&self) -> Result<&'static str> {
+        let exe = match self.biz.as_str() {
+            "hk4e_cn" => "YuanShen.exe",
+            "hk4e_global" => "GenshinImpact.exe",
+            "hkrpg_cn" | "hkrpg_global" => "StarRail.exe",
+            "nap_cn" | "nap_global" => "ZenlessZoneZero.exe",
+            "bh3_cn" | "bh3_global" => "BH3.exe",
+            "hyg_cn" | "hyg_global" => "PetitPlanet.exe",
+            "abc_cn" | "abc_global" => "NexusAnima.exe",
+            _ => bail!("不支持此游戏或渠道"),
+        };
+        if self.fresh {
+            ensure!(
+                matches!(self.op, Op::Info | Op::Install),
+                "此游戏不支持该任务"
+            );
+            if self.biz.starts_with("bh3_") {
+                ensure!(self.audio == 0, "崩坏3 使用游戏内置语音");
+            } else {
+                ensure!((1..=15).contains(&self.audio), "请至少选择一种语音");
+            }
+        } else {
+            ensure!(
+                self.op != Op::Install && (self.op != Op::Hot || self.biz.starts_with("hk4e_")),
+                "此游戏不支持该任务"
+            );
+        }
+        Ok(exe)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn execute(r: Request, run: Run) -> Result<Value> {
+    let exe = r.validate()?;
+    let root = disk::root(&r.path)?;
+    let executable = root.join(exe);
+    let signature = format!("{}/{}", r.biz, r.audio);
+    let marker = root.join(".ninix-install");
+    let resume = disk::small_text(&marker)?.as_deref() == Some(&signature);
+    let mut ini = disk::Ini::load(&root)?;
+    if r.fresh {
+        ensure!(
+            !root.exists()
+                || root.read_dir()?.next().is_none()
+                || (resume && ini.get("game_version").is_empty()),
+            "目标目录非空，请换个位置或添加已安装游戏"
+        );
+        ini.set("game_biz", &r.biz)?;
+        ini.set("channel", "1")?;
+        ini.set("sub_channel", "1")?;
+    } else {
+        ensure!(
+            executable.is_file()
+                && ini.get("game_biz") == r.biz
+                && ini.get("channel") == "1"
+                && ini.get("sub_channel") == "1"
+                && api::version(ini.get("game_version")).is_ok(),
+            "请检查游戏目录、官服渠道和 config.ini 中的版本与区服"
+        );
+    }
+    let game = api::Game::get(&run, &r, &mut ini, exe)?;
+    let latest = game.latest()?;
+    let local = ini.get("game_version").to_owned();
+    let pre = game.pre(&local)?;
+    let prefs = api::Selection::read(&root, &game.config, &r)?;
+    let audio = prefs.audio;
+    let key = format!("{local},{pre},{}", api::audio_label(audio));
+    let cached = !pre.is_empty() && ini.get("predownload") == key;
+    let free = disk::free(&root)?;
+    let mut build = None;
+    let (bytes, disk) = if r.fresh {
+        let main = game.build(&run, false, false, None)?;
+        let size = prefs.size(game.branch(false), &main)?;
+        build = Some(main);
+        size
+    } else {
+        (0, 0)
+    };
+    if r.op == Op::Info {
+        return Ok(
+            json!({"kind":"info","latest":latest,"local":local,"pre":pre,"resume":resume,"cached":cached,
+          "bytes":bytes,"disk":disk,"free":free,"audio":audio}),
+        );
+    }
+    ensure!(
+        !r.target.is_empty()
+            && r.target == if r.op == Op::Pre { pre } else { latest }
+            && (!matches!(r.op, Op::Pre | Op::Hot) || local == latest)
+            && (r.op != Op::Update || local != latest),
+        "可用版本已变化，请重新检查"
+    );
+    ensure!(
+        free.saturating_sub(256 << 20) >= if resume { 0 } else { disk } && free >= 256 << 20,
+        "可用磁盘空间不足"
+    );
+    run.check()?;
+    let _lease = disk::lock(&root, exe, &run)?;
+    ensure!(
+        ini.unchanged(&root)? && (r.fresh || executable.is_file()),
+        "游戏目录已变化，请重新检查"
+    );
+    if r.fresh {
+        if resume {
+            ensure!(
+                disk::small_text(&marker)?.as_deref() == Some(&signature),
+                "下载任务已变化"
+            );
+        } else {
+            for item in root.read_dir()? {
+                ensure!(item?.file_name() == ".ninix-lock", "游戏目录不再为空");
+            }
+            disk::commit(&marker, signature.as_bytes(), &run)?;
+        }
+        prefs.save(&root, &game.config, &run)?;
+    }
+    match r.op {
+        Op::Info => unreachable!(),
+        Op::Hot => hot::update(&root, &game, &run)?,
+        Op::Pre => {
+            assets::predownload(&root, &game, &prefs, &local, &run)?;
+            ini.set("predownload", &key)?;
+        }
+        Op::Update | Op::Install => {
+            assets::install(&root, &game, &prefs, &local, build, &run)?;
+            packages::install(&root, &game, &mut ini, &run)?;
+            ini.remove("predownload");
+            ini.set("game_version", latest)?;
+        }
+    }
+    run.check()?;
+    if r.op != Op::Hot {
+        ensure!(
+            executable.is_file() && ini.get("game_version") == latest,
+            "游戏文件不完整，请重试"
+        );
+        ini.save(&root, &run)?;
+    }
+    if r.fresh {
+        let _ = std::fs::remove_file(marker);
+    }
+    Ok(json!({"kind":"done","executable":executable}))
+}
+
+fn send(msg: &Value) -> io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let mut out = io::stdout().lock();
+    writeln!(out, "{msg}")?;
+    out.flush()
+}
+
+fn receive(cancel: Arc<AtomicBool>) -> Result<Value> {
+    use std::io::Read;
+    let mut line = String::new();
+    io::stdin().lock().take(131073).read_line(&mut line)?;
+    ensure!(line.len() <= 131072, "安装任务过长");
+    let request: Request = serde_json::from_str(&line).context("安装任务无效")?;
+    let stop = cancel.clone();
+    let info = request.op == Op::Info;
+    std::thread::spawn(move || {
+        let mut input = String::new();
+        let _ = io::stdin().lock().take(64).read_line(&mut input);
+        if input.trim() == "pause" || !info {
+            stop.store(true, Ordering::Release);
+        }
+    });
+    execute(request, Run::new(cancel)?)
+}
+
+fn main() -> ExitCode {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let reply = match receive(cancel.clone()) {
+        Ok(msg) => msg,
+        Err(_) if cancel.load(Ordering::Acquire) => json!({"kind":"paused"}),
+        Err(e) => {
+            let message = if e
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+            {
+                "目录没有写入权限，请选择其他位置".to_string()
+            } else {
+                format!("{e:#}")
+            };
+            let _ = send(&json!({"kind":"error","message":message}));
+            return ExitCode::FAILURE;
+        }
+    };
+    let _ = send(&reply);
+    ExitCode::SUCCESS
+}

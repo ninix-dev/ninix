@@ -7,7 +7,7 @@ import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT = ROOT / 'target/release/installer/Ninix.Install.exe'
+DEFAULT = ROOT / 'target/release/ninix-install.exe'
 
 
 def request(exe, data, pause=False):
@@ -35,7 +35,7 @@ def request(exe, data, pause=False):
                         assert started and msg['kind'] == 'paused', msg
                     assert proc.wait(10) == int(msg['kind'] == 'error'), msg
                     return msg
-                if pause and not started and msg['step'] == 'Downloading':
+                if pause and not started and msg['step'] == 'Downloading' and msg['finished'] > 0:
                     assert msg['total'] > 0
                     started = True
                     stop()
@@ -54,7 +54,7 @@ def request(exe, data, pause=False):
 def test(args, base):
     folder = base / '游戏'
     folder.mkdir()
-    data = dict(path=str(folder), cache=str(base/'cache'), fresh=True, audio=1,
+    data = dict(path=str(folder), fresh=True, audio=1,
                 op='info', biz='hk4e_cn', target='')
 
     def query(**changes):
@@ -70,6 +70,7 @@ def test(args, base):
     if not args.online and not args.transfer:
         return
     data['path'] = str(base / 'empty')
+    candidates = []
     for biz in ['hk4e_cn', 'hk4e_global', 'hkrpg_cn', 'hkrpg_global', 'nap_cn', 'nap_global',
                 'bh3_cn', 'bh3_global', 'hyg_cn', 'hyg_global']:
         audio = 0 if biz.startswith('bh3_') else 1
@@ -88,6 +89,8 @@ def test(args, base):
         assert result['kind'] == 'info' and result['bytes'] > 0 and result['disk'] > 0, result
         assert not Path(data['path']).exists()
         print(biz, result['latest'], result['bytes'], result['disk'], flush=True)
+        if biz.endswith('_cn') and result['free'] >= result['disk'] + (256 << 20):
+            candidates.append((result['disk'], biz, audio, result['latest']))
         if biz == 'hk4e_cn':
             latest = result['latest']
     assert query(biz='bh3_cn', audio=1)['kind'] == 'error'
@@ -111,8 +114,13 @@ def test(args, base):
     assert ini.read_bytes() == before and sentinel.read_text() == 'preserve'
     print('Existing install and stale targets passed, available pre-download', status['pre'] or 'none')
     if args.transfer:
-        for _ in range(2):
-            request(args.exe, {**data, 'op': 'install', 'target': latest}, pause=True)
+        assert candidates, 'No game fits the test drive'
+        _, biz, audio, target = min(candidates)
+        print('Testing verified chunks in a temporary directory', biz, flush=True)
+        for attempt in range(2):
+            if attempt:
+                assert query(biz=biz, audio=audio)['resume']
+            request(args.exe, {**data, 'biz': biz, 'audio': audio, 'op': 'install', 'target': target}, pause=True)
             root = Path(data['path'])
             assert (root/'.ninix-install').is_file() and not (root/'config.ini').exists()
             assert not (root/'.ninix-lock').exists()
