@@ -70,7 +70,7 @@ pub(super) fn open(
         ]
         .iter()
         .all(|key| std::env::var_os(key).is_none_or(|s| s.is_empty())),
-        "检测到 WebView2 环境覆盖设置，请关闭后再打开战绩"
+        WindowHint("检测到 WebView2 环境覆盖设置，请关闭后再打开战绩。")
     );
     let user = bridge::user_info(role);
     let launch = Launch {

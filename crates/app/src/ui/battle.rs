@@ -484,11 +484,8 @@ impl Ninix {
                         }
                     }
                     Ok(Ok(None)) => (),
-                    _ => app.message(
-                        "无法打开米游社官方窗口，请检查 Microsoft Edge WebView2 运行时。",
-                        true,
-                        cx,
-                    ),
+                    Ok(Err(error)) => app.message(crate::login::records_error(&error), true, cx),
+                    Err(_) => app.message("米游社官方窗口异常退出，请重试。", true, cx),
                 }
                 cx.notify();
             });

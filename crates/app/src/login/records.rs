@@ -460,11 +460,9 @@ mod tests {
     #[test]
     #[ignore = "需要 Windows WebView2。仅检查虚构授权的作用域，不导航、不联网"]
     fn records_profiles_isolate_accounts_and_clear_cookies_on_reopen() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!(
-            "ninix-webview-test-{:?}",
-            windows::core::GUID::new()?
-        ));
-        std::fs::create_dir(&dir)?;
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("cache/webview2/records");
+        assert!(!dir.exists());
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         }

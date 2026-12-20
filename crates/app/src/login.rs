@@ -172,14 +172,46 @@ fn record_profile(game: GameId, account: &str) -> String {
     format!("Records-{game:?}-{:016x}", key.finish())
 }
 
+// 只把本地定义的提示交给界面，避免将会话、网页内容和本机路径带进错误消息。
+#[derive(Debug)]
+struct WindowHint(&'static str);
+
+impl std::fmt::Display for WindowHint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+pub(crate) fn records_error(error: &anyhow::Error) -> &'static str {
+    if let Some(hint) = error.downcast_ref::<WindowHint>() {
+        hint.0
+    } else if error.is::<webview2_com::Error>() {
+        "无法初始化米游社窗口，请检查 Microsoft Edge WebView2 运行时。"
+    } else {
+        "无法打开米游社官方窗口，请稍后重试。"
+    }
+}
+
 fn lock_profile(dir: &Path, name: &str) -> Result<File> {
+    // 首次打开或缓存被清理后，必须先创建父目录，才能在 WebView2 启动前取得独占锁。
+    std::fs::create_dir_all(dir).context(WindowHint(
+        "无法创建战绩缓存目录，请检查数据目录的写入权限和可用空间。",
+    ))?;
     File::options()
         .create(true)
         .write(true)
         .truncate(false)
         .share_mode(0)
         .open(dir.join(format!("{name}.lock")))
-        .context("该账号的战绩窗口正在使用中")
+        .map_err(|e| {
+            let error = anyhow::Error::new(e);
+            let hint = if busy(&error) {
+                "该账号的战绩窗口正在使用中，请关闭后重试。"
+            } else {
+                "无法写入战绩缓存，请检查数据目录的写入权限和可用空间。"
+            };
+            error.context(WindowHint(hint))
+        })
 }
 
 fn create_controller(
@@ -647,6 +679,34 @@ fn show_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_records_open_creates_profile_and_keeps_exclusive_lock() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("cache/webview2/records");
+        let name = record_profile(GameId::Genshin, "123");
+        assert!(!dir.exists());
+        let first = lock_profile(&dir, &name)?;
+        let conflict = lock_profile(&dir, &name).unwrap_err();
+        assert!(busy(&conflict));
+        assert!(records_error(&conflict).contains("正在使用中"));
+        drop(first);
+        let _reopened = lock_profile(&dir, &name)?;
+        Ok(())
+    }
+
+    #[test]
+    fn records_directory_failure_is_not_a_busy_window_or_runtime_error() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let blocked = root.path().join("webview2");
+        std::fs::write(&blocked, "keep")?;
+        let error = lock_profile(&blocked.join("records"), "test").unwrap_err();
+        assert!(!busy(&error));
+        assert!(records_error(&error).contains("缓存目录"));
+        assert_eq!(std::fs::read_to_string(&blocked)?, "keep");
+        assert!(!records_error(&anyhow::anyhow!("private")).contains("private"));
+        Ok(())
+    }
 
     // HTTP 200 和 NavigationCompleted 仅代表壳页下载完成。缺少客户端回调时，
     // 原神会永久停在带有占位文本「11」和 rotate-img-loading 的页面。
