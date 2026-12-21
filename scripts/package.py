@@ -70,8 +70,9 @@ def main():
         validate_binary(file)
     bundle = DIST / f'{name}-windows-x64'
     bundle.mkdir(parents=True, exist_ok=True)
-    common = ['README.md', 'docs/usage.md', 'LICENSE', 'NOTICE',
-              'LICENSE-Starward', 'samples/demo.json', 'samples/battle.json', 'samples/beyond.json']
+    common = ['README.md', 'docs/usage.md', 'docs/development.md', 'LICENSE', 'NOTICE',
+              'LICENSE-Starward', 'samples/demo.json', 'samples/battle.json', 'samples/beyond.json',
+              'samples/star-rail.json']
     assets = {ROOT / item: Path(item) for item in common}
     assets[binary] = Path('Ninix.exe')
     assets[installer] = Path(installer.name)
@@ -86,7 +87,7 @@ def main():
     packaged[notice] = Path(notice.name)
     win_zip = archive(bundle.name, packaged)
 
-    source_files = {ROOT / i: Path(i) for i in [*common, '.gitignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']}
+    source_files = {ROOT / i: Path(i) for i in [*common, 'AGENTS.md', '.gitignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']}
     for item in (ROOT / 'crates').rglob('*'):
         if item.is_file() and (item.suffix.lower() in {
             '.toml', '.rs', '.sql', '.rc', '.svg', '.ico', '.jpg', '.js'} or item.name in {'LICENSE-LUCIDE', 'templates.json'}):
