@@ -455,15 +455,19 @@ fn authorize(web: &ICoreWebView2, game: GameId) -> Result<Option<String>> {
         return read_session(web, BINDING);
     };
     let current = Session::parse(&community)?;
-    // 社区已能查角色时，战绩网页所需的整套授权仍可能只在通行证站点。
-    if !records::has_web_grant(&current)
+    // 战绩网页和游戏登录是两项独立授权。社区能打开战绩时，通行证仍可能多授予游戏登录。
+    let missing_web = !records::has_web_grant(&current);
+    let missing_launch = current.launch.is_empty();
+    if (missing_web || missing_launch)
         && let Some(raw) = read_session(web, BINDING)?
     {
         let passport = Session::parse(&raw)?;
+        let adds_launch = missing_launch && !passport.launch.is_empty();
         if passport.id == current.id
             && records::has_web_grant(&passport)
+            && (missing_web || adds_launch)
             && (!has_device(&current.records) || has_device(&passport.records))
-            && (current.launch.is_empty() || !passport.launch.is_empty())
+            && (missing_launch || !passport.launch.is_empty())
         {
             return Ok(Some(raw));
         }

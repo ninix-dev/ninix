@@ -78,7 +78,7 @@ impl Member {
             bindings: Vec::new(),
             records: session.records,
             launch: session.launch,
-            enabled: false,
+            enabled: true,
         })
     }
 
@@ -89,6 +89,9 @@ impl Member {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Book {
+    // 旧版在没有游戏会话时强制写入 false，用户当时无法操作开关。
+    #[serde(default)]
+    version: u8,
     current: Option<usize>,
     members: Vec<Member>,
 }
@@ -101,6 +104,7 @@ impl Book {
     fn commit(&mut self, dir: &Path, change: impl FnOnce(&mut Book) -> Result<()>) -> Result<()> {
         let mut next = self.clone();
         change(&mut next)?;
+        next.version = 1;
         let target = dir.join(FILE);
         if next.members.is_empty() {
             vault::clear(&target)?;
@@ -138,7 +142,6 @@ impl Book {
     fn toggle(&mut self) -> Result<()> {
         let i = self.current.context("请先登录")?;
         let member = &mut self.members[i];
-        ensure!(!member.launch.is_empty(), "当前账号未授权登录游戏");
         member.enabled = !member.enabled;
         Ok(())
     }
@@ -196,19 +199,21 @@ impl Battle {
         if let Some(mut bytes) = vault::load(&dir.join(FILE))? {
             let stored = serde_json::from_slice(&bytes);
             bytes.fill(0);
-            let book: Book = stored.ok().context("本地登录记录格式无效")?;
+            let mut book: Book = stored.ok().context("本地登录记录格式无效")?;
+            ensure!(book.version <= 1, "本地登录记录版本过高，请更新 Ninix");
             ensure!(
                 book.current.is_none_or(|i| i < book.members.len()),
                 "本地账号索引无效"
             );
-            for member in &book.members {
+            for member in &mut book.members {
                 let parsed = Member::parse(&member.records)?;
                 ensure!(
-                    parsed.id == member.id
-                        && parsed.records == member.records
-                        && (!member.enabled || !member.launch.is_empty()),
+                    parsed.id == member.id && parsed.records == member.records,
                     "本地账号信息不一致"
                 );
+                if book.version == 0 && member.launch.is_empty() {
+                    member.enabled = true;
+                }
             }
             *state.profile.book() = book;
             state.resume_account();
@@ -407,7 +412,8 @@ impl Battle {
     ) -> Result<Option<game_login::Login>> {
         let profile = &self.profile;
         let book = profile.book();
-        let Some(user) = book.current().filter(|u| u.enabled) else {
+        // 开关只表达玩家偏好。只有战绩会话时走普通启动，不能把战绩凭据交给游戏。
+        let Some(user) = book.current().filter(|u| u.enabled && !u.launch.is_empty()) else {
             return Ok(None);
         };
         if !game.is_some_and(|g| game_login::supports(&g.path)) {
@@ -863,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn community_reconnect_keeps_separate_game_authorization() -> Result<()> {
+    fn reconnect_preserves_game_session_and_manual_opt_out() -> Result<()> {
         let dir = temp();
         fs::create_dir(&dir)?;
         let mut b = Battle::default();
@@ -871,6 +877,7 @@ mod tests {
             &dir,
             format!("{FIXTURE}; mid=sample-a; stoken=example-only"),
         )?;
+        assert!(b.profile.book().current().unwrap().enabled);
         b.profile.book().commit(&dir, Book::toggle)?;
         b.attach_session(
             &dir,
@@ -879,7 +886,7 @@ mod tests {
         let restored = Battle::restore(&dir)?;
         let book = restored.profile.book();
         let account = book.current().unwrap();
-        assert!(account.enabled && !account.launch.is_empty());
+        assert!(!account.enabled && !account.launch.is_empty());
         assert!(!account.records.contains("stoken"));
         fs::remove_dir_all(dir)?;
         Ok(())
@@ -946,22 +953,30 @@ mod tests {
     }
 
     #[test]
-    fn device_information_does_not_enable_game_login() -> Result<()> {
+    fn login_preference_is_independent_of_the_game_session() -> Result<()> {
         let dir = temp();
         fs::create_dir(&dir)?;
         Battle::default().attach_session(&dir, FIXTURE.to_owned())?;
         let mut b = Battle::restore(&dir)?;
         let upgraded = format!("{FIXTURE}; DEVICEFP=official-fp; _MHYUUID=official-id");
         b.attach_session(&dir, upgraded)?;
-        let b = Battle::restore(&dir)?;
+        let mut b = Battle::restore(&dir)?;
         assert_eq!(b.profile.book().members.len(), 1);
+        assert!(b.profile.book().current().unwrap().enabled);
         assert!(b.profile.book().current().unwrap().launch.is_empty());
+        let game = Game {
+            path: dir.join("StarRail.exe"),
+            ..Default::default()
+        };
+        assert!(b.game_login(&dir, Some(&game), false)?.is_none());
         let records = b.session.as_deref().unwrap();
         assert!(
             records.contains("DEVICEFP=official-fp") && records.contains("_MHYUUID=official-id")
         );
         let raw = fs::read(dir.join(FILE))?;
         assert!(!raw.windows(9).any(|v| v == b"official-"));
+        b.attach_session(&dir, format!("{FIXTURE}; mid=example; stoken=sample"))?;
+        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -977,8 +992,7 @@ mod tests {
         };
         let full = format!("{FIXTURE}; mid=sample-a; stoken=example-only; other=omitted");
         b.attach_session(&dir, full)?;
-        assert!(b.game_login(&dir, Some(&game), false)?.is_none());
-        b.profile.book().commit(&dir, Book::toggle)?;
+        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
         let mut b = Battle::restore(&dir)?;
         assert!(b.game_login(&dir, Some(&game), false)?.is_some());
         assert!(b.game_login(&dir, Some(&game), true).is_err());
@@ -987,7 +1001,10 @@ mod tests {
         let active = b.profile.active.clone();
         b.attach_session(&dir, FIXTURE.replace("123456789", "56789"))?;
         assert!(!active.load(Ordering::Acquire));
-        assert!(b.profile.book().commit(&dir, Book::toggle).is_err());
+        assert!(b.profile.book().current().unwrap().enabled);
+        b.profile.book().commit(&dir, Book::toggle)?;
+        let b = Battle::restore(&dir)?;
+        assert!(!b.profile.book().current().unwrap().enabled);
         assert!(b.game_login(&dir, Some(&game), false)?.is_none());
         b.profile.book().commit(&dir, Book::forget)?;
         let mut b = Battle::restore(&dir)?;

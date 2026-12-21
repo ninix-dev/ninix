@@ -106,14 +106,18 @@ def main():
         open_card(hwnd, 'switched')
         assert account.read_bytes() != data, 'Switching failed'
         saved = account.read_bytes()
-        # 仅有战绩权限时不展示登录开关，下一账号上移。点账号 ID 下方，避免选回其他账号。
+        # 旧版没有游戏会话时写入的 false 不是手动选择，升级后默认开启。
         toggle = (213, 515, 253, 537)
-        before_toggle = frames['off'].crop(toggle)
-        assert max(ImageStat.Stat(ImageChops.difference(before_toggle, frames['accounts'].crop(toggle))).mean) < 1
-        assert max(ImageStat.Stat(ImageChops.difference(before_toggle, frames['switched'].crop(toggle))).mean) > 10
-        click(hwnd, 224, 502)
-        shot(hwnd, 'limited')
-        assert account.read_bytes() == saved, 'A record-only session was granted launch access'
+        def same_switch(a, b):
+            return max(ImageStat.Stat(ImageChops.difference(frames[a].crop(toggle),
+                                                           frames[b].crop(toggle))).mean) < 1
+        assert same_switch('off', 'accounts')
+        assert same_switch('on', 'switched')
+        click(hwnd, 236, 516)
+        shot(hwnd, 'limited-off')
+        assert same_switch('off', 'limited-off')
+        assert account.read_bytes() != saved
+        saved = account.read_bytes()
         click(hwnd, 364, 362)
         shot(hwnd, 'add')
         assert max(ImageStat.Stat(ImageChops.difference(frames['signed-out'].crop(menu_box),

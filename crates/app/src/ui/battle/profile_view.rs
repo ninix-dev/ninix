@@ -15,6 +15,48 @@ fn control(cx: &Cx, event: Event, glyph: &str, label: &str) -> Stateful<Div> {
         .child(icon(glyph, 17., colors().text))
 }
 
+fn game_login(cx: &Cx, user: &super::profile::Label) -> Stateful<Div> {
+    let on = user.enabled;
+    let switch = row()
+        .w(px(40.))
+        .h(px(20.))
+        .flex_none()
+        .rounded_full()
+        .px(px(4.))
+        .border_1()
+        .border_color(rgba(if on {
+            tint(colors().primary, 0xff)
+        } else {
+            0xffffff98
+        }))
+        .bg(rgba(if on {
+            tint(colors().primary, 0xff)
+        } else {
+            0x0000002a
+        }))
+        .when(on, |s| s.justify_end())
+        .child(div().size(px(13.)).rounded_full().bg(rgb(if on {
+            colors().on_primary()
+        } else {
+            0xeeeeee
+        })));
+    let tip = if user.available {
+        "仅用于原神、星穹铁道和绝区零的国服官服，下次启动时生效"
+    } else {
+        "当前会话只能查询战绩，游戏将普通启动。可点右上角「＋」重新登录。"
+    };
+    press(cx, action(Event::Toggle))
+        .w_full()
+        .h(px(40.))
+        .gap(px(10.))
+        .rounded(px(6.))
+        .bg(rgba(0xffffff0e))
+        .hover(|s| s.bg(rgba(0xffffff1f)))
+        .tooltip(hint(tip))
+        .child(switch)
+        .child(text("使用当前账号登录游戏", 13., colors().text))
+}
+
 impl Battle {
     pub(crate) fn profile_initial(&self, side: f32) -> Div {
         let initial = self.profile.initial();
@@ -81,30 +123,6 @@ impl Ninix {
                         .into_any_element(),
                     None => self.battle.profile_initial(30.).into_any_element(),
                 });
-            let on = user.enabled;
-            let switch = row()
-                .w(px(40.))
-                .h(px(20.))
-                .flex_none()
-                .rounded_full()
-                .px(px(4.))
-                .border_1()
-                .border_color(rgba(if on {
-                    tint(colors().primary, 0xff)
-                } else {
-                    0xffffff98
-                }))
-                .bg(rgba(if on {
-                    tint(colors().primary, 0xff)
-                } else {
-                    0x0000002a
-                }))
-                .when(on, |s| s.justify_end())
-                .child(div().size(px(13.)).rounded_full().bg(rgb(if on {
-                    colors().on_primary()
-                } else {
-                    0xeeeeee
-                })));
             card = card
                 .child(
                     col()
@@ -121,20 +139,7 @@ impl Ninix {
                                 .mb(px(13.)),
                         ),
                 )
-                .when(user.available, |card| {
-                    card.child(
-                        press(cx, action(Event::Toggle))
-                            .w_full()
-                            .h(px(40.))
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .bg(rgba(0xffffff0e))
-                            .hover(|s| s.bg(rgba(0xffffff1f)))
-                            .tooltip(hint("仅限受支持的米哈游国服官服，验证失败将停止启动"))
-                            .child(switch)
-                            .child(text("使用当前账号登录游戏", 13., colors().text)),
-                    )
-                });
+                .child(game_login(cx, user));
         } else {
             card = card.child(strong("选择米游社账号", 14., colors().text).m(px(8.)));
         }

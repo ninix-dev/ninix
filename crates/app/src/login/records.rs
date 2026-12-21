@@ -454,6 +454,17 @@ mod tests {
         set(community, "ltoken_v2", "site-lt")?;
         set(community, "account_mid_v2", "site-mid")?;
         assert!(selected()?.records.contains("cookie_token_v2=community"));
+        // 两边战绩授权均完整时，只有同一账号的通行证能补足游戏登录能力。
+        set(binding, "stoken", "sample-launch")?;
+        set(binding, "account_id_v2", "201")?;
+        assert!(selected()?.launch.is_empty());
+        set(binding, "account_id_v2", "101")?;
+        let upgraded = selected()?;
+        assert!(!upgraded.launch.is_empty());
+        assert!(upgraded.records.contains("cookie_token_v2=passport"));
+        assert!(!upgraded.records.contains("stoken"));
+        set(community, "stoken", "community-launch")?;
+        assert!(selected()?.records.contains("cookie_token_v2=community"));
         Ok(())
     }
 
