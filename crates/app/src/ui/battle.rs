@@ -4,27 +4,20 @@ use super::{Cx, GameId, Ninix, Page};
 use anyhow::{Result, ensure};
 use chrono::Local;
 use gpui::{AppContext as _, RenderImage};
-use model::*;
+use ninix_records::*;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 mod api;
 mod chronicle;
-mod model;
-mod parse;
 mod portraits;
 mod profile;
 mod profile_view;
 mod reports;
+#[cfg(test)]
+mod tests;
 mod toolbox;
 mod view;
 pub(crate) use profile::ProfileEvent;
-
-pub(crate) struct Backup(Vec<Role>);
-impl Backup {
-    pub(crate) fn parse(doc: &serde_json::Value) -> Result<Self> {
-        api::backup_document(doc).map(Self)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
@@ -57,8 +50,6 @@ enum Recovery {
     Official,
     Login,
 }
-
-const NOTE_TTL_SECONDS: i64 = 5 * 60;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Load {
@@ -260,10 +251,8 @@ impl Battle {
         };
     }
 
-    // 接口用 month=0 查询当月汇总。按月份重新选中当月时也应复用同一缓存键。
     fn current_ledger_month(&self) -> Option<u32> {
-        let latest = self.role()?.records.get(&Query::new(self.query.tab))?;
-        latest.months.first().copied()
+        self.role()?.current_month(self.query.tab)
     }
 
     fn ledger_month(&self) -> u32 {
@@ -274,25 +263,8 @@ impl Battle {
     }
 
     fn switch_ledger(&mut self, month: u32, currency: u8) {
-        self.query = Query {
-            tab: self.query.tab,
-            period: if self.session.is_some()
-                && currency == 0
-                && self.current_ledger_month() == Some(month)
-            {
-                0
-            } else {
-                month
-            },
-            currency,
-            page: 1,
-        };
-        if self.is_backup()
-            && let Some(role) = self.role()
-            && !role.records.contains_key(&self.query)
-            && let (_, Some(page)) = role.adjacent_pages(self.query)
-        {
-            self.query.page = page;
+        if let Some(role) = self.role() {
+            self.query = role.ledger_query(self.query.tab, month, currency, self.is_backup());
         }
     }
 }
@@ -523,10 +495,11 @@ impl Ninix {
     }
 
     pub(crate) fn show_battle_backup(&mut self, backup: Backup, cx: &mut Cx) {
-        let count = backup.0.len();
+        let roles = backup.into_roles();
+        let count = roles.len();
         self.battle.cancel_pending();
         self.battle.reset(cx);
-        self.battle.roles = backup.0;
+        self.battle.roles = roles;
         self.enter_page(Page::Battle, cx);
         if self.battle.selected.is_none() {
             self.battle.select_role(0);
@@ -552,7 +525,7 @@ impl Ninix {
                 }
                 b.loading = false;
                 match result {
-                    Ok(roles) => app.show_battle_backup(Backup(roles), cx),
+                    Ok(backup) => app.show_battle_backup(backup, cx),
                     Err(e) => app.message(format!("战绩导入失败 · {e}"), true, cx),
                 }
             });
@@ -587,17 +560,7 @@ impl Ninix {
             }
             key
         };
-        let ttl = if key.tab == Tab::Notes {
-            NOTE_TTL_SECONDS
-        } else {
-            900
-        };
-        if load == Load::Normal
-            && b.role()
-                .and_then(|role| role.records.get(&key))
-                .and_then(|c| c.fetched)
-                .is_some_and(|time| (Local::now() - time).num_seconds() < ttl)
-        {
+        if load == Load::Normal && b.role().is_some_and(|role| role.fresh(key, Local::now())) {
             return;
         }
         let generation = b.generation;
@@ -650,7 +613,7 @@ impl Ninix {
         let work = cx.background_spawn(async move {
             let device = crate::login::record_device(&dir).ok();
             weak.upgrade().map(|session| {
-                api::record(
+                ninix_records::record(
                     &crate::net::Official,
                     device.as_ref(),
                     &session,
@@ -675,17 +638,8 @@ impl Ninix {
                     return;
                 }
                 match result {
-                    Some(Ok(api::Record {
-                        snapshot,
-                        avatar,
-                        names,
-                    })) => {
-                        let role = &mut b.roles[index];
-                        if key.tab == Tab::Overview {
-                            role.names = names;
-                        }
-                        role.records.insert(key, snapshot);
-                        if let Some(url) = avatar
+                    Some(Ok(record)) => {
+                        if let Some(url) = b.roles[index].cache_record(record)
                             && current
                             && !app.media.offline()
                             && app.page == Page::Battle

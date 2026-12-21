@@ -1,4 +1,7 @@
 //! 管理当前游戏的官方内容、本地背景和视频解码器。
+mod transition;
+pub use transition::Outgoing;
+
 use crate::{
     Action, Art, Ninix, Page,
     art::Overlay,
@@ -59,6 +62,8 @@ pub struct Media {
     last_slide: Option<Instant>,
     pub poster: Option<PathBuf>,
     pub frame: Option<gpui::Entity<Art>>,
+    pub outgoing: Option<Outgoing>,
+    pub official: bool,
     pub overlay: Option<Overlay>,
     theme: Option<PathBuf>,
     decoder: video::Decoder,
@@ -267,6 +272,7 @@ impl Ninix {
                             cx.notify();
                         }
                         app.refresh_feed(false, cx);
+                        app.check_preload(cx);
                         // 静态背景下也要在跨日和预计回满后更新便笺文案。
                         let minute = chrono::Utc::now().timestamp() / 60;
                         if minute != last_minute {
@@ -308,11 +314,10 @@ impl Ninix {
     }
     fn reset_scene(&mut self, cx: &mut Context<Self>) {
         self.art_version += 1;
+        self.begin_transition(cx);
         self.stop_player(cx);
         self.media.poster = None;
         self.media.movie = None;
-        self.art
-            .replace(Art::builtin(self.lib.data.selected_game()), cx);
     }
     pub fn toggle_offline(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let mut prefs = self.media.prefs.clone();
@@ -514,6 +519,7 @@ impl Ninix {
     fn apply_scene(&mut self, cx: &mut Context<Self>) {
         let mode = self.mode();
         let game = self.lib.data.launcher_game();
+        self.media.official = mode != Mode::Local && game.is_some();
         let theme = self
             .official_background()
             .filter(|_| mode == Mode::Video)

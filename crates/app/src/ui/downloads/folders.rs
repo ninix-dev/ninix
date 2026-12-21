@@ -134,7 +134,7 @@ impl Picker {
                     .min_w_0()
                     .truncate()
                     .id("directory")
-                    .tooltip(home::hint(label)),
+                    .tooltip(hint(label)),
             )
             .child(button(cx, browse(Browse::Paste), "copy", "粘贴路径", false));
         if !root && self.error.is_none() && !self.loading {

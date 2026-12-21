@@ -1,6 +1,7 @@
 //! 在线战绩的周期列表和报告。两列分别滚动，切换周期时保留列表位置。
 use super::super::*;
-use super::{Battle, Event, model::*};
+use super::{Battle, Event};
+use ninix_records::*;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 fn sheet() -> Div {

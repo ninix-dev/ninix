@@ -220,7 +220,7 @@ pub(super) fn assault(data: &Value, names: &Names) -> Report {
     }
     for (mode, nodes) in [("试炼", list(&data["list"])), ("绝境", hard)] {
         for (index, node) in nodes.iter().take(12).enumerate() {
-            let bosses = join(list(&node["boss"]).iter().take(8).map(hero_name));
+            let bosses = join(list(&node["boss"]).iter().take(8).map(display_name));
             let mut group = Group::new(join([
                 format!("{mode} {}", index + 1),
                 bosses,

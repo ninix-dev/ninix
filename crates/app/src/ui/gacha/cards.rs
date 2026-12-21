@@ -188,10 +188,7 @@ impl Ninix {
             .h(px(26.))
             .gap(px(8.))
             .rounded(px(8.))
-            .tooltip(super::super::home::hint(format!(
-                "{} · 查看分析详情",
-                pool.label
-            )))
+            .tooltip(hint(format!("{} · 查看分析详情", pool.label)))
             .hover(|s| s.bg(rgb(colors().hover)))
             .child(
                 strong(&pool.label, 16., colors().text)
@@ -337,7 +334,7 @@ impl Ninix {
                         )
                         .id(row)
                         .hover(|s| s.bg(rgb(colors().hover)))
-                        .tooltip(super::super::home::hint(format!("{name}  ·  {time}")))
+                        .tooltip(hint(format!("{name}  ·  {time}")))
                     })
                     .collect()
             }),

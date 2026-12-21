@@ -7,12 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 mod folders;
+mod preload;
+mod tasks;
+use tasks::Transfer;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Event {
-    Open,
+    Open(u64),
+    List,
     Install,
-    ShowTask,
     Close,
     Manage(usize),
     DefaultFolder,
@@ -21,9 +24,9 @@ pub(crate) enum Event {
     Region(bool),
     Audio(u8),
     Run(Op),
-    Pause,
-    Resume,
-    Forget,
+    Pause(u64),
+    Resume(u64),
+    Forget(u64),
 }
 
 fn action(event: Event) -> Action {
@@ -79,64 +82,40 @@ pub(crate) struct Downloads {
     focus: Option<gpui::FocusHandle>,
     pub(super) directory: crate::feed::Feed,
     loading_directory: bool,
+    preloads: preload::Preloads,
     folder: Option<folders::Picker>,
-    job: Job,
-    info: Option<Info>,
-    control: Option<Control>,
-    stopping: bool,
-    progress: Option<Progress>,
-    error: Option<String>,
-    completed: Option<String>,
+    draft: Transfer,
+    tasks: Vec<Transfer>,
+    detail: Option<u64>,
+    list: bool,
 }
 
 impl Downloads {
     pub fn open(db: &ninix_storage::Database) -> Result<Self> {
+        let tasks = db
+            .downloads()?
+            .into_iter()
+            .map(|(row, progress)| Ok(Transfer::new(Job::restore(row)?, progress)))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             focus: None,
             directory: Default::default(),
             loading_directory: false,
+            preloads: Default::default(),
             folder: None,
-            job: Job::restore(db)?,
-            info: None,
-            control: None,
-            stopping: false,
-            progress: db.progress()?,
-            error: None,
-            completed: None,
+            draft: Transfer::new(Job::default(), None),
+            tasks,
+            detail: None,
+            list: false,
         })
     }
 
     pub fn choosing_folder(&self) -> bool {
-        self.focus.is_some() && self.job.fresh && !self.pending() && !self.busy()
-    }
-
-    pub fn busy(&self) -> bool {
-        self.control.is_some()
-    }
-    pub(super) fn pending(&self) -> bool {
-        self.job.op != Op::Info
-    }
-    pub fn blocks(&self, exe: &Path) -> bool {
-        self.pending() && self.job.matches(exe) && (self.busy() || self.job.op != Op::Pre)
-    }
-
-    pub fn pause(&mut self) {
-        if let Some(control) = &self.control {
-            control.pause();
-            self.stopping = true;
-        }
-    }
-
-    fn transfer_control(&self) -> (Event, &'static str, &'static str) {
-        if self.stopping {
-            (Event::Open, "circle-dot", "等待")
-        } else if self.busy() {
-            (Event::Pause, "pause", "暂停")
-        } else if self.error.is_some() {
-            (Event::Resume, "refresh-cw", "重试")
-        } else {
-            (Event::Resume, "play", "继续")
-        }
+        self.focus.is_some()
+            && self.detail.is_none()
+            && !self.list
+            && self.draft.job.fresh
+            && !self.draft.busy()
     }
 
     pub(crate) fn sync_directory(&mut self, feed: &crate::feed::Feed) {
@@ -156,28 +135,28 @@ impl Downloads {
     }
 
     pub(crate) fn initial_game(&self) -> LauncherGame {
-        if self.pending() {
-            self.job.game
-        } else {
-            LauncherGame::Genshin
-        }
+        self.tasks
+            .iter()
+            .find(|t| t.job.fresh)
+            .map_or(LauncherGame::Genshin, |t| t.job.game)
     }
 
     pub(crate) fn close_dialog(&mut self) {
         self.focus = None;
+        self.detail = None;
+        self.list = false;
         self.folder = None;
+        if self.draft.busy() {
+            self.draft.pause();
+            self.draft = Transfer::new(self.draft.job.clone(), None);
+        }
     }
 
-    fn applies_to(&self, game: Option<LauncherGame>, exe: Option<&Path>) -> bool {
-        self.pending()
-            && match exe {
-                Some(exe) => self.job.matches(exe),
-                None => self.job.fresh && game == Some(self.job.game),
-            }
-    }
-
-    pub(super) fn selected_task(&self, data: &crate::store::Data) -> bool {
-        self.applies_to(data.preview, data.current().map(|g| g.path.as_path()))
+    fn remove_task(&mut self, id: u64) {
+        self.tasks.retain(|t| t.id != id);
+        if self.detail == Some(id) || (self.list && self.tasks.is_empty()) {
+            self.close_dialog();
+        }
     }
 
     pub(super) fn badge(
@@ -185,22 +164,16 @@ impl Downloads {
         game: Option<LauncherGame>,
         exe: Option<&Path>,
     ) -> Option<(&'static str, &'static str)> {
-        if !self.applies_to(game, exe) {
-            return None;
-        }
-        Some(if self.stopping {
+        let task = self.tasks.iter().find(|t| t.applies_to(game, exe))?;
+        Some(if task.stopping {
             ("pause", "正在暂停")
-        } else if self.busy() {
-            ("circle-dot", self.phase())
-        } else if self.error.is_some() {
+        } else if task.busy() {
+            ("circle-dot", task.phase())
+        } else if task.error.is_some() {
             ("refresh-cw", "任务中断")
         } else {
             ("pause", "已暂停")
         })
-    }
-
-    pub(super) fn inline_task(&self, data: &crate::store::Data) -> bool {
-        self.selected_task(data) && (self.job.op != Op::Pre || self.busy())
     }
 
     pub(super) fn install_button(&self, cx: &Cx, game: LauncherGame, glass: Div) -> Div {
@@ -210,18 +183,10 @@ impl Downloads {
             } else {
                 (Event::Reservation, "暂未开放下载")
             }
-        } else if self.pending() {
-            (Event::ShowTask, "查看当前任务")
-        } else if self.busy() {
-            (Event::Open, "正在检查版本")
         } else {
             (Event::Install, "下载游戏")
         };
-        let title = if self.pending() && matches!(event, Event::ShowTask) {
-            self.home_label().unwrap_or_default()
-        } else {
-            format!("{} · {label}", game.title())
-        };
+        let title = format!("{} · {label}", game.title());
         row()
             .gap(px(10.))
             .child(
@@ -231,7 +196,7 @@ impl Downloads {
                         .px(px(16.))
                         .gap(px(7.))
                         .rounded_full()
-                        .tooltip(home::hint("选择已安装的游戏主程序"))
+                        .tooltip(hint("选择已安装的游戏主程序"))
                         .hover(|s| s.bg(rgba(0xffffff20)))
                         .child(icon("folder-open", 16., 0xffffff))
                         .child(text("定位游戏", 14., 0xffffff)),
@@ -245,9 +210,22 @@ impl Downloads {
                     .shadow_md()
                     .bg(rgb(colors().primary))
                     .hover(|s| s.bg(rgb(crate::theme::blend(colors().primary, 0xffffff, 0.15))))
-                    .tooltip(home::hint(title))
+                    .tooltip(hint(title))
                     .child(strong(label, 15., colors().on_primary())),
             )
+    }
+}
+impl Transfer {
+    fn transfer_control(&self) -> (Event, &'static str, &'static str) {
+        if self.stopping {
+            (Event::Open(self.id), "circle-dot", "等待")
+        } else if self.busy() {
+            (Event::Pause(self.id), "pause", "暂停")
+        } else if self.error.is_some() {
+            (Event::Resume(self.id), "refresh-cw", "重试")
+        } else {
+            (Event::Resume(self.id), "play", "继续")
+        }
     }
 
     fn phase(&self) -> &'static str {
@@ -314,7 +292,7 @@ impl Downloads {
                     .pr(px(10.))
                     .gap(px(10.))
                     .hover(|s| s.bg(rgba(0xffffff20)))
-                    .tooltip(home::hint(format!("{detail} · {label}")))
+                    .tooltip(hint(format!("{detail} · {label}")))
                     .child(progress_ring(p.map_or(0., |p| p.percent), glyph))
                     .when_some(self.percent_label(), |s, label| {
                         s.child(num(label, 15., 0xffffff))
@@ -322,64 +300,15 @@ impl Downloads {
                     .child(text(status, 13., 0xe6ebfa).min_w_0().truncate()),
             )
             .child(
-                press_named(cx, action(Event::Open), "task-info")
+                press_named(cx, action(Event::Open(self.id)), "task-info")
                     .size(px(home::LAUNCH_HEIGHT))
                     .rounded_full()
                     .hover(|s| s.bg(rgba(0xffffff20)))
-                    .tooltip(home::hint("查看任务详情"))
+                    .tooltip(hint("查看任务详情"))
                     .child(icon("info", 18., 0xffffff)),
             )
     }
-
-    pub(super) fn task_shortcut(&self, cx: &Cx, glass: Div, data: &crate::store::Data) -> Div {
-        let event = if self.selected_task(data) {
-            Event::Open
-        } else {
-            Event::ShowTask
-        };
-        let glyph = if self.busy() {
-            "download"
-        } else if self.error.is_some() {
-            "refresh-cw"
-        } else {
-            "pause"
-        };
-        glass.child(
-            press(cx, action(event))
-                .h_full()
-                .px(px(13.))
-                .gap(px(6.))
-                .rounded_full()
-                .hover(|s| s.bg(rgba(0xffffff20)))
-                .tooltip(home::hint(self.home_label().unwrap_or_default()))
-                .child(icon(glyph, 16., 0xffffff))
-                .when_some(self.percent_label(), |s, label| {
-                    s.child(num(label, 14., 0xffffff))
-                }),
-        )
-    }
-
-    pub(super) fn home_label(&self) -> Option<String> {
-        if !self.pending() {
-            return None;
-        }
-        let mut label = format!("{}  ·  {}", self.job.game.title(), self.phase());
-        if let Some(percent) = self.percent_label() {
-            label.push_str(&format!("  {percent}"));
-        }
-        Some(label)
-    }
-
-    fn reset(&mut self, job: Job) {
-        self.folder = None;
-        self.job = job;
-        self.error = None;
-        self.info = None;
-        self.progress = None;
-        self.completed = None;
-    }
 }
-
 impl Ninix {
     pub(crate) fn load_game_icons(&mut self, cx: &mut Cx) {
         if self.downloads.loading_directory
@@ -415,16 +344,13 @@ impl Ninix {
 
     pub(crate) fn download_folder(&mut self, folder: &Path, cx: &mut Cx) -> Result<()> {
         let d = &mut self.downloads;
-        ensure!(
-            d.job.fresh && !d.busy() && !d.pending(),
-            "任务已变化，请重新选择目录"
-        );
-        d.job.validate_new(&self.lib.data)?;
-        ensure!(d.released(d.job.game), "该游戏暂未开放下载");
+        ensure!(d.choosing_folder(), "任务已变化，请重新选择目录");
+        d.draft.job.validate_new(&self.lib.data)?;
+        ensure!(d.released(d.draft.job.game), "此游戏暂未开放下载");
         d.folder = None;
-        d.job.select_folder(folder);
-        d.info = None;
-        self.start_download(Op::Info, cx)
+        d.draft.job.select_folder(folder);
+        d.draft.info = None;
+        self.start_download(Op::Info, None, cx)
     }
 
     pub(crate) fn download_event(&mut self, e: Event, cx: &mut Cx) -> Result<()> {
@@ -435,96 +361,92 @@ impl Ninix {
                 }
                 return Ok(());
             }
-            Event::ShowTask => {
-                let d = &self.downloads;
-                if d.pending() {
-                    if let Some(i) = self
-                        .lib
-                        .data
-                        .games
-                        .iter()
-                        .position(|g| d.job.matches(&g.path))
-                    {
-                        self.act(Action::Select(i), cx)?;
-                    } else if d.job.fresh && !self.lib.data.has_product(d.job.game) {
-                        self.act(Action::Preview(d.job.game), cx)?;
-                        self.enter_page(Page::Home, cx);
-                    } else {
-                        self.downloads.focus = Some(cx.focus_handle());
+            Event::List | Event::Open(_) => {
+                let d = &mut self.downloads;
+                if let Event::Open(id) = e {
+                    if d.task(id).is_none() {
+                        return Ok(());
                     }
+                    d.detail = Some(id);
+                    d.list = false;
+                } else {
+                    d.detail = None;
+                    d.list = true;
                 }
+                d.focus = Some(cx.focus_handle());
                 return Ok(());
             }
-            Event::Open | Event::Install | Event::Manage(_) => {
-                let mut check = false;
-                let locked = self.downloads.pending() || self.downloads.busy();
-                if !locked {
-                    match e {
-                        Event::Manage(i) => {
-                            let game = self.lib.data.games.get(i).context("找不到游戏")?;
-                            let job = Job::installed(&game.path)?;
-                            if self.lib.data.preview.is_some() || i != self.lib.data.selected {
-                                self.act(Action::Select(i), cx)?;
-                            }
-                            self.downloads.reset(job);
-                            check = true;
+            Event::Install | Event::Manage(_) => {
+                let job = match e {
+                    Event::Manage(i) => {
+                        let game = self.lib.data.games.get(i).context("找不到游戏")?;
+                        let job = Job::installed(&game.path)?;
+                        if self.lib.data.preview.is_some() || i != self.lib.data.selected {
+                            self.act(Action::Select(i), cx)?;
                         }
-                        Event::Install => {
-                            let game = self.lib.data.preview.context("该游戏已安装")?;
-                            ensure!(self.downloads.released(game), "此游戏暂未开放下载");
-                            let d = &mut self.downloads;
-                            if d.job.game != game || !d.job.fresh {
-                                let mut job = Job::default();
-                                job.select_game(game);
-                                d.reset(job);
-                            }
-                            d.job.validate_new(&self.lib.data)?;
-                            if d.job.path.as_os_str().is_empty()
-                                && let Some(home) = dirs::home_dir()
-                            {
-                                d.job.select_folder(&home.join("Games"));
-                            }
-                            check = !d.job.path.as_os_str().is_empty();
-                        }
-                        _ => (),
+                        job
                     }
-                }
+                    _ => {
+                        let game = self.lib.data.preview.context("该游戏已安装")?;
+                        ensure!(self.downloads.released(game), "此游戏暂未开放下载");
+                        let mut job = self.downloads.draft.job.clone();
+                        if job.game != game || !job.fresh {
+                            job = Job::default();
+                            job.select_game(game);
+                        }
+                        job.validate_new(&self.lib.data)?;
+                        if job.path.as_os_str().is_empty()
+                            && let Some(home) = dirs::home_dir()
+                        {
+                            job.select_folder(&home.join("Games"));
+                        }
+                        job
+                    }
+                };
                 self.enter_page(Page::Home, cx);
-                self.downloads.focus = Some(cx.focus_handle());
-                if check && !self.media.offline() {
-                    self.start_download(Op::Info, cx)?;
+                let d = &mut self.downloads;
+                d.focus = Some(cx.focus_handle());
+                if let Some(task) = d.selected_task(&self.lib.data) {
+                    d.detail = Some(task.id);
+                    return Ok(());
+                }
+                d.draft = Transfer::new(job, None);
+                if !d.draft.job.path.as_os_str().is_empty() && !self.media.offline() {
+                    self.start_download(Op::Info, None, cx)?;
                 }
                 return Ok(());
             }
-            Event::Pause => {
-                self.downloads.pause();
+            Event::Pause(id) => {
+                if let Some(task) = self.downloads.task_mut(id) {
+                    task.pause();
+                }
                 return Ok(());
+            }
+            Event::Forget(id) => {
+                let d = &mut self.downloads;
+                let t = d.task(id).context("任务已结束")?;
+                ensure!(!t.busy(), "请先暂停下载");
+                self.lib.db.clear_download(&t.job.path)?;
+                d.remove_task(id);
+                return Ok(());
+            }
+            Event::Resume(id) => {
+                let task = self.downloads.task(id).context("任务已结束")?;
+                ensure!(!task.busy(), "该任务正在进行");
+                return self.start_download(task.job.op, Some(id), cx);
+            }
+            Event::Reservation => {
+                if self.lib.data.preview == Some(LauncherGame::NexusAnima) {
+                    cx.open_url("https://yyjl.mihoyo.com/");
+                    return Ok(());
+                }
+                anyhow::bail!("该游戏暂未开放下载");
             }
             _ => (),
         }
-        if matches!(e, Event::Reservation) {
-            if self.lib.data.preview == Some(LauncherGame::NexusAnima) {
-                cx.open_url("https://yyjl.mihoyo.com/");
-            } else {
-                anyhow::bail!("该游戏暂未开放下载");
-            }
-            return Ok(());
-        }
-        let d = &mut self.downloads;
-        ensure!(!d.busy(), "请等待当前任务结束");
-        if matches!(e, Event::Forget) {
-            self.forget_download()?;
-            self.downloads.reset(Job::default());
-            self.downloads.close_dialog();
-            return Ok(());
-        }
-        if matches!(e, Event::Resume) && d.pending() {
-            let op = d.job.op;
-            return self.start_download(op, cx);
-        }
-        ensure!(!d.pending(), "请先完成当前任务");
+        let d = &mut self.downloads.draft;
+        ensure!(!d.busy(), "请等待版本检查结束");
         d.error = None;
-        d.completed = None;
         match e {
             Event::Folder(browse) if d.job.fresh => self.browse_folder(browse, cx)?,
             Event::DefaultFolder => {
@@ -549,22 +471,22 @@ impl Ninix {
                 }
                 d.info = None;
                 if !d.job.path.as_os_str().is_empty() && !self.media.offline() {
-                    self.start_download(Op::Info, cx)?;
+                    self.start_download(Op::Info, None, cx)?;
                 }
             }
-            Event::Run(op) => self.start_download(op, cx)?,
+            Event::Run(op) => self.start_download(op, None, cx)?,
             _ => (),
         }
         Ok(())
     }
 
-    fn forget_download(&self) -> Result<()> {
-        self.lib.db.clear_download()
-    }
-
-    fn start_download(&mut self, op: Op, cx: &mut Cx) -> Result<()> {
+    fn start_download(&mut self, op: Op, resume: Option<u64>, cx: &mut Cx) -> Result<()> {
         let d = &mut self.downloads;
-        let mut job = d.job.clone();
+        let source = match resume {
+            Some(id) => d.task(id).context("任务已结束")?,
+            None => &d.draft,
+        };
+        let mut job = source.job.clone();
         if job.fresh || op == Op::Install {
             job.validate_new(&self.lib.data)?;
             ensure!(d.released(job.game), "该游戏暂未开放下载");
@@ -573,6 +495,12 @@ impl Ninix {
         ensure!(!self.media.offline(), "请先在设置里关闭离线模式");
         ensure!(!job.path.as_os_str().is_empty(), "请先选择安装位置");
         if op != Op::Info {
+            ensure!(
+                !d.tasks
+                    .iter()
+                    .any(|t| Some(t.id) != resume && t.conflicts(&job)),
+                "安装目录或游戏已有任务，请在下载任务中继续"
+            );
             for (i, game) in self.lib.data.games.iter().enumerate() {
                 if job.matches(&game.path) {
                     ensure!(
@@ -581,31 +509,40 @@ impl Ninix {
                     );
                 }
             }
-            if !d.pending() {
-                let info = d.info.as_ref().context("请先检查版本")?;
+            if resume.is_none() {
+                let info = source.info.as_ref().context("请先检查版本")?;
                 job.target = if op == Op::Pre {
                     &info.pre
                 } else {
                     &info.latest
                 }
                 .clone();
+                ensure!(!job.target.is_empty(), "未获取到可用版本");
             }
         }
         job.op = op;
         let (control, rx) = Control::start(job.clone(), &self.lib.db)?;
-        let last_progress = if d.pending() { d.progress.take() } else { None };
-        d.reset(job);
-        d.progress = last_progress;
-        if op != Op::Info {
+        let task = if let Some(id) = resume {
+            d.task_mut(id).context("任务已结束")?
+        } else if op == Op::Info {
+            d.draft = Transfer::new(job, None);
+            &mut d.draft
+        } else {
+            d.tasks.push(Transfer::new(job, None));
+            d.tasks.last_mut().unwrap()
+        };
+        let id = task.id;
+        task.control = Some(control);
+        task.error = None;
+        task.stopping = false;
+        if op != Op::Info && !d.list {
             d.close_dialog();
         }
-        d.control = Some(control);
-        d.stopping = false;
         cx.spawn(async move |this, cx| {
             while let Ok(reply) = rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
-                        app.download_reply(reply, cx);
+                        app.download_reply(id, reply, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -618,36 +555,41 @@ impl Ninix {
         Ok(())
     }
 
-    fn download_reply(&mut self, reply: Reply, cx: &mut Cx) {
+    fn download_reply(&mut self, id: u64, reply: Reply, cx: &mut Cx) {
         let d = &mut self.downloads;
+        let Some(task) = d.task_mut(id) else { return };
         if let Reply::Progress(progress) = reply {
-            d.progress = Some(progress);
+            task.progress = Some(progress);
             return;
         }
-        d.control = None;
-        d.stopping = false;
+        task.control = None;
+        task.stopping = false;
+        let job = task.job.clone();
         match reply {
-            Reply::Info(info) => d.info = Some(info),
+            Reply::Info(info) => {
+                if d.draft.id == id {
+                    d.preloads.record(&job, &info);
+                    d.draft.info = Some(info);
+                }
+            }
             Reply::Paused | Reply::Progress(_) => (),
             Reply::Error { message } => {
-                d.error = Some(message);
+                task.error = Some(message);
                 if d.focus.is_none() {
-                    self.message("下载任务失败，请在首页查看详情", true, cx);
+                    self.message(
+                        format!("{} · 下载任务失败，请查看详情", job.game.title()),
+                        true,
+                        cx,
+                    );
                 }
             }
             Reply::Done { executable } => {
-                let op = d.job.op;
-                let product = d.job.game;
-                let summary = format!("{} · {}完成", d.job.game.title(), op.title());
-                d.job.fresh = false;
-                d.job.op = Op::Info;
-                d.progress = None;
-                d.completed = Some(summary.clone());
-                if let Err(e) = self.forget_download() {
-                    self.downloads.error = Some(format!("无法清除任务记录 · {e}"));
-                }
-                if op == Op::Install {
-                    match self.lib.finish_install(product, executable) {
+                d.preloads.finished(&job);
+                let summary = format!("{} · {}完成", job.game.title(), job.op.title());
+                let cleared = self.lib.db.clear_download(&job.path);
+                d.remove_task(id);
+                if job.op == Op::Install {
+                    match self.lib.finish_install(job.game, executable) {
                         Ok(true) => {
                             self.follow_game(cx);
                             self.sync_playback(cx);
@@ -659,7 +601,11 @@ impl Ninix {
                         }
                     }
                 }
-                self.message(summary, false, cx);
+                if let Err(e) = cleared {
+                    self.message(format!("无法清除任务记录 · {e}"), true, cx);
+                } else {
+                    self.message(summary, false, cx);
+                }
             }
         }
     }
@@ -675,7 +621,9 @@ impl Ninix {
             focus.focus(window, cx);
         }
         let size = window.viewport_size();
-        let body = if let Some(picker) = &d.folder {
+        let body = if d.list {
+            d.task_list(cx, f32::from(size.height))
+        } else if let Some(picker) = &d.folder {
             picker.render(cx)
         } else {
             self.download_options(cx)
@@ -731,6 +679,7 @@ impl Ninix {
 
     fn download_options(&self, cx: &Cx) -> Div {
         let d = &self.downloads;
+        let d = d.detail.and_then(|id| d.task(id)).unwrap_or(&d.draft);
         let job = &d.job;
         let locked = d.busy() || d.pending();
         let heading = if d.pending() {
@@ -752,10 +701,10 @@ impl Ninix {
             .when(!locked && !job.fresh, |s| {
                 s.child(
                     small(cx, action(Event::Run(Op::Info)), "refresh-cw")
-                        .tooltip(home::hint("重新检查版本")),
+                        .tooltip(hint("重新检查版本")),
                 )
             })
-            .child(small(cx, action(Event::Close), "x").tooltip(home::hint("关闭")));
+            .child(small(cx, action(Event::Close), "x").tooltip(hint("关闭")));
         let mut body = col().gap(px(18.)).child(top);
         if job.fresh && !d.pending() {
             let mut opts = row().gap(px(6.)).child(subtitle("区服"));
@@ -814,12 +763,12 @@ impl Ninix {
                         .min_w_0()
                         .truncate()
                         .id("install-path")
-                        .tooltip(home::hint(path)),
+                        .tooltip(hint(path)),
                 )
                 .when(empty && !locked, |s| {
                     s.child(
                         button(cx, action(Event::DefaultFolder), "", "默认位置", false)
-                            .tooltip(home::hint("用户目录下的 Games 文件夹")),
+                            .tooltip(hint("用户目录下的 Games 文件夹")),
                     )
                 })
                 .when(job.fresh && !locked, |s| {
@@ -849,14 +798,14 @@ impl Ninix {
                 text(err, 14., colors().error)
                     .truncate()
                     .id("download-error")
-                    .tooltip(home::hint(err.clone())),
+                    .tooltip(hint(err.clone())),
             );
         }
         body
     }
 }
 
-impl Downloads {
+impl Transfer {
     fn status(&self, cx: &Cx) -> Div {
         use super::game_settings::size;
         let run = |op: Op| button(cx, action(Event::Run(op)), "download", op.title(), true);
@@ -895,10 +844,16 @@ impl Downloads {
             if !self.busy() {
                 line = line
                     .child(subtitle("移除任务会保留已下载的文件"))
-                    .child(button(cx, action(Event::Forget), "x", "移除任务", false))
                     .child(button(
                         cx,
-                        action(Event::Resume),
+                        action(Event::Forget(self.id)),
+                        "x",
+                        "移除任务",
+                        false,
+                    ))
+                    .child(button(
+                        cx,
+                        action(Event::Resume(self.id)),
                         "play",
                         if self.error.is_some() {
                             "重试"
@@ -910,7 +865,7 @@ impl Downloads {
             } else if !self.stopping {
                 line = line.child(button(
                     cx,
-                    action(Event::Pause),
+                    action(Event::Pause(self.id)),
                     "",
                     if self.pending() { "暂停" } else { "取消" },
                     false,
@@ -929,7 +884,7 @@ impl Downloads {
                 stats = stats
                     .child(stat("预计下载", size(info.bytes), colors().text))
                     .child(stat("安装大小", size(info.disk), colors().text));
-                line = if info.free < info.disk.saturating_add(256 << 20) && !info.resume {
+                line = if !info.enough_space() && !info.resume {
                     line.child(strong(
                         "磁盘可用空间不足，请更改安装位置",
                         14.,
@@ -981,14 +936,27 @@ impl Downloads {
                         ));
                     }
                     if !info.pre.is_empty() && !info.cached {
-                        line = line.child(run(Op::Pre));
+                        if info.bytes > 0 {
+                            body = body.child(
+                                row()
+                                    .gap(px(8.))
+                                    .child(icon("download", 16., colors().primary))
+                                    .child(text("预计下载", 14., colors().muted))
+                                    .child(strong(size(info.bytes), 15., colors().text)),
+                            );
+                        }
+                        if !info.enough_space() {
+                            line = line.child(strong("磁盘可用空间不足", 14., colors().error));
+                        } else {
+                            line = line.child(run(Op::Pre));
+                        }
                     }
                 }
             }
             stats = stats.child(stat(
                 "磁盘可用",
                 size(info.free),
-                if info.free < info.disk {
+                if !info.enough_space() {
                     colors().error
                 } else {
                     colors().text
@@ -996,9 +964,6 @@ impl Downloads {
             ));
             body = body.child(stats);
         } else {
-            if let Some(summary) = &self.completed {
-                line = line.child(strong(summary, 15., colors().success));
-            }
             line = line.child(space()).child(button(
                 cx,
                 action(Event::Run(Op::Info)),
@@ -1028,12 +993,14 @@ mod tests {
             cover: Some(profile.path().join("custom.png")),
             ..Default::default()
         });
-        d.job.select_game(LauncherGame::Zenless);
-        d.job.op = Op::Install;
-        d.job.select_folder(profile.path());
-        assert!(!d.selected_task(&data));
+        let mut job = Job::default();
+        job.select_game(LauncherGame::Zenless);
+        job.op = Op::Install;
+        job.select_folder(profile.path());
+        d.tasks.push(Transfer::new(job, None));
+        assert!(d.selected_task(&data).is_none());
         data.preview = Some(LauncherGame::Zenless);
-        assert!(d.selected_task(&data));
+        assert!(d.selected_task(&data).is_some());
         assert_eq!(d.initial_game(), LauncherGame::Zenless);
         assert!(data.current().is_none() && data.cover().is_none());
         assert_eq!(data.current_name(), Some("绝区零"));
@@ -1046,11 +1013,11 @@ mod tests {
         assert_eq!(saved.current_name(), Some("原神"));
         data.preview = Some(LauncherGame::Genshin);
         assert!(Job::default().validate_new(&data).is_err());
-        assert!(!d.selected_task(&data));
-        d.job.select_game(LauncherGame::Honkai3);
-        assert_eq!(d.job.audio, 0);
-        d.job.select_game(LauncherGame::PetitPlanet);
-        assert_eq!(d.job.audio, 1);
+        assert!(d.selected_task(&data).is_none());
+        d.draft.job.select_game(LauncherGame::Honkai3);
+        assert_eq!(d.draft.job.audio, 0);
+        d.draft.job.select_game(LauncherGame::PetitPlanet);
+        assert_eq!(d.draft.job.audio, 1);
         assert!(!d.released(LauncherGame::NexusAnima));
         d.directory.releases.push((LauncherGame::NexusAnima, true));
         assert!(d.released(LauncherGame::NexusAnima));
@@ -1061,23 +1028,40 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let mut d =
             Downloads::open(&ninix_storage::Database::open(profile.path()).unwrap()).unwrap();
-        d.job.path = profile.path().join("one");
-        let game = d.job.path.join("YuanShen.exe");
-        let other = profile.path().join("two/YuanShen.exe");
-        assert!(!d.blocks(&game));
-        assert!(d.home_label().is_none());
-        d.job.op = Op::Update;
-        assert!(!d.blocks(&other));
-        assert!(d.blocks(&game));
-        assert!(matches!(d.transfer_control().0, Event::Resume));
-        d.control = Some(Control::default());
-        assert!(matches!(d.transfer_control().0, Event::Pause));
-        d.pause();
-        assert!(matches!(d.transfer_control().0, Event::Open));
-        d.control = None;
-        d.stopping = false;
-        d.job.op = Op::Pre;
-        assert!(!d.blocks(&game));
-        assert!(d.home_label().unwrap().contains("已暂停"));
+        let game = profile.path().join("one/YuanShen.exe");
+        let other = profile.path().join("two/StarRail.exe");
+        let mut a = Transfer::new(
+            Job {
+                path: game.parent().unwrap().into(),
+                op: Op::Update,
+                fresh: false,
+                ..Job::default()
+            },
+            None,
+        );
+        let b = Transfer::new(
+            Job {
+                game: LauncherGame::StarRail,
+                path: other.parent().unwrap().into(),
+                op: Op::Pre,
+                fresh: false,
+                ..Job::default()
+            },
+            None,
+        );
+        assert!(!a.conflicts(&b.job));
+        assert!(a.conflicts(&a.job));
+        assert!(matches!(a.transfer_control().0, Event::Resume(_)));
+        a.control = Some(Control::default());
+        let id = a.id;
+        d.tasks.extend([a, b]);
+        assert!(d.blocks(&game) && !d.blocks(&other));
+        d.tasks[1].control = Some(Control::default());
+        d.task_mut(id).unwrap().pause();
+        assert!(d.tasks[0].stopping && !d.tasks[1].stopping);
+        assert!(d.blocks(&other));
+        d.remove_task(id);
+        assert!(!d.blocks(&game) && d.blocks(&other));
+        assert!(d.task_mut(id).is_none());
     }
 }

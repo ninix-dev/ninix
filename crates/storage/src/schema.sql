@@ -1,5 +1,5 @@
 PRAGMA application_id = 0x4e494e58;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE games (
     path_key TEXT PRIMARY KEY,
@@ -77,9 +77,9 @@ CREATE TABLE beyond_records (
 ) STRICT;
 CREATE INDEX odes_by_time ON beyond_records(uid, time, length(id), id);
 
--- 启动器同一时间只允许一个可以恢复的任务。
+-- 以规范化的安装目录区分任务，保留原始路径用于显示和启动。
 CREATE TABLE download_tasks (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+    path_key TEXT PRIMARY KEY,
     game TEXT NOT NULL,
     global INTEGER NOT NULL,
     audio INTEGER NOT NULL,

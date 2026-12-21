@@ -1,158 +1,17 @@
+//! 角色、快照及不依赖具体窗口的展示数据。按查询键隔离不同模块和周期。
+use crate::{Query, Tab};
 use chrono::{DateTime, Local};
 use ninix_core::GameId;
-use ninix_hoyo_sdk::records::Query as Request;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) enum Tab {
-    #[default]
-    Overview,
-    Notes,
-    Diary,
-    Abyss,
-    Theater,
-    Onslaught,
-    Calendar,
-    Universe,
-    Hall,
-    Fiction,
-    Shadow,
-    Peak,
-    Monthly,
-    Shiyu,
-    Assault,
-}
-
-impl Tab {
-    pub fn for_game(game: GameId) -> &'static [Self] {
-        use Tab::*;
-        match game {
-            GameId::Genshin => &[Overview, Notes, Diary, Abyss, Theater, Onslaught],
-            GameId::StarRail => &[
-                Overview, Notes, Calendar, Universe, Hall, Fiction, Shadow, Peak,
-            ],
-            GameId::Zenless => &[Overview, Notes, Monthly, Shiyu, Assault],
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Overview => "战绩总览",
-            Self::Notes => "实时便笺",
-            Self::Diary => "旅行者札记",
-            Self::Abyss => "深境螺旋",
-            Self::Theater => "幻想真境剧诗",
-            Self::Onslaught => "幽境危战",
-            Self::Calendar => "开拓月历",
-            Self::Universe => "模拟宇宙",
-            Self::Hall => "忘却之庭",
-            Self::Fiction => "虚构叙事",
-            Self::Shadow => "末日幻影",
-            Self::Peak => "异相仲裁",
-            Self::Monthly => "绳网月报",
-            Self::Shiyu => "式舆防卫战",
-            Self::Assault => "危局强袭战",
-        }
-    }
-
-    pub fn monthly(self) -> bool {
-        matches!(self, Self::Diary | Self::Calendar | Self::Monthly)
-    }
-
-    pub fn currencies(self) -> &'static [&'static str] {
-        match self {
-            Self::Diary => &["原石", "摩拉"],
-            Self::Calendar => &["星琼", "星轨票"],
-            Self::Monthly => &["菲林", "母带", "邦布券"],
-            _ => &[],
-        }
-    }
-
-    pub fn scheduled(self) -> bool {
-        matches!(
-            self,
-            Self::Abyss | Self::Hall | Self::Fiction | Self::Shadow | Self::Shiyu | Self::Assault
-        )
-    }
-
-    pub fn bundled(self) -> bool {
-        matches!(
-            self,
-            Self::Theater | Self::Onslaught | Self::Universe | Self::Peak
-        )
-    }
-}
-
-// 合并返回多期的玩法只切换显示内容。月报用 0 表示最新，札记用月号，其余月报用 YYYYMM。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Query {
-    pub tab: Tab,
-    pub period: u32,
-    pub currency: u8,
-    pub page: u16,
-}
-
-impl Query {
-    pub fn new(tab: Tab) -> Self {
-        Self {
-            tab,
-            period: u32::from(tab.scheduled()),
-            currency: 0,
-            page: 1,
-        }
-    }
-
-    pub fn request(self) -> Request {
-        let schedule = u8::try_from(self.period).unwrap_or(u8::MAX);
-        match self.tab {
-            Tab::Overview => Request::Overview,
-            Tab::Notes => Request::Notes,
-            Tab::Diary if self.currency == 0 => Request::MonthInfo { month: schedule },
-            Tab::Diary => Request::MonthDetail {
-                month: schedule,
-                currency: self.currency,
-                page: self.page,
-            },
-            Tab::Calendar if self.currency == 0 => Request::Calendar { month: self.period },
-            Tab::Calendar => Request::CalendarDetail {
-                month: self.period,
-                currency: self.currency,
-                page: self.page,
-            },
-            Tab::Monthly if self.currency == 0 => Request::Monthly { month: self.period },
-            Tab::Monthly => Request::MonthlyDetail {
-                month: self.period,
-                currency: self.currency,
-                page: self.page,
-            },
-            Tab::Abyss => Request::Abyss { schedule },
-            Tab::Theater => Request::Theater,
-            Tab::Onslaught => Request::Onslaught,
-            Tab::Universe => Request::Universe,
-            Tab::Hall => Request::Hall { schedule },
-            Tab::Fiction => Request::Fiction { schedule },
-            Tab::Shadow => Request::Shadow { schedule },
-            Tab::Peak => Request::Peak,
-            Tab::Shiyu => Request::Shiyu { schedule },
-            Tab::Assault => Request::Assault { schedule },
-        }
-    }
-}
-
-impl Default for Query {
-    fn default() -> Self {
-        Self::new(Tab::Overview)
-    }
-}
-
 #[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(super) struct Identity {
+pub struct Identity {
     pub game: GameId,
     pub uid: String,
     pub region: String,
 }
 
-pub(super) struct Role {
+pub struct Role {
     pub id: Identity,
     pub name: String,
     pub server: String,
@@ -162,6 +21,41 @@ pub(super) struct Role {
 }
 
 impl Role {
+    /// 首页、工具箱与竖版窗口共享有效期。没有采集时间的快照只供离线查看。
+    pub fn fresh(&self, key: Query, now: DateTime<Local>) -> bool {
+        let ttl = if key.tab == Tab::Notes {
+            5 * 60
+        } else {
+            15 * 60
+        };
+        self.records
+            .get(&key)
+            .and_then(|s| s.fetched)
+            .is_some_and(|at| (0..ttl).contains(&(now - at).num_seconds()))
+    }
+
+    pub fn current_month(&self, tab: Tab) -> Option<u32> {
+        self.records.get(&Query::new(tab))?.months.first().copied()
+    }
+
+    /// 在线月报用 0 指代当月汇总。离线明细可能从中间页开始，选择已有的第一页。
+    pub fn ledger_query(&self, tab: Tab, month: u32, currency: u8, offline: bool) -> Query {
+        let latest = !offline && currency == 0 && self.current_month(tab) == Some(month);
+        let mut query = Query {
+            tab,
+            period: if latest { 0 } else { month },
+            currency,
+            page: 1,
+        };
+        if offline
+            && !self.records.contains_key(&query)
+            && let (_, Some(page)) = self.adjacent_pages(query)
+        {
+            query.page = page;
+        }
+        query
+    }
+
     pub fn preferred(&self, tab: Tab) -> Query {
         let default = Query::new(tab);
         if self.records.contains_key(&default) {
@@ -215,7 +109,7 @@ impl Role {
 
 // 快照只缓存展示所需的数据，不保存 Cookie、完整接口响应或链接。
 #[derive(Default)]
-pub(super) struct Snapshot {
+pub struct Snapshot {
     pub fetched: Option<DateTime<Local>>,
     pub energy_recovery: Option<usize>,
     pub icons: HashMap<String, String>,
@@ -225,7 +119,7 @@ pub(super) struct Snapshot {
 }
 
 #[derive(Default)]
-pub(super) struct Report {
+pub struct Report {
     pub caption: String,
     pub metrics: Vec<Metric>,
     pub groups: Vec<Group>,
@@ -234,10 +128,11 @@ pub(super) struct Report {
     pub empty: Option<&'static str>,
 }
 
-pub(super) const NOTE_TASKS: &str = "今日任务与资源";
-pub(super) const NOTE_EXPEDITIONS: &str = "派遣进度";
+pub const PERIOD_SCORE: &str = "周期积分";
+pub const NOTE_TASKS: &str = "今日任务与资源";
+pub const NOTE_EXPEDITIONS: &str = "派遣进度";
 
-pub(super) fn energy_label(game: GameId) -> &'static str {
+pub fn energy_label(game: GameId) -> &'static str {
     match game {
         GameId::Genshin => "原粹树脂",
         GameId::StarRail => "开拓力",
@@ -282,7 +177,7 @@ impl Snapshot {
     }
 }
 
-pub(super) fn note_duration(seconds: usize) -> String {
+pub fn note_duration(seconds: usize) -> String {
     match seconds {
         0..60 => "不足 1 分".into(),
         60..3600 => format!("{} 分", seconds / 60),
@@ -291,18 +186,18 @@ pub(super) fn note_duration(seconds: usize) -> String {
     }
 }
 
-pub(super) struct Metric {
+pub struct Metric {
     pub label: &'static str,
     pub value: String,
     pub progress: Option<(usize, usize)>,
 }
 
-pub(super) struct Group {
+pub struct Group {
     pub title: String,
     pub rows: Vec<Line>,
 }
 
-pub(super) struct Line {
+pub struct Line {
     pub label: String,
     pub note: String,
     pub value: String,

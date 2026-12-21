@@ -115,11 +115,20 @@ def main():
     labels = [(80, 73, 165, 326), (80, 345, 165, 421)]
     assert home.getpixel((154, 188)) == (103, 20, 34)
 
-    def check_flyout(before, after, top, bottom):
+    def check_flyout(before, after, top, bottom, add_y=None):
         # 面板向左展开，右侧头像区只允许投影带来的轻微色差。
         width = before.width
         diff = ImageChops.difference(before, after)
         assert diff.crop((width - 399, 180, width - 100, 290)).getbbox()
+        if add_y is not None:
+            # 打开完整目录时「＋」转成「×」。单独核对其横线与斜线，其他区域仍须保持不动。
+            x = width - 56
+            def bright(shot, y):
+                return shot.crop((x + 3, y - 1, x + 6, y + 2)).convert('L').getextrema()[1] > 160
+
+            assert bright(before, add_y) and not bright(after, add_y)
+            assert not bright(before, add_y + 4) and bright(after, add_y + 4)
+            diff.paste(0, (x - 10, add_y - 10, x + 10, add_y + 10))
         rail = diff.crop((width - 70, top, width - 34, bottom))
         assert max(high for _, high in rail.getextrema()) <= 3, rail.getextrema()
 
@@ -212,10 +221,12 @@ def main():
     note['archon_quest_progress'] = dict(is_open_archon_quest=True, list=[
         dict(chapter_num=f'第{i}章', chapter_title=f'测试长任务标题的换行显示 {i}', status='StatusOngoing')
         for i in range(1, 13)])
+    # 同时提供周期积分和旧版拟合值，验证两种玩法共用的五位数上限。
+    rail_role = json.loads(backup.with_name('star-rail.json').read_text(encoding='utf-8'))['roles'][0]
+    rail_role['records'][0]['data'].update(
+        rogue_tourn_weekly_unlocked=True, rogue_tourn_weekly_cur=18000, rogue_tourn_weekly_max=1000)
     extra['roles'].extend([
-        dict(game_biz='hkrpg_cn', game_uid='123', region='prod_gf_cn', records=[dict(
-            api='note', data=dict(current_stamina=120, max_stamina=300, current_train_score=100,
-                                  max_train_score=500, current_reserve_stamina=900))]),
+        rail_role,
         dict(game_biz='nap_cn', game_uid='123', region='prod_gf_cn', records=[dict(
             api='note', data=dict(energy=dict(progress=dict(current=100, max=240))))]),
     ])
@@ -237,6 +248,11 @@ def main():
     battery = get('battery', (960, 620))
     def color_count(shot, box, matches):
         return sum(n for n, rgb in shot.crop(box).getcolors(1024) if matches(*rgb))
+
+    # 完整上限的末位数字和右侧玩法说明均应落在同一张宽卡内。
+    assert rail.crop((594, 515, 603, 531)).convert('L').getextrema()[1] > 210, 'period-score'
+    for box in [(740, 490, 785, 505), (795, 490, 840, 505)]:
+        assert rail.crop(box).convert('L').getextrema()[1] > 170, ('period-modes', box)
 
     resource = (510, 263, 536, 289)
     assert color_count(rail, resource, lambda r, g, b: b > 205 and r < 160 and g < 160) > 8
@@ -344,7 +360,7 @@ def main():
                         browse('home-next'), check_selection(5), browse('home-game3'), check_selection(9),
                         '@home-add24', 'selected-in-list', '@catalog8', check_selection(11)])
     with Image.open(shots / 'many-games.png') as before, Image.open(shots / 'all-games.png') as after:
-        check_flyout(before, after, 180, 440)
+        check_flyout(before, after, 180, 440, add_y=418)
     print('Layout, navigation and blur checks passed')
 
 

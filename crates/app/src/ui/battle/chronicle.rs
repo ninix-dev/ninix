@@ -1,7 +1,8 @@
 //! 竖版战绩使用独立的原生窗口，与主窗口共享角色缓存。
 use super::super::*;
-use super::{api, model::*};
+use super::api;
 use gpui::{Bounds, WeakEntity, WindowBounds, WindowOptions, size};
+use ninix_records::*;
 use std::{collections::HashMap, sync::Arc};
 
 struct Chronicle {
@@ -160,15 +161,9 @@ impl Chronicle {
         if app.media.offline() || battle.official.is_some() {
             return;
         }
-        for (tab, ttl) in [(Tab::Overview, 900), (Tab::Notes, super::NOTE_TTL_SECONDS)] {
+        for tab in [Tab::Overview, Tab::Notes] {
             let key = Query::new(tab);
-            if (battle.loading && battle.query == key)
-                || role
-                    .records
-                    .get(&key)
-                    .and_then(|s| s.fetched)
-                    .is_some_and(|t| (chrono::Local::now() - t).num_seconds() < ttl)
-            {
+            if (battle.loading && battle.query == key) || role.fresh(key, chrono::Local::now()) {
                 continue;
             }
             let id = role.id.clone();
@@ -178,7 +173,14 @@ impl Chronicle {
             let task = cx.background_spawn(async move {
                 let device = crate::login::record_device(&dir).ok();
                 weak.upgrade().map(|s| {
-                    api::record(&crate::net::Official, device.as_ref(), &s, &id, key, &names)
+                    ninix_records::record(
+                        &crate::net::Official,
+                        device.as_ref(),
+                        &s,
+                        &id,
+                        key,
+                        &names,
+                    )
                 })
             });
             cx.spawn(async move |this, cx| {
@@ -190,11 +192,7 @@ impl Chronicle {
                             if b.generation != view.generation || b.selected != Some(view.index) {
                                 return;
                             }
-                            let role = &mut b.roles[view.index];
-                            if tab == Tab::Overview {
-                                role.names = record.names;
-                            }
-                            role.records.insert(key, record.snapshot);
+                            b.roles[view.index].cache_record(record);
                             cx.notify();
                         });
                     }

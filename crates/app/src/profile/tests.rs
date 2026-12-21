@@ -2,10 +2,20 @@ use super::*;
 use crate::vault;
 
 #[test]
-fn portable_is_relative_and_missing_custom_drive_is_not_reinitialized() -> Result<()> {
+fn saved_locations_round_trip_and_missing_drives_are_not_reinitialized() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let locations = Locations::new(tmp.path().to_owned(), tmp.path().join("local"))?;
+    let locations = Locations::new(tmp.path().to_owned(), Some(tmp.path().join("local")))?;
     assert!(locations.configured()?.is_none());
+    let local = tmp.path().join("local");
+    let docs = tmp.path().join("文档").join("Ninix");
+    for root in [&local, &docs] {
+        let data = root.join("data");
+        prepare(&data)?;
+        Database::open(&data)?;
+        locations.select(root)?;
+        let reopened = Locations::new(tmp.path().to_owned(), Some(local.clone()))?;
+        assert_eq!(reopened.configured()?, Some(data));
+    }
     let data = tmp.path().join("data");
     Database::open(&data)?;
     locations.select(tmp.path())?;
@@ -23,7 +33,7 @@ fn portable_is_relative_and_missing_custom_drive_is_not_reinitialized() -> Resul
 #[test]
 fn migration_preserves_credentials_backups_and_old_copy() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let locations = Locations::new(tmp.path().to_owned(), tmp.path().join("local"))?;
+    let locations = Locations::new(tmp.path().to_owned(), Some(tmp.path().join("local")))?;
     let data = tmp.path().join("data");
     prepare(&data)?;
     let db = Database::open(&data)?;

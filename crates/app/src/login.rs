@@ -35,6 +35,16 @@ use windows::{
     core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 
+/// 只查询本机加载器，不创建浏览器、配置目录或联网会话。
+pub(crate) fn webview_version() -> Option<String> {
+    let mut version = PWSTR::null();
+    // 加载器返回由 COM 分配的字符串，take_pwstr 负责复制和释放。
+    let result =
+        unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
+    let version = take_pwstr(version);
+    (result.is_ok() && !version.is_empty()).then_some(version)
+}
+
 const AUTHORIZE: u32 = WM_APP + 11;
 const CANCEL: u32 = WM_APP + 12;
 const GO_BACK: u32 = WM_APP + 13;

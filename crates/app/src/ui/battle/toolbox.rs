@@ -1,6 +1,7 @@
 //! 米游社工具箱。只有「战绩」和「验证账号」进入官方战绩窗口。
-use super::super::{home::hint, *};
-use super::{Battle, Event, Recovery, model::*, view::glyph};
+use super::super::*;
+use super::{Battle, Event, Recovery, view::glyph};
+use ninix_records::*;
 
 mod daily;
 

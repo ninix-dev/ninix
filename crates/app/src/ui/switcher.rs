@@ -1,5 +1,5 @@
 //! 首页竖排游戏库与其他页面底栏。滚动只改变可见范围，选中游戏才更新首页和游戏库。
-use super::home::{EDGE, FLYOUT_RIGHT, FLYOUT_TOP, GAME_RAIL_INSET, GAME_RAIL_WIDTH, hint};
+use super::home::{EDGE, FLYOUT_RIGHT, FLYOUT_TOP, GAME_RAIL_INSET, GAME_RAIL_WIDTH};
 use super::navigation::FOOTER;
 use super::*;
 use gpui::{ScrollEvent, Transformation, radians};
@@ -109,6 +109,30 @@ impl Strip {
             slot,
             grid,
         }
+    }
+
+    /// 单独绘制在头像和阴影上方，滑动过程中不改变头像的点击区域。
+    fn selection(&self, index: usize, vertical: bool) -> impl IntoElement {
+        let start = if self.last_start > 0 { ARROW } else { 0. };
+        let position = start + (index - self.first) as f32 * self.slot + 2.;
+        let id = if vertical {
+            "home-selection"
+        } else {
+            "footer-selection"
+        };
+        div()
+            .absolute()
+            .size(px(self.slot - 4.))
+            .border_2()
+            .border_color(rgb(colors().primary))
+            .rounded(px(if vertical { 16. } else { 12. }))
+            .with_spring(id, motion::spring(position), move |s, pos| {
+                if vertical {
+                    s.left(px(2.)).top(px(pos.round()))
+                } else {
+                    s.top_0().left(px(pos.round()))
+                }
+            })
     }
 
     fn arrow(&self, cx: &Cx, forward: bool, vertical: bool) -> Stateful<Div> {
@@ -243,7 +267,13 @@ impl Ninix {
         };
         let selected = games.selected();
         let strip = Strip::new(games.len(), selected, extent, home, self.game_strip_start);
-        let mut group = if home { col().items_center() } else { row() }.flex_none();
+        let mut group = if home {
+            col().w(px(strip.slot)).items_center()
+        } else {
+            row()
+        }
+        .relative()
+        .flex_none();
         if strip.last_start > 0 {
             group = group
                 .on_scroll(cx.listener(move |app, event: &ScrollEvent, _, cx| {
@@ -292,15 +322,14 @@ impl Ninix {
                 .when(home, |s| s.my(px(2.)))
                 .when(!home, |s| s.mx(px(2.)))
                 .rounded(px(if home { 16. } else { 12. }))
-                .border_2()
-                .border_color(rgba(if active {
-                    tint(colors().primary, 0xff)
-                } else {
-                    0
-                }))
                 .child(
                     self.game_icon(name, strip.slot - 12.)
-                        .when(home, |s| s.shadow_md()),
+                        .when(home, |s| s.shadow_md())
+                        .with_spring(
+                            "portrait-size",
+                            motion::spring(f32::from(hovered)),
+                            move |s, t| s.size(px(strip.slot - 12. + (4. * t).round())),
+                        ),
                 )
                 .when_some(
                     badge.filter(|(glyph, _)| {
@@ -353,6 +382,12 @@ impl Ninix {
                 |s, t| s.opacity(0.80 + 0.20 * t.clamp(0., 1.)),
             ));
         }
+        // 翻页后若选中项不可见，不在边缘留下高亮。
+        if (!home || data.preview.is_none())
+            && (strip.first..strip.first + strip.visible).contains(&selected)
+        {
+            group = group.child(strip.selection(selected, home));
+        }
         if strip.last_start > 0 {
             group = group.child(strip.arrow(cx, true, home));
         }
@@ -365,7 +400,12 @@ impl Ninix {
                     .bg(rgba(0xffffff12))
                     .hover(|s| s.bg(rgba(0xffffff30)))
                     .tooltip(hint("添加游戏 · 下载或定位"))
-                    .child(icon("plus", 23., 0xffffff)),
+                    .child(motion::rotate(
+                        icon("plus", 23., 0xffffff),
+                        self.menu == Some(Menu::Games),
+                        0.,
+                        std::f32::consts::FRAC_PI_4,
+                    )),
             );
         }
         if strip.grid {
@@ -509,7 +549,7 @@ impl Ninix {
             .when(self.page != Page::Home, |s| {
                 s.right(px(28.)).bottom(px(FOOTER))
             })
-            .child(motion::enter(games, "games-in", 5., 145))
+            .child(motion::flyout(games, "games-in", true))
     }
 }
 

@@ -258,25 +258,32 @@ impl Art {
     }
 
     pub fn replace(&mut self, next: Self, cx: &mut App) {
-        replace_image(&mut self.poster, next.poster, cx);
+        let old = self.swap_poster(next, cx);
+        self.release_poster(old, cx);
+    }
+
+    /// 过渡只绘制前一张清晰海报，毛玻璃纹理可以立即回收。
+    pub(super) fn swap_poster(&mut self, next: Self, cx: &mut App) -> ImageSource {
         if !Arc::ptr_eq(&self.ambient, &next.ambient) {
             cx.drop_image(std::mem::replace(&mut self.ambient, next.ambient), None);
         }
+        std::mem::replace(&mut self.poster, next.poster)
+    }
+
+    pub(super) fn release_poster(&self, old: ImageSource, cx: &mut App) {
+        // 两款游戏可能共用内置背景，避免清掉当前帧还在使用的资源。
+        match (&old, &self.poster) {
+            (ImageSource::Render(a), ImageSource::Render(b)) if Arc::ptr_eq(a, b) => return,
+            (ImageSource::Resource(a), ImageSource::Resource(b)) if a == b => return,
+            _ => (),
+        }
+        release_image(old, cx);
     }
 
     pub fn release(&self, cx: &mut App) {
         release_image(self.poster.clone(), cx);
         cx.drop_image(self.ambient.clone(), None);
     }
-}
-
-fn replace_image(current: &mut ImageSource, next: ImageSource, cx: &mut App) {
-    match (&*current, &next) {
-        (ImageSource::Render(old), ImageSource::Render(new)) if Arc::ptr_eq(old, new) => return,
-        (ImageSource::Resource(old), ImageSource::Resource(new)) if old == new => return,
-        _ => (),
-    }
-    release_image(std::mem::replace(current, next), cx);
 }
 
 fn release_image(image: ImageSource, cx: &mut App) {

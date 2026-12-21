@@ -1,27 +1,10 @@
 //! 调用 SDK 时转换游戏标识，保持游戏库中 `GameId` 的存储格式不变。
 use anyhow::{Context as _, Result, ensure};
 use ninix_core::GameId;
-use ninix_hoyo_sdk::{
-    Game,
-    gacha::{History, cache},
-};
+use ninix_hoyo_sdk::gacha::{History, cache};
 use std::path::Path;
 
-pub(crate) const fn game(id: GameId) -> Game {
-    match id {
-        GameId::Genshin => Game::Genshin,
-        GameId::StarRail => Game::StarRail,
-        GameId::Zenless => Game::Zenless,
-    }
-}
-
-pub(crate) const fn game_id(game: Game) -> GameId {
-    match game {
-        Game::Genshin => GameId::Genshin,
-        Game::StarRail => GameId::StarRail,
-        Game::Zenless => GameId::Zenless,
-    }
-}
+pub(crate) use ninix_records::{game, game_id};
 
 pub(crate) const fn draws(id: GameId) -> History {
     History::regular(game(id))

@@ -205,7 +205,7 @@ fn theater(item: &Value, names: &Names) -> Report {
         if !list(&act["enemies"]).is_empty() {
             group.add("敌人", team(&act["enemies"], names), "");
         }
-        let perks = join(list(&act["buffs"]).iter().take(12).map(hero_name));
+        let perks = join(list(&act["buffs"]).iter().take(12).map(display_name));
         if !perks.is_empty() {
             group.add("增益", perks, "");
         }
@@ -237,9 +237,10 @@ fn onslaught(battle: &Value, names: &Names) -> Report {
                 Some(2) => "最高总伤害",
                 _ => "伤害",
             };
+            let target = avatar_id(entry);
             let name = list(&run["teams"])
                 .iter()
-                .find(|member| id(member) == id(entry))
+                .find(|member| avatar_id(member) == target)
                 .map_or_else(|| hero(entry, names), |member| hero(member, names));
             group.add(label, name, string(&entry["dps"]));
         }

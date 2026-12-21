@@ -52,10 +52,14 @@ def read(root, *, records=True):
         return state
 
 
-def download(root):
+def downloads(root):
     with closing(sqlite3.connect(database(root).as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
-        return db.execute('SELECT * FROM download_tasks').fetchone()
+        return db.execute('SELECT * FROM download_tasks ORDER BY rowid').fetchall()
+
+
+def download(root):
+    return next(iter(downloads(root)), None)
 
 
 def odes(root):

@@ -1,12 +1,12 @@
-use super::home::{EXPANDED_NEWS, hint};
+use super::home::EXPANDED_NEWS;
 use super::*;
 use crate::media::Mode;
-use gpui::{Transformation, radians};
+
 use motion::Hot;
 
 pub(super) const TOP: f32 = 54.;
 
-fn controls(window: &Window) -> Div {
+pub(super) fn controls(window: &Window) -> Div {
     let mut group = row().h(px(48.)).flex_none().self_start();
     for (name, area) in [
         ("minus", WindowControlArea::Min),
@@ -73,6 +73,14 @@ pub(super) fn profile_anchor(height: f32) -> gpui::Point<gpui::Pixels> {
     )
 }
 
+fn rail_highlight() -> Background {
+    fade(
+        145.,
+        tint(colors().primary, 0x51),
+        tint(colors().primary, 0x1e),
+    )
+}
+
 fn rail_item(
     cx: &Cx,
     action: Action,
@@ -88,13 +96,6 @@ fn rail_item(
         .justify_start()
         .rounded(px(11.))
         .overflow_hidden()
-        .when(active, |s| {
-            s.bg(fade(
-                145.,
-                tint(colors().primary, 0x51),
-                tint(colors().primary, 0x1e),
-            ))
-        })
         .when(!active, |s| s.hover(|s| s.bg(rgba(0xffffff1c))))
         .child(
             row()
@@ -134,11 +135,12 @@ impl Ninix {
             .hover(|s| s.bg(rgba(0xffffff14)))
             .child(icon("ninix", 22., colors().primary))
             .child(num("Ninix", 20., 0xffffff).font_weight(FontWeight::BOLD))
-            .child(
-                icon("chevron-right", 14., colors().subtle_text()).with_transformation(
-                    Transformation::rotate(radians(std::f32::consts::FRAC_PI_2)),
-                ),
-            )
+            .child(motion::rotate(
+                icon("chevron-right", 14., colors().subtle_text()),
+                self.menu == Some(Menu::App),
+                std::f32::consts::FRAC_PI_2,
+                -std::f32::consts::FRAC_PI_2,
+            ))
     }
 
     pub(super) fn sidebar(
@@ -150,13 +152,29 @@ impl Ninix {
         let slot = tab_height(height);
         let profile = self.battle.profile_open();
         let open = self.hovered == Some(Hot::Sidebar) || profile;
-        let section = || {
+        let section = |id: &'static str, selected: Option<usize>| {
             panel()
+                .id(id)
                 .flex_col()
                 .flex_none()
                 .w_full()
                 .p(px(RAIL_PADDING))
                 .gap(px(TAB_GAP))
+                .when_some(selected, |s, index| {
+                    let y = RAIL_PADDING + index as f32 * (slot + TAB_GAP);
+                    s.child(
+                        div()
+                            .absolute()
+                            .left(px(RAIL_PADDING))
+                            .right(px(RAIL_PADDING))
+                            .h(px(slot))
+                            .rounded(px(11.))
+                            .bg(rail_highlight())
+                            .with_spring("page-selection", motion::spring(y), |s, pos| {
+                                s.top(px(pos.round()))
+                            }),
+                    )
+                })
         };
         let tab = |page, glyph: &str, label: &str| {
             let active = self.page == page;
@@ -170,8 +188,16 @@ impl Ninix {
                 active,
             )
         };
-        let pages = section().children(TABS.map(|(page, glyph, label)| tab(page, glyph, label)));
-        let tools = section()
+        let pages = section("rail-pages", TABS.iter().position(|t| t.0 == self.page))
+            .children(TABS.map(|(page, glyph, label)| tab(page, glyph, label)));
+        let tool = if profile {
+            Some(0)
+        } else if self.page == Page::Settings {
+            Some(1)
+        } else {
+            None
+        };
+        let tools = section("rail-tools", tool)
             .child(rail_item(
                 cx,
                 Action::Profile(super::battle::ProfileEvent::Open),
@@ -327,7 +353,7 @@ impl Ninix {
             .absolute()
             .left(px(12.))
             .top(px(TOP + 6.))
-            .child(motion::enter(items, "apps-in", 5., 145))
+            .child(motion::enter(items, "apps-in", -12., 190))
     }
 }
 

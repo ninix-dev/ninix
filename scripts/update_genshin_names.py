@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ENDPOINT = 'https://api-takumi.mihoyo.com/event/platsimulator/config?gids=2&game=hk4e'
-OUTPUT = Path(__file__).resolve().parents[1] / 'crates/app/src/ui/battle/parse/genshin.rs'
+OUTPUT = Path(__file__).resolve().parents[1] / 'crates/records/src/parse/genshin.rs'
 
 
 def generate(avatars):

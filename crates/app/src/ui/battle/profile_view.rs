@@ -1,5 +1,5 @@
 use super::{Battle, ProfileEvent as Event};
-use crate::ui::{home::hint, *};
+use crate::ui::*;
 
 fn action(event: Event) -> Action {
     Action::Profile(event)
@@ -196,7 +196,7 @@ impl Ninix {
                 gpui::anchored()
                     .position(navigation::profile_anchor(height))
                     .snap_to_window_with_margin(px(12.))
-                    .child(motion::enter(card, "profile-in", 7., 160)),
+                    .child(motion::flyout(card, "profile-in", false)),
             )
     }
 }

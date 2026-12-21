@@ -148,7 +148,7 @@ fn timing_only_updates_one_game_and_session() -> Result<()> {
 #[test]
 fn task_progress_survives_restart_and_resets_on_replacement() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let mut task = Download {
+    let task = Download {
         game: "genshin".into(),
         global: false,
         audio: 1,
@@ -159,26 +159,62 @@ fn task_progress_survives_restart_and_resets_on_replacement() -> Result<()> {
     };
     let db = Database::open(tmp.path())?;
     db.save_download(&task)?;
-    db.save_progress(&Progress {
-        step: "Downloading".into(),
-        percent: 0.2,
-        speed: 400,
-        finished: 20,
-        total: 100,
-    })?;
+    db.save_progress(
+        &task.path,
+        &Progress {
+            step: "Downloading".into(),
+            percent: 0.2,
+            speed: 400,
+            finished: 20,
+            total: 100,
+        },
+    )?;
     drop(db);
     let db = Database::open(tmp.path())?;
-    assert_eq!(db.download()?.as_ref(), Some(&task));
+    assert_eq!(db.downloads()?[0].0, task);
     db.save_download(&task)?;
-    let progress = db.progress()?.unwrap();
+    let mut second = Download {
+        path: tmp.path().join("another"),
+        ..task
+    };
+    db.save_download(&second)?;
+    let mut rows = db.downloads()?;
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].1.is_none());
+    let progress = rows.remove(0).1.unwrap();
     assert_eq!(
         (progress.finished, progress.total, progress.speed),
         (20, 100, 0)
     );
-    task.target = "2.0".into();
-    db.save_download(&task)?;
-    assert!(db.progress()?.is_none());
-    db.clear_download()?;
-    assert!(db.download()?.is_none());
+    db.save_progress(&second.path, &progress)?;
+    db.clear_download(&task.path)?;
+    assert_eq!(db.downloads()?[0].1, Some(progress));
+    second.target = "2.0".into();
+    db.save_download(&second)?;
+    assert!(db.downloads()?[0].1.is_none());
+    db.clear_download(&second.path)?;
+    assert!(db.downloads()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn upgrade_and_restore_v1_preserve_the_paused_task() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let old = Connection::open(root.join(FILE_NAME))?;
+    old.execute_batch(SCHEMA)?;
+    old.execute_batch("DROP TABLE download_tasks; PRAGMA user_version=1;")?;
+    old.execute_batch(include_str!("v1_downloads.sql"))?;
+    old.execute("INSERT INTO download_tasks VALUES(1,'star_rail',0,1,?1,0,'pre','4.8.0','Downloading',0.5,12,24)",[text(root)?])?;
+    drop(old);
+    let db = Database::open(root)?;
+    let copy = root.join("backups").read_dir()?.next().unwrap()?.path();
+    assert_eq!(identity(&Connection::open(&copy)?)?.1, 1);
+    let before = db.downloads()?;
+    assert_eq!(before[0].1.as_ref().unwrap().finished, 12);
+    db.clear_download(root)?;
+    db.restore(&copy, &root.join("safe.db"))?;
+    assert_eq!(db.downloads()?, before);
+    db.backup(&root.join("v2.db"))?;
     Ok(())
 }

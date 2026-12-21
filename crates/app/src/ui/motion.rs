@@ -2,7 +2,7 @@
 use super::{Cx, Theme};
 use gpui::{
     Animation, AnimationExt, App, ElementId, IntoElement, SpringAnimation, SpringConfig, Styled,
-    Window, px,
+    Svg, Transformation, Window, px, radians,
 };
 use std::time::Duration;
 
@@ -23,6 +23,26 @@ pub(super) fn enter<T: IntoElement + Styled + 'static>(
     })
 }
 
+/// 从入口所在的一侧展开。只移动面板，保持外层遮罩和点击范围固定。
+pub(super) fn flyout<T: IntoElement + Styled + 'static>(
+    element: T,
+    id: &'static str,
+    from_right: bool,
+) -> impl IntoElement {
+    let offset = if from_right { 18. } else { -18. };
+    element.with_animation(id, ease(205), move |s, t| {
+        s.opacity(t).left(px((offset * (1. - t)).round()))
+    })
+}
+
+pub(super) fn rotate(icon: Svg, active: bool, start: f32, end: f32) -> impl IntoElement {
+    icon.with_spring(
+        "icon-angle",
+        spring(if active { end } else { start }),
+        |s, angle| s.with_transformation(Transformation::rotate(radians(angle))),
+    )
+}
+
 pub(super) fn spring(target: f32) -> SpringAnimation<f32> {
     SpringAnimation::new(SpringConfig::new(1150., 62., 1.))
         .to(target)
@@ -33,6 +53,7 @@ pub(super) fn spring(target: f32) -> SpringAnimation<f32> {
 pub(crate) enum Hot {
     Sidebar,
     Launch,
+    Gear,
     Theme(Theme),
     Avatar(usize),
 }

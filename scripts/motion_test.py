@@ -21,10 +21,16 @@ def cpu_seconds(proc):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--frames', action='store_true', help='保存每次过渡的中间帧和最终画面')
     args = parser.parse_args()
     root = Path('target').resolve()
     root.mkdir(exist_ok=True)
     profile = Path(mkdtemp(prefix='motion-qa-', dir=root))
+    # 两款游戏的内置插画不同，离线即可检查背景渐变，且不受视频时钟干扰。
+    storage.seed(profile, dict(games=[
+        dict(name=name, path=str(profile / str(i) / 'missing.exe'))
+        for i, name in enumerate(('原神', '崩坏：星穹铁道'))
+    ]))
     (storage.data(profile) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
     shots = profile / 'screens'
     print('Profile', profile, flush=True)
@@ -45,30 +51,37 @@ def main():
             user.PostMessageW(hwnd, 0x200 if hover else 0x202, 0, pos)
             while time.perf_counter() - start < .42:
                 frame = capture(hwnd)
-                frames.append((round((time.perf_counter() - start) * 1000), frame))
+                ms = round((time.perf_counter() - start) * 1000)
+                frames.append((ms, frame if args.frames else frame.crop(box)))
                 time.sleep(.008)
             time.sleep(.33)
             settled = capture(hwnd)
             time.sleep(.25)
-            assert not ImageChops.difference(settled.crop(box), capture(hwnd).crop(box)).getbbox(), name + ' kept changing'
+            final = settled.crop(box)
+            assert not ImageChops.difference(final, capture(hwnd).crop(box)).getbbox(), name + ' kept changing'
             seen = set()
             changes = []
             for ms, frame in frames:
-                region = frame.crop(box)
-                delta = ImageChops.difference(region, settled.crop(box))
+                region = frame.crop(box) if args.frames else frame
+                delta = ImageChops.difference(region, final)
                 level = round(max(ImageStat.Stat(delta).mean), 3)
                 if level in seen:
                     continue
                 seen.add(level)
                 changes.append((ms, level))
-                frame.save(shots / f'{name}-{ms:03d}.png')
-            settled.save(shots / f'{name}-end.png')
-            print(name, 'distinct samples', len(seen), 'difference vs final', changes, flush=True)
+                if args.frames:
+                    frame.save(shots / f'{name}-{ms:03d}.png')
+            if args.frames:
+                settled.save(shots / f'{name}-end.png')
+            print(name, 'distinct samples', len(seen), changes if args.frames else '', flush=True)
             if animation.value:
                 assert len(seen) >= 3 and max(seen) > .2, 'Missing intermediate frames on ' + name
             else:
                 assert len(seen) <= 2, 'Unexpected animation under reduced motion'
 
+        sample('launch', 1110, 658, (1070, 644, 1196, 674), hover=True)
+        sample('background', *toolbar(hwnd, 'home-game2', games=2), (320, 160, 945, 490))
+        assert storage.read(profile, records=False)['selected'] == 1
         sample('rail-open', *toolbar(hwnd, 'album'), (16, 65, 190, 480), hover=True)
         sample('rail-close', 555, 300, (16, 65, 190, 480), hover=True)
         sample('page', *toolbar(hwnd, 'album'), (120, 110, 1190, 560))

@@ -1,5 +1,4 @@
 use super::*;
-use crate::ui::home::hint;
 
 const GAP: f32 = 12.;
 const BAR: f32 = 32.;

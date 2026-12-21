@@ -306,7 +306,7 @@ impl Ninix {
                         .rounded(px(9.))
                         .bg(rgba(tint(colors().accent, 0x26)))
                         .hover(|s| s.bg(rgb(colors().hover)))
-                        .tooltip(super::home::hint(if direction < 0. {
+                        .tooltip(hint(if direction < 0. {
                             "上一列"
                         } else {
                             "下一列"
@@ -343,7 +343,7 @@ impl Ninix {
                     "更新记录",
                     false,
                 ))
-                .tooltip(super::home::hint(
+                .tooltip(hint(
                     if hoyo::draws(game).install(&self.lib.data).is_ok() {
                         "打开游戏里的历史记录，按游戏返回的 UID 自动同步。换号后也可以在这里更新。"
                     } else {

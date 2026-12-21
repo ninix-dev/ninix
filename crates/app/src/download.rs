@@ -1,4 +1,4 @@
-//! One task at a time. The worker owns all network, patch and disk-intensive work.
+//! 每个下载任务独占安装器管道。进度和续传记录按安装目录隔离。
 use crate::store;
 use anyhow::{Context, Result, bail, ensure};
 use ninix_hoyo_sdk::catalog::LauncherGame;
@@ -11,6 +11,8 @@ use std::{
     process::{ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
 };
+
+pub(crate) const INSTALLER: &str = "ninix-install.exe";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -155,10 +157,7 @@ impl Job {
         })
     }
 
-    pub fn restore(db: &Database) -> Result<Self> {
-        let Some(task) = db.download()? else {
-            return Ok(Self::default());
-        };
+    pub fn restore(task: Download) -> Result<Self> {
         let game = LauncherGame::ALL
             .into_iter()
             .find(|g| g.key() == task.game)
@@ -192,6 +191,13 @@ pub(crate) struct Info {
     pub audio: u8,
 }
 
+impl Info {
+    // 与安装组件保留的临时文件空间一致，预下载已缓存的整包不重复占位。
+    pub fn enough_space(&self) -> bool {
+        self.free >= self.disk.saturating_add(256 << 20)
+    }
+}
+
 pub(crate) use ninix_storage::Progress;
 
 #[derive(Debug, Deserialize)]
@@ -210,7 +216,7 @@ struct Input {
     paused: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Control(Arc<Mutex<Input>>);
 impl Control {
     pub fn pause(&self) {
@@ -222,18 +228,36 @@ impl Control {
         }
     }
 
-    pub fn start(job: Job, db: &Database) -> Result<(Self, async_channel::Receiver<Reply>)> {
+    fn request(job: &Job) -> Result<(PathBuf, serde_json::Value)> {
         let exe = std::env::current_exe()?
             .parent()
             .context("找不到应用目录")?
-            .join("ninix-install.exe");
+            .join(INSTALLER);
         ensure!(exe.is_file(), "缺少 ninix-install.exe，请使用完整安装包");
-        let mut request = serde_json::to_value(&job)?;
+        let mut request = serde_json::to_value(job)?;
         request["biz"] = job.biz().into();
+        Ok((exe, request))
+    }
+
+    /// 仅供后台检查使用。复用安装协议，不持有数据库或前台任务的控制管道。
+    pub fn inspect(&self, path: &Path, game: LauncherGame) -> Result<Info> {
+        let job = Job::installed(path)?;
+        ensure!(job.game == game, "游戏与配置不匹配");
+        let (exe, request) = Self::request(&job)?;
+        let (tx, _rx) = async_channel::unbounded();
+        match run(&exe, request, self.0.clone(), &tx, None)? {
+            Reply::Info(info) => Ok(info),
+            Reply::Error { message } => bail!("{message}"),
+            _ => bail!("版本检查已中断"),
+        }
+    }
+
+    pub fn start(job: Job, db: &Database) -> Result<(Self, async_channel::Receiver<Reply>)> {
+        let (exe, request) = Self::request(&job)?;
         if job.op != Op::Info {
             job.save(db)?;
         }
-        let db = (job.op != Op::Info).then(|| db.clone());
+        let db = (job.op != Op::Info).then(|| (db.clone(), job.path));
         let control = Control::default();
         let input = control.0.clone();
         let (tx, rx) = async_channel::unbounded();
@@ -255,7 +279,7 @@ fn run(
     request: serde_json::Value,
     input: Arc<Mutex<Input>>,
     tx: &async_channel::Sender<Reply>,
-    db: Option<Database>,
+    db: Option<(Database, PathBuf)>,
 ) -> Result<Reply> {
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
@@ -287,19 +311,19 @@ fn run(
             let reply: Reply = serde_json::from_str(&line?).context("安装组件返回了无效结果")?;
             if let Reply::Progress(progress) = &reply {
                 latest = Some(progress.clone());
-                if let Some(db) = &db
+                if let Some((db, path)) = &db
                     && saved.is_none_or(|last: std::time::Instant| last.elapsed().as_secs() >= 5)
                 {
                     // 下载分块由安装组件管理，进度写盘失败不能中断正在进行的文件更新。
-                    if db.save_progress(progress).is_ok() {
+                    if db.save_progress(path, progress).is_ok() {
                         saved = Some(std::time::Instant::now());
                     }
                 }
             } else {
-                if let (Some(db), Some(progress)) = (&db, &latest)
+                if let (Some((db, path)), Some(progress)) = (&db, &latest)
                     && !matches!(reply, Reply::Done { .. })
                 {
-                    db.save_progress(progress)?;
+                    db.save_progress(path, progress)?;
                 }
                 return Ok(reply);
             }
@@ -341,7 +365,8 @@ mod tests {
                 assert!(paths.insert(job.path.clone()));
                 let db = Database::open(dir.path()).unwrap();
                 job.save(&db).unwrap();
-                let restored = Job::restore(&db).unwrap();
+                let (task, _) = db.downloads().unwrap().pop().unwrap();
+                let restored = Job::restore(task).unwrap();
                 assert_eq!(restored.biz(), job.biz());
                 assert_eq!(restored.audio, 5);
                 assert_eq!(restored.op, Op::Install);
@@ -350,8 +375,11 @@ mod tests {
             }
         }
         let db = Database::open(dir.path()).unwrap();
-        db.clear_download().unwrap();
-        assert_eq!(Job::restore(&db).unwrap().op, Op::Info);
+        assert_eq!(db.downloads().unwrap().len(), paths.len());
+        for path in paths {
+            db.clear_download(&path).unwrap();
+        }
+        assert!(db.downloads().unwrap().is_empty());
     }
 
     #[test]

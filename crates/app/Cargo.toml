@@ -22,6 +22,7 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", default-features = false }
 image.workspace = true
 md5 = "0.8"
+ninix-records = { path = "../records" }
 ninix-storage = { path = "../storage" }
 ninix-core = { path = "../core" }
 ninix-hoyo-sdk.workspace = true

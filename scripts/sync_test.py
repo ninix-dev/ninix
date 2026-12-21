@@ -163,7 +163,7 @@ fn register(body: &[u8]) -> Result<Vec<u8>> {
 #[allow(dead_code)]
 fn disabled_register(body: &[u8]) -> Result<Vec<u8>> {''')
     # Windows 可能调用第三方文件选择器。直接模拟选取结果，仍由应用登记游戏并检查授权。
-    patch(src/'main.rs','        let folder = matches!(kind, Pick::Folder);',r'''
+    patch(src/'files.rs','        let folder = matches!(kind, Pick::Folder);',r'''
         if matches!(kind, Pick::History(_)) {
             let path = self.lib.dir.with_file_name("client").join("YuanShen.exe");
             cx.spawn(async move |this,cx| {

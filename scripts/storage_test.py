@@ -84,10 +84,27 @@ def main():
     legacy.write_bytes(b'legacy fixture')
     sample = Path('samples/demo.json').resolve()
     with session(root, sample) as (proc, first):
+        resize_client(first, 1000, 600)
+        time.sleep(.45)
         screen = capture(first)
+        assert screen.size == (1000, 600)
         screen.save(root / 'first.png')
-        assert screen.width < 900
-        click(first, screen.width - 80, screen.height - 45)
+        # 只复制主程序，缺少下载组件仍应能进入。确认前不创建配置或数据库。
+        assert not (root / 'config.ini').exists() and not storage.database(root).exists()
+        # 默认位置属于当前用户。先明确切换到临时程序目录，检查第三项高亮后才允许确认。
+        click(first, 325, 280)
+        user.PostMessageW(first, 0x200, 0, (400 << 16) | 600)
+        time.sleep(.55)
+        portable = capture(first)
+        portable.save(root / 'portable.png')
+        # 比较选中框上边缘的蓝色分量，给像素舍入留出余量。
+        local, docs, program, custom = (
+            max(portable.getpixel((x, y))[2] for y in range(260, 265))
+            for x in (113, 219, 325, 431)
+        )
+        if program < 130 or program < max(local, docs, custom) + 45:
+            raise AssertionError('未能确认程序目录已选中，取消测试以保护当前用户目录')
+        click(first, screen.width - 138, screen.height - 55)
         wait(lambda: (root / 'config.ini').exists())
         wait(lambda: not user.IsWindow(first))
         hwnd = wait(lambda: window_for(proc))

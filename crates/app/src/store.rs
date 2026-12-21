@@ -1,3 +1,6 @@
+pub(crate) mod discovery;
+pub use discovery::discover;
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::Write;
@@ -678,7 +681,7 @@ fn executable(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn game_name(path: &Path) -> String {
+pub(crate) fn game_name(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     recognized(path).unwrap_or(&stem).to_owned()
 }
@@ -723,54 +726,6 @@ fn recognized(path: &Path) -> Option<&'static str> {
         "nikke" => "胜利女神：妮姬",
         _ => return None,
     })
-}
-
-/// 只扫描选定的安装目录，跳过游戏数据子目录和目录联接，避免沿链接跨盘扫描。
-pub fn discover(root: &Path) -> Result<Vec<PathBuf>> {
-    let mut pending = vec![(root.to_owned(), 0)];
-    let mut found = Vec::new();
-    let mut visited = 0;
-    while let Some((dir, depth)) = pending.pop() {
-        visited += 1;
-        ensure!(visited <= 1024, "目录过大，请选择更具体的游戏安装目录");
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if depth == 0 => return Err(e.into()),
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let Ok(ty) = entry.file_type() else { continue };
-            let path = entry.path();
-            if ty.is_file() && is_exe(&path) && recognized(&path).is_some() {
-                found.push(path);
-            } else if ty.is_dir()
-                && depth < 3
-                && !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .ends_with("_data")
-            {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if !entry
-                        .metadata()
-                        .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
-                    {
-                        continue;
-                    }
-                }
-                pending.push((path, depth + 1));
-            }
-        }
-    }
-    found.sort();
-    ensure!(
-        !found.is_empty(),
-        "没有识别到已支持的主程序，请直接添加游戏的 .exe 文件"
-    );
-    Ok(found)
 }
 
 #[cfg(test)]

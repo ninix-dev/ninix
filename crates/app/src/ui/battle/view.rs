@@ -1,6 +1,7 @@
 //! 手动导入的离线战绩。在线工具箱由 toolbox 渲染。
 use super::super::*;
-use super::{Battle, Event, model::*};
+use super::{Battle, Event};
+use ninix_records::*;
 
 pub(super) fn glyph(tab: Tab) -> &'static str {
     match tab {

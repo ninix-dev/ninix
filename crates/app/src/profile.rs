@@ -26,7 +26,7 @@ pub fn override_root() -> Option<PathBuf> {
 
 pub struct Locations {
     pub program: PathBuf,
-    pub local: PathBuf,
+    local: Option<PathBuf>,
     pub portable: bool,
     config: PathBuf,
 }
@@ -37,22 +37,32 @@ impl Locations {
             .parent()
             .context("找不到程序目录")?
             .to_owned();
-        let local = dirs::data_local_dir()
-            .context("找不到本地应用数据目录")?
-            .join("Ninix");
-        Self::new(program, local)
+        Self::new(program, dirs::data_local_dir().map(|dir| dir.join("Ninix")))
     }
 
-    fn new(program: PathBuf, local: PathBuf) -> Result<Self> {
+    fn new(program: PathBuf, local: Option<PathBuf>) -> Result<Self> {
         let portable = tempfile::tempfile_in(&program).is_ok();
         let primary = program.join("config.ini");
         let hash = Sha256::digest(program.to_string_lossy().to_lowercase());
         let key = format!("{:016x}", u64::from_be_bytes(hash[..8].try_into()?));
-        let secondary = local.join("profiles").join(key).join("config.ini");
-        let config = if primary.try_exists()? || (portable && !secondary.try_exists()?) {
+        // 配置入口与数据位置独立。先找已有配置，避免程序目录权限变化后重复引导。
+        let profile = |dir: &Path| dir.join("profiles").join(&key).join("config.ini");
+        let secondary = local.as_deref().map(profile);
+        let config = if primary.try_exists()? {
             primary
+        } else if let Some(path) = secondary.as_ref().filter(|p| p.is_file()) {
+            path.clone()
         } else {
-            secondary
+            let documents = dirs::document_dir().map(|dir| profile(&dir.join("Ninix")));
+            if let Some(path) = documents.as_ref().filter(|p| p.is_file()) {
+                path.clone()
+            } else if portable {
+                primary
+            } else if let Some(path) = secondary.filter(|p| p.parent().is_some_and(can_store)) {
+                path
+            } else {
+                documents.context("找不到可用的配置目录")?
+            }
         };
         Ok(Self {
             program,
@@ -60,6 +70,10 @@ impl Locations {
             portable,
             config,
         })
+    }
+
+    pub(crate) fn local(&self) -> Option<PathBuf> {
+        self.local.clone()
     }
 
     pub fn configured(&self) -> Result<Option<PathBuf>> {
@@ -74,7 +88,10 @@ impl Locations {
             .with_context(|| format!("配置无效，已保留 {}", self.config.display()))?;
         let root = match name {
             "." => self.program.clone(),
-            "local" => self.local.clone(),
+            "local" => self
+                .local
+                .clone()
+                .context("找不到已配置的本地应用数据目录")?,
             _ => PathBuf::from(name),
         };
         ensure!(root.is_absolute(), "配置的数据目录必须是绝对路径");
@@ -91,7 +108,7 @@ impl Locations {
         ensure!(root.is_absolute(), "请选择绝对路径");
         let name = if root == self.program {
             "."
-        } else if root == self.local {
+        } else if self.local.as_deref() == Some(root) {
             "local"
         } else {
             root.to_str().context("目录名包含无效字符")?
@@ -104,6 +121,43 @@ impl Locations {
         )
         .context("无法保存数据目录设置")
     }
+}
+
+/// 仅检查创建权限，浏览欢迎页时不在用户的文档或应用数据下创建 Ninix 文件夹。
+pub(crate) fn can_store(root: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    };
+
+    let writable = |dir: &Path, access| {
+        dir.is_dir()
+            && fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)
+                .is_ok()
+    };
+    // 预设目录可能尚未创建。此时检查最近的已有父目录能否创建子目录。
+    // 无权访问时停在该层，不能把上一级的写权限误当成此处可用。
+    let Some(parent) = root
+        .ancestors()
+        .find(|p| !matches!(p.try_exists(), Ok(false)))
+    else {
+        return false;
+    };
+    if !writable(parent, FILE_ADD_SUBDIRECTORY) {
+        return false;
+    }
+    parent != root
+        || ["data", "cache", "logs"].iter().all(|name| {
+            let dir = root.join(name);
+            match dir.try_exists() {
+                Ok(true) => writable(&dir, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY),
+                Ok(false) => true,
+                Err(_) => false,
+            }
+        })
 }
 
 pub fn prepare(data: &Path) -> Result<()> {
@@ -188,7 +242,7 @@ pub fn migrate(db: &Database, dir: &Path, target: &Path, locations: &Locations) 
     locations.select(target)
 }
 
-fn redirected(info: &fs::Metadata) -> bool {
+pub(crate) fn redirected(info: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     info.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
         != 0

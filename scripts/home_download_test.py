@@ -143,8 +143,8 @@ def main():
 
         session(['delay=1', 'home', '@home-add2', '@catalog3', 'delay=3', 'preview', '1045,606', leave, options,
                  leave, transfer, '@home-game1', 'delay=1', 'background',
-                 '800,606', leave, 'delay=.55', 'return', '930,606', leave, paused,
-                 '1122,606', leave, 'delay=.35', 'details', '40,450', leave])
+                 '800,606', leave, 'delay=.55', 'task-list', '755,358', leave, paused,
+                 '820,358', leave, 'delay=.35', 'details', '40,450', leave])
         # The saved library index still points at Genshin. The new install must
         # remain selectable after restarting the launcher.
         assert storage.read(profile)['selected'] == 0

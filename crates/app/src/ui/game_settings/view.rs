@@ -118,7 +118,7 @@ impl Dialog {
         let bounds = window.viewport_size();
         let poster = gpui::Bounds::new(gpui::point(px(0.), px(0.)), bounds);
         // 弹窗直接复用海报的高斯模糊纹理，避免把首页控件和版本文案混入弹窗。
-        let dialog = home::frosted_panel(app.artwork(cx), poster, 1.)
+        let dialog = frosted_panel(app.artwork(cx), poster, 1.)
             .flex_col()
             .items_stretch()
             .id("game-settings")
@@ -231,7 +231,7 @@ impl Dialog {
                         text(path, 14., colors().text)
                             .truncate()
                             .id("exe-path")
-                            .tooltip(home::hint(game.path.display().to_string())),
+                            .tooltip(hint(game.path.display().to_string())),
                     )
                     .child(
                         row()
@@ -643,8 +643,7 @@ impl Dialog {
                             )),
                     )
                     .child(
-                        small(cx, action(Event::Refresh), "refresh-cw")
-                            .tooltip(home::hint("重新扫描")),
+                        small(cx, action(Event::Refresh), "refresh-cw").tooltip(hint("重新扫描")),
                     ),
             )
             .child(filters)
@@ -733,7 +732,7 @@ fn movie_row(cx: &Cx, m: &Movie, i: usize, checked: bool) -> Stateful<Div> {
         .px(px(14.))
         .border_b_1()
         .border_color(rgba(0xffffff0e))
-        .tooltip(home::hint(format!("{}\n{}", m.asset.name(), line)))
+        .tooltip(hint(format!("{}\n{}", m.asset.name(), line)))
         .when(!changed, |s| {
             s.cursor_pointer()
                 .hover(|s| s.bg(rgba(0xffffff10)))
