@@ -112,13 +112,22 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     let prefs = api::Selection::read(&root, &game.config, &r)?;
     let audio = prefs.audio;
     let key = format!("{local},{pre},{}", api::audio_label(audio));
-    let cached = !pre.is_empty() && ini.get("predownload") == key;
+    let mut cached = !pre.is_empty() && ini.get("predownload") == key;
     let free = disk::free(&root)?;
     let mut build = None;
+    let mut preload = None;
     let (bytes, disk) = if r.fresh {
         let main = game.build(&run, false, false, None)?;
         let size = prefs.size(game.branch(false), &main)?;
         build = Some(main);
+        size
+    } else if !pre.is_empty() && (r.op == Op::Info || (r.op == Op::Pre && r.target == pre)) {
+        let plan = assets::preload(&root, &game, &prefs, &local, &run)?;
+        let required = plan.disk_needed();
+        // 清理补丁目录后，旧的完成标记不能挡住重新预下载的入口。
+        cached &= required == 0;
+        let size = (plan.bytes, required);
+        preload = Some(plan);
         size
     } else {
         (0, 0)
@@ -137,7 +146,8 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         "可用版本已变化，请重新检查"
     );
     ensure!(
-        free.saturating_sub(256 << 20) >= if resume { 0 } else { disk } && free >= 256 << 20,
+        free.saturating_sub(256 << 20) >= if r.fresh && resume { 0 } else { disk }
+            && free >= 256 << 20,
         "可用磁盘空间不足"
     );
     run.check()?;
@@ -164,7 +174,9 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         Op::Info => unreachable!(),
         Op::Hot => hot::update(&root, &game, &run)?,
         Op::Pre => {
-            assets::predownload(&root, &game, &prefs, &local, &run)?;
+            preload
+                .context("预下载版本已变化，请重新检查")?
+                .download(&run)?;
             ini.set("predownload", &key)?;
         }
         Op::Update | Op::Install => {

@@ -242,11 +242,24 @@ fn full_install_preload_and_update_without_downloading_twice() -> Result<()> {
     );
     assert!(!root.join(".ninix-install").exists());
     fs::write(root.join("preserve.txt"), "user")?;
+    let info = execute(request(&root, Op::Info, ""), offline(files.clone())?)?;
+    assert_eq!(info["pre"], "2.0.0");
+    assert_eq!(info["bytes"], 5);
+    assert_eq!(info["disk"], 5);
+    assert!(!root.join("ldiff").exists());
     execute(request(&root, Op::Pre, "2.0.0"), offline(files.clone())?)?;
     assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"old");
-    assert_eq!(fs::read(root.join("ldiff/diff_a"))?, b"__new");
+    let patch = root.join("ldiff/diff_a");
+    assert_eq!(fs::read(&patch)?, b"__new");
+    // 模拟用户清理补丁，旧的完成标记不能把缺失的资源算作已下载。
+    fs::remove_file(&patch)?;
+    let missing = execute(request(&root, Op::Info, ""), offline(files.clone())?)?;
+    assert_eq!(missing["cached"], false);
+    assert_eq!(missing["disk"], 5);
+    execute(request(&root, Op::Pre, "2.0.0"), offline(files.clone())?)?;
     let info = execute(request(&root, Op::Info, ""), offline(files)?)?;
     assert_eq!(info["cached"], true);
+    assert_eq!(info["disk"], 0);
     assert_eq!(info["audio"], 5);
     let mut new = sample("2.0.0", b"new")?;
     new.remove("diff_a");

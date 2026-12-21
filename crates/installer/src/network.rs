@@ -11,6 +11,7 @@ struct Progress {
     total: u64,
     finished: u64,
     pending: u64,
+    reported: u64,
     received: u64,
     last: Instant,
     speed: u64,
@@ -20,6 +21,7 @@ pub struct Run {
     #[cfg(test)]
     pub fixtures: Option<std::collections::HashMap<String, Vec<u8>>>,
     client: Client,
+    workers: usize,
     runtime: tokio::runtime::Runtime,
     cancel: Arc<AtomicBool>,
     progress: Mutex<Progress>,
@@ -35,13 +37,24 @@ impl Run {
             .read_timeout(Duration::from_secs(30))
             .user_agent(concat!("Ninix/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        // 每个安装进程各有一个有界工作池。低配置机器减少并行解压的内存峰值。
+        let workers = std::env::var("NINIX_DOWNLOAD_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|v| v.clamp(1, 16))
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map_or(4, usize::from)
+                    .clamp(4, 8)
+            });
         Ok(Self {
             #[cfg(test)]
             fixtures: None,
             cancel,
             client,
+            workers,
             runtime: tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
+                .worker_threads(workers.min(2))
                 .enable_all()
                 .build()?,
             progress: Mutex::new(Progress {
@@ -49,6 +62,7 @@ impl Run {
                 total: 0,
                 finished: 0,
                 pending: 0,
+                reported: 0,
                 received: 0,
                 speed: 0,
                 last: Instant::now(),
@@ -67,6 +81,7 @@ impl Run {
             total,
             finished: 0,
             pending: 0,
+            reported: 0,
             received: 0,
             speed: 0,
             last: Instant::now(),
@@ -224,7 +239,7 @@ impl Run {
         let failed = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let mut workers = Vec::new();
-            for _ in 0..3.min(list.len()) {
+            for _ in 0..self.workers.min(list.len()) {
                 workers.push(scope.spawn(|| {
                     while !failed.load(Ordering::Acquire) {
                         self.check()?;
@@ -256,7 +271,17 @@ impl Progress {
             self.received = 0;
             self.last = Instant::now();
         }
-        let finished = self.finished.saturating_add(self.pending).min(self.total);
+        // 并行请求结束到校验入账之间，pending 会短暂减少。阶段内进度不倒退，
+        // 只有所有文件完成校验才报告 100%。
+        let limit = if self.finished == self.total {
+            self.total
+        } else {
+            self.total.saturating_sub(1)
+        };
+        self.reported = self
+            .reported
+            .max(self.finished.saturating_add(self.pending).min(limit));
+        let finished = self.reported;
         let percent = finished as f64 / self.total.max(1) as f64;
         send(
             &json!({"kind":"progress","step":self.step,"total":self.total,"finished":finished,"speed":self.speed,"percent":percent}),

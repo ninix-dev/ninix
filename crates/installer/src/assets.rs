@@ -133,7 +133,11 @@ pub fn fetch_file(run: &Run, url: &str, path: &Path, len: u64, md5: &str) -> Res
         }
         let result = (|| {
             if offset < len {
-                run.download(url, len, offset, &mut tmp)?;
+                // 合并网络小块，减少写盘次数。暂停也要先写完缓冲，续传前缀才完整。
+                let mut output = io::BufWriter::with_capacity(256 << 10, &mut tmp);
+                let result = run.download(url, len, offset, &mut output);
+                output.flush()?;
+                result?;
             }
             disk::verify(&mut tmp, len, md5, run)
         })();
@@ -152,57 +156,103 @@ pub fn fetch_file(run: &Run, url: &str, path: &Path, len: u64, md5: &str) -> Res
     })
 }
 
-fn download_diffs(root: &Path, plan: &Plan, run: &Run) -> Result<Vec<PathBuf>> {
-    let mut seen = HashSet::new();
-    let mut jobs = vec![];
-    for item in &plan.changes {
-        let d = &item.diff;
-        if seen.insert(&d.id) {
-            jobs.push((cache(root, "ldiff", &d.id)?, item.server.url(&d.id)?, d));
-        }
-    }
-    run.step("Downloading", jobs.iter().map(|j| j.2.size).sum())?;
-    run.parallel(&jobs, |(path, url, d)| {
-        fetch_file(run, url, path, d.size, &d.md5)?;
-        run.advance(d.size)
-    })?;
-    Ok(jobs.into_iter().map(|j| j.0).collect())
+struct Part {
+    path: PathBuf,
+    url: String,
+    size: u64,
+    md5: String,
 }
 
-pub fn predownload(
+/// 预估和传输使用相同的去重结果。一个差分包可能负责成百上千个游戏文件。
+pub struct Preload {
+    parts: Vec<Part>,
+    pub bytes: u64,
+}
+
+impl Preload {
+    fn new(parts: Vec<Part>) -> Result<Self> {
+        let bytes = parts.iter().try_fold(0u64, |n, part| {
+            n.checked_add(part.size).context("预下载大小异常")
+        })?;
+        Ok(Self { parts, bytes })
+    }
+
+    fn diffs(root: &Path, plan: &Plan) -> Result<Self> {
+        let mut seen = HashSet::new();
+        let mut parts = Vec::new();
+        for item in &plan.changes {
+            let d = &item.diff;
+            if seen.insert(&d.id) {
+                parts.push(Part {
+                    path: cache(root, "ldiff", &d.id)?,
+                    url: item.server.url(&d.id)?,
+                    size: d.size,
+                    md5: d.md5.clone(),
+                });
+            }
+        }
+        Self::new(parts)
+    }
+
+    /// 检查版本时只读取元数据，不打开大文件。下载与更新时仍由 fetch_file 完整校验。
+    pub fn disk_needed(&self) -> u64 {
+        self.parts
+            .iter()
+            .filter(|p| {
+                !p.path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == p.size)
+            })
+            .map(|p| p.size)
+            .sum()
+    }
+
+    pub fn download(mut self, run: &Run) -> Result<Vec<PathBuf>> {
+        self.parts
+            .sort_unstable_by_key(|p| std::cmp::Reverse(p.size));
+        run.step("Downloading", self.bytes)?;
+        run.parallel(&self.parts, |part| {
+            fetch_file(run, &part.url, &part.path, part.size, &part.md5)?;
+            run.advance(part.size)
+        })?;
+        Ok(self.parts.into_iter().map(|p| p.path).collect())
+    }
+}
+
+pub fn preload(
     root: &Path,
     game: &Game,
     sel: &Selection,
     local: &str,
     run: &Run,
-) -> Result<()> {
+) -> Result<Preload> {
     if game.has_patch(true, local) {
         let plan = patches(run, game, sel, local, true)?;
         ensure!(!plan.changes.is_empty(), "预下载补丁清单为空");
-        download_diffs(root, &plan, run)?;
-    } else {
-        let current = catalog(run, game, sel, false, &game.build(run, false, false, None)?)?;
-        let mut known: HashSet<_> = current
-            .into_iter()
-            .flat_map(|f| f.file.chunks.into_iter().map(|c| c.id))
-            .collect();
-        let new = catalog(run, game, sel, true, &game.build(run, true, false, None)?)?;
-        let mut jobs = vec![];
-        for item in &new {
-            for chunk in &item.file.chunks {
-                if known.insert(chunk.id.clone()) {
-                    jobs.push((&item.server, chunk));
-                }
+        return Preload::diffs(root, &plan);
+    }
+
+    // 未发布差分包时，排除当前版本已有的分块，只预下载新增的部分。
+    let current = catalog(run, game, sel, false, &game.build(run, false, false, None)?)?;
+    let mut known: HashSet<_> = current
+        .into_iter()
+        .flat_map(|f| f.file.chunks.into_iter().map(|c| c.id))
+        .collect();
+    let new = catalog(run, game, sel, true, &game.build(run, true, false, None)?)?;
+    let mut parts = Vec::new();
+    for item in new {
+        for chunk in item.file.chunks {
+            if known.insert(chunk.id.clone()) {
+                parts.push(Part {
+                    path: cache(root, "chunk", &chunk.id)?,
+                    url: item.server.url(&chunk.id)?,
+                    size: chunk.compressed,
+                    md5: chunk.packed_md5,
+                });
             }
         }
-        run.step("Downloading", jobs.iter().map(|p| p.1.compressed).sum())?;
-        run.parallel(&jobs, |(host, c)| {
-            let path = cache(root, "chunk", &c.id)?;
-            fetch_file(run, &host.url(&c.id)?, &path, c.compressed, &c.packed_md5)?;
-            run.advance(c.compressed)
-        })?;
     }
-    Ok(())
+    Preload::new(parts)
 }
 
 fn patch(root: &Path, change: &Change, run: &Run) -> Result<()> {
@@ -350,7 +400,7 @@ pub fn install(
     if !local.is_empty() {
         if game.has_patch(false, local) {
             let plan = patches(run, game, sel, local, false)?;
-            cleanup = download_diffs(root, &plan, run)?;
+            cleanup = Preload::diffs(root, &plan)?.download(run)?;
             run.step("Patching", plan.changes.iter().map(|p| p.size).sum())?;
             for item in &plan.changes {
                 run.check()?;
@@ -407,6 +457,8 @@ pub fn install(
             run.advance(f.size)?;
         }
     }
+    // 先分派大文件，避免所有小文件完成后只剩单个工作线程处理超大资源。
+    jobs.sort_unstable_by_key(|item| std::cmp::Reverse(item.file.size));
     // 同哈希的小文件仍可能位于不同目录。每个目标路径只有一个写入者。
     let total = jobs
         .iter()
