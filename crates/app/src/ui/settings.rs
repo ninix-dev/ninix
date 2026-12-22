@@ -1,189 +1,256 @@
-//! 外观、联网和本地数据设置。
+//! 启动器全局设置。安装偏好由首页的游戏设置弹窗管理。
 use super::*;
+use crate::theme::blend;
 use motion::Hot;
 
+use components::preferences::{path_caption, section, segment, segments, separator, setting};
+
 impl Ninix {
-    fn theme_picker(&self, cx: &Cx) -> Div {
-        let card = |&(theme, name, description): &(Theme, &str, &str)| {
-            let palette = theme.colors();
-            let selected = self.media.ui_theme() == theme;
-            let hot = Hot::Theme(theme);
-            let hovered = self.hovered == Some(hot);
-            let strip = row().gap(px(4.)).w_full().children(
-                [palette.primary, palette.secondary]
-                    .map(|color| div().flex_1().rounded_full().h(px(8.)).bg(rgb(color))),
+    fn theme_card(
+        &self,
+        cx: &Cx,
+        theme: Theme,
+        name: &str,
+        character: &str,
+        height: f32,
+    ) -> impl IntoElement + use<> {
+        let p = theme.colors();
+        let selected = self.media.ui_theme() == theme;
+        let hot = Hot::Theme(theme);
+        let hover = f32::from(self.hovered == Some(hot));
+        let swatch = div()
+            .relative()
+            .flex_none()
+            .size(px(40.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .size(px(31.))
+                    .rounded_full()
+                    .bg(rgb(p.primary)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .size(px(26.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(p.surface))
+                    .bg(rgb(p.secondary)),
             );
-            let indicator = row()
-                .size(px(18.))
-                .flex_none()
-                .rounded_full()
-                .justify_center()
-                .border_1()
-                .border_color(rgb(if selected {
-                    palette.primary
-                } else {
-                    palette.disabled
-                }))
-                .when(selected, |s| {
-                    s.bg(rgb(palette.primary)).child(
-                        icon("check", 13., palette.on_primary()).with_animation(
+        press(cx, Action::Theme(theme))
+            .on_hover(hot.watch(cx))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(height))
+            .px(px(10.))
+            .gap(px(8.))
+            .rounded(px(14.))
+            .overflow_hidden()
+            .border_2()
+            .child(
+                svg()
+                    .path("icons/constellation.svg")
+                    .absolute()
+                    .right(px(-45.))
+                    .bottom(px(-5.))
+                    .w(px(151.))
+                    .h(px(44.))
+                    .text_color(rgba(tint(p.secondary, if selected { 0x68 } else { 0x32 }))),
+            )
+            .child(swatch)
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(1.))
+                    .child(
+                        strong(name, 15., p.primary)
+                            .font_family("Segoe UI")
+                            .truncate(),
+                    )
+                    .child(text(character, 12., p.accent)),
+            )
+            .when(selected, |s| {
+                s.child(
+                    row()
+                        .size(px(20.))
+                        .flex_none()
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgb(p.primary))
+                        .child(icon("check", 14., p.on_primary()).with_animation(
                             "check-in",
                             motion::ease(175),
-                            |s, t| s.size(px(6. + 7. * t)).opacity(t),
+                            |s, t| s.size(px(7. + 7. * t)).opacity(t),
+                        )),
+                )
+            })
+            .with_spring(
+                ("theme-hover", theme as usize),
+                motion::spring(hover),
+                move |s, t| {
+                    let edge = if selected {
+                        p.primary
+                    } else {
+                        blend(p.border, p.primary, t)
+                    };
+                    let fill = blend(p.surface, p.hover, t);
+                    s.border_color(rgb(edge)).bg(fade(
+                        105.,
+                        tint(fill, 0xff),
+                        tint(
+                            blend(fill, p.primary, if selected { 0.22 } else { 0.08 }),
+                            0xff,
                         ),
-                    )
-                });
-            press(cx, Action::Theme(theme))
-                .on_hover(hot.watch(cx))
-                .flex_1()
-                .min_w_0()
-                .h(px(88.))
-                .flex_col()
-                .gap(px(9.))
-                .px(px(13.))
-                .rounded(px(14.))
-                .bg(rgb(palette.surface))
-                .border_2()
-                .border_color(rgb(if selected {
-                    palette.primary
-                } else {
-                    palette.border
-                }))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(px(9.))
-                        .child(
-                            row()
-                                .size(px(34.))
-                                .flex_none()
-                                .justify_center()
-                                .rounded(px(9.))
-                                .bg(rgb(palette.background))
-                                .child(icon("ninix", 19., palette.primary).with_spring(
-                                    "theme-glyph",
-                                    motion::spring(if hovered { 1. } else { 0. }),
-                                    |s, t| s.size(px(19. + 3. * t)),
-                                )),
-                        )
-                        .child(
-                            col()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    strong(name, 16., palette.primary)
-                                        .font_family("Segoe UI")
-                                        .truncate(),
-                                )
-                                .child(text(description, 12., palette.accent)),
-                        )
-                        .child(indicator),
-                )
-                .child(strip)
-                .with_spring(
-                    ("theme-hover", theme as usize),
-                    motion::spring(if hovered { 1. } else { 0. }),
-                    move |s, t| {
-                        s.bg(rgb(crate::theme::blend(palette.surface, palette.hover, t)))
-                            .when(!selected, |s| {
-                                s.border_color(rgb(crate::theme::blend(
-                                    palette.border,
-                                    palette.primary,
-                                    t,
-                                )))
-                            })
-                    },
-                )
-        };
+                    ))
+                },
+            )
+    }
+
+    fn theme_picker(&self, cx: &Cx, height: f32, columns: usize) -> Div {
         col()
             .gap(px(10.))
-            .w_full()
-            .flex_none()
-            .children(Theme::ALL.chunks(4).map(|group| {
+            .child(heading("sparkles", "外观主题", colors().primary))
+            .children(Theme::ALL.chunks(columns).map(|group| {
                 row()
                     .gap(px(12.))
-                    .w_full()
-                    .flex_none()
-                    .children(group.iter().map(card))
+                    .children(group.iter().map(|&(theme, name, character)| {
+                        self.theme_card(cx, theme, name, character, height)
+                    }))
             }))
     }
 
-    pub(super) fn settings(&self, cx: &Cx) -> Div {
-        let offline = self.media.offline();
-        let mut content = page()
-            .gap(px(12.))
-            .child(
-                row()
-                    .child(strong("设置", 28., colors().text))
-                    .child(space())
-                    .child(button(cx, downloads::tuning::open(), "download", "下载设置", false))
-                    .child(div().w(px(16.)))
-                    .child(press(cx, Action::Update(updates::Event::Open))
-                        .w(px(148.)).h(px(34.)).gap(px(8.)).rounded(px(10.))
-                        .hover(|s|s.bg(rgb(colors().hover)))
-                        .child(icon("refresh-cw",15.,colors().primary))
-                        .child(text(format!("检查更新 · {}",env!("CARGO_PKG_VERSION")),14.,colors().text))
-                        .tooltip(hint("检查 Ninix 启动器版本"))),
+    fn general_settings(&self, cx: &Cx, height: f32) -> Div {
+        let online = !self.media.offline();
+        let network = setting(
+            height,
+            "官方内容",
+            subtitle(if online {
+                "自动更新背景、轮播和公告"
+            } else {
+                "仅显示已缓存的背景、轮播和公告"
+            }),
+        )
+        .child(
+            toggle(
+                cx,
+                Action::Offline,
+                if online {
+                    "联网更新"
+                } else {
+                    "仅用缓存"
+                },
+                online,
             )
-            .child(
-                col()
-                    .gap(px(8.))
-                    .child(strong("外观主题", 16., colors().text))
-                    .child(self.theme_picker(cx)),
-            )
-            .child(
-                panel().py(px(15.)).child(
-                    row().gap(px(16.))
-                        .child(col().flex_1().gap(px(6.))
-                            .child(heading("news", "官方内容", colors().primary))
-                            .child(subtitle("从米哈游国服公开接口获取背景、轮播与公告。关闭联网后，首页只使用已有缓存。")))
-                        .child(button(cx, Action::Offline, if offline { "minus" } else { "check" },
-                            if offline { "仅用缓存" } else { "联网更新" }, !offline)),
-                ),
-            );
-        if let Some(g) = self.lib.data.current() {
-            content = content.child(
-                panel().py(px(15.)).child(
-                    row()
-                        .gap(px(15.))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(9.))
-                                .child(heading("gamepad-2", &g.name, colors().primary))
-                                .child(
-                                    text(g.path.display().to_string(), 13., colors().subtle_text())
-                                        .truncate(),
-                                ),
-                        )
-                        .child(button(
-                            cx,
-                            Action::Reveal(self.lib.data.selected),
-                            "folder-open",
-                            "安装目录",
-                            false,
-                        ))
-                        .child(button(
-                            cx,
-                            Action::Go(Page::Background),
-                            "image",
-                            "游戏背景",
-                            false,
-                        )),
-                ),
-            );
-        }
+            .tooltip(hint(if online {
+                "切换到仅用缓存，暂停下载和在线查询"
+            } else {
+                "恢复联网更新"
+            })),
+        );
+
         let tray = self.media.close_to_tray();
-        content.child(self.storage_panel(cx))
-            .child(panel().py(px(15.)).child(row().gap(px(10.))
-                .child(col().flex_1().gap(px(6.)).child(heading("minus","关闭主窗口时",colors().primary))
-                    .child(subtitle("托盘中仍会计时和下载。右键托盘图标可完全退出。")))
-                .child(chip(cx,Action::CloseToTray(false),"退出",!tray))
-                .child(chip(cx,Action::CloseToTray(true),"收进托盘",tray))
-                .child(button(cx,Action::HideToTray,"minus","立即隐藏",false))))
-            .child(panel().py(px(15.)).child(row().gap(px(18.)).child(col().gap(px(8.)).flex_1().child(heading("info","抽卡数据格式",colors().warning))
-                .child(subtitle("支持 UIGF 导入及单账号导出。缺少导出必需字段的记录仍可在本地分析。")))
-                .child(button(cx,Action::Standard,"external-link","UIGF-Org",false))))
+        let close = setting(height, "关闭主窗口时", subtitle("托盘内可计时和下载"))
+            .child(
+                segments()
+                    .child(segment(cx, Action::CloseToTray(false), "退出", !tray))
+                    .child(segment(cx, Action::CloseToTray(true), "收进托盘", tray)),
+            )
+            .child(
+                button(cx, Action::HideToTray, "minus", "立即隐藏", false)
+                    .tooltip(hint("临时收进托盘，右键托盘图标可退出 Ninix")),
+            );
+
+        let game = if let Some(game) = self.lib.data.current() {
+            setting(height, &game.name, path_caption("game-path", &game.path)).child(button(
+                cx,
+                Action::Reveal(self.lib.data.selected),
+                "folder-open",
+                "安装目录",
+                false,
+            ))
+        } else {
+            setting(
+                height,
+                self.lib.data.current_name().unwrap_or("游戏预览"),
+                subtitle("尚未添加到游戏库"),
+            )
+            .child(button(
+                cx,
+                Action::Go(Page::Games),
+                "gamepad-2",
+                "游戏库",
+                false,
+            ))
+        }
+        .child(button(
+            cx,
+            Action::Go(Page::Background),
+            "image",
+            "游戏背景",
+            false,
+        ));
+
+        section(heading("sliders-horizontal", "常规", colors().primary))
+            .child(network)
+            .child(separator())
+            .child(close)
+            .child(separator())
+            .child(game)
+    }
+
+    pub(super) fn settings(&self, cx: &Cx, width: f32, height: f32) -> Div {
+        let compact = height < 525.;
+        let stacked = width < 800.;
+        let row_height = if compact { 62. } else { 71. };
+        let header = row()
+            .gap(px(12.))
+            .child(strong("设置", 28., colors().text))
+            .child(
+                text(
+                    concat!("Ninix ", env!("CARGO_PKG_VERSION")),
+                    13.,
+                    colors().accent,
+                )
+                .font_family("Segoe UI")
+                .rounded(px(7.))
+                .px(px(8.))
+                .py(px(3.))
+                .bg(rgba(0xffffff12)),
+            )
+            .child(space())
+            .child(button(cx, downloads::tuning::open(), "download", "下载设置", false).w(px(114.)))
+            .child(
+                button(
+                    cx,
+                    Action::Update(updates::Event::Open),
+                    "refresh-cw",
+                    "检查更新",
+                    self.updates.available(),
+                )
+                .w(px(114.)),
+            );
+        page()
+            .pb_0()
+            .gap(px(if compact { 10. } else { 14. }))
+            .child(header)
+            .child(self.theme_picker(
+                cx,
+                if compact { 60. } else { 70. },
+                if stacked { 2 } else { 4 },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(14.))
+                    .when(stacked, |s| s.flex_col())
+                    .child(self.general_settings(cx, row_height))
+                    .child(self.storage_panel(cx, row_height)),
+            )
     }
 }

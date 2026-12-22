@@ -99,7 +99,7 @@ impl Ninix {
             Page::Ledger => self.ledger(cx, inner_width, inner_height),
             Page::Beyond => self.beyond(cx, inner_width, inner_height),
             Page::Tools => self.tools(cx),
-            Page::Settings => self.settings(cx),
+            Page::Settings => self.settings(cx, inner_width, inner_height),
         };
         let body = col()
             .id(format!(

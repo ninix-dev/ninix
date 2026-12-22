@@ -697,27 +697,31 @@ impl Ninix {
             focus.focus(window, cx);
         }
         let size = window.viewport_size();
-        let body = if let Some(tuning) = &d.tuning {
-            tuning.render(cx)
-        } else if d.list {
-            d.task_list(cx, f32::from(size.height))
-        } else if let Some(picker) = &d.folder {
-            picker.render(cx)
+        let dialog = if let Some(tuning) = &d.tuning {
+            preferences::dialog(self.artwork(cx), size)
+                .w(px(792.))
+                .child(tuning.render(cx))
         } else {
-            self.download_options(cx)
-        };
-        let dialog = col()
-            .id("download-options")
-            .occlude()
-            .w(px(if d.folder.is_some() { 720. } else { 568. }))
-            .p(px(24.))
-            .gap(px(18.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(rgba(0xffffff33))
-            .bg(rgba(tint(colors().surface, 0xe8)))
-            .shadow_lg()
-            .child(body);
+            let body = if d.list {
+                d.task_list(cx, f32::from(size.height))
+            } else if let Some(picker) = &d.folder {
+                picker.render(cx)
+            } else {
+                self.download_options(cx)
+            };
+            col()
+                .w(px(if d.folder.is_some() { 720. } else { 568. }))
+                .p(px(24.))
+                .gap(px(18.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(rgba(0xffffff33))
+                .bg(rgba(tint(colors().surface, 0xe8)))
+                .shadow_lg()
+                .child(body)
+        }
+        .id("download-options")
+        .occlude();
         Some(
             layer()
                 .id("download-mask")

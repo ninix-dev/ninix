@@ -40,19 +40,26 @@ def main():
             user.PostMessageW(hwnd, 0x200, 0, (260 << 16) | 212)
             time.sleep(.3)
 
-        def custom_rate(_, hwnd):
-            # 使用窗口消息验证自定义小数输入。只发送给本脚本创建的窗口。
-            for key in (ord('2'), 0xbe, ord('5')):
-                scan = user.MapVirtualKeyW(key, 0) << 16
-                user.PostMessageW(hwnd, 0x100, key, scan | 1)
-                user.PostMessageW(hwnd, 0x101, key, scan | 0xc0000001)
-                time.sleep(.1)
+        def keys(*codes):
+            def send(_, hwnd):
+                # 只发送给本脚本创建的窗口。
+                for key in codes:
+                    scan = user.MapVirtualKeyW(key, 0) << 16
+                    user.PostMessageW(hwnd, 0x100, key, scan | 1)
+                    user.PostMessageW(hwnd, 0x101, key, scan | 0xc0000001)
+                    time.sleep(.1)
+            return send
+
+        def preset_saved(_, hwnd):
+            assert json.loads(settings.read_text())['downloads'] == {'limit_kib': 10240, 'threads': 1}
 
         session(['891,606', leave, 'delay=.4', 'days', '775,137', leave, 'weeks', '867,137', leave, 'months',
                  '405,536', 'delay=.4', 'shifted', '895,535', 'delay=.5', 'library', '@settings', 'settings',
-                 '914,100', 'download', '521,288', '834,398', 'edited', '815,486', 'delay=.5', 'saved',
-                 '918,88', '745,236', custom_rate, 'custom', '815,486', 'delay=.5',
-                 '918,88', '365,288', '741,485', 'delay=.4'])
+                 '950,88', 'download', '528,392', '740,392', 'edited', '916,500', 'delay=.5', 'saved', preset_saved,
+                 # 清空限速后回车不提交，仍能直接输入 2.5 并再次回车保存。
+                 '950,88', '528,434', keys(8, 13), 'invalid', preset_saved,
+                 keys(ord('2'), 0xbe, ord('5')), 'custom', keys(13), 'delay=.5',
+                 '950,88', '277,392', '656,392', '818,500', 'delay=.4'])
         # 第二份安装只运行短时测试程序，在计时中打开统计，并保持弹窗直到它退出。
         helper = Path(games[1]['path'])
         helper.parent.mkdir()
@@ -63,7 +70,11 @@ fn main() { std::thread::sleep(std::time::Duration::from_secs(6)); }
         subprocess.run(['rustc', source, '-o', helper], check=True)
         session(['@home-game2', 'delay=.6', '675,558', leave, 'delay=.4', 'empty',
                  '75,273', '810,558', 'delay=1.5', '675,558', leave, 'delay=.4', 'running',
-                 'delay=1.4', 'tick', 'delay=4.5', 'finished'], (960, 620))
+                 'delay=1.4', 'tick', 'delay=4.5', 'finished', keys(27), 'delay=.25',
+                 '@settings', '745,88', 'compact-download', '794,410', 'compact-edited', keys(27)], (960, 620))
+
+        with Image.open(shots / 'compact-download.png') as before, Image.open(shots / 'compact-edited.png') as after:
+            assert ImageChops.difference(before, after).crop((637, 285, 704, 333)).getbbox(), '未切换至 16 线程'
 
         def chart(name):
             with Image.open(shots / (name + '.png')) as shot:

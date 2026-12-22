@@ -118,13 +118,10 @@ def tray(proc, hwnd, profile):
     user.PostMessageW(hwnd, 0x8361, 1, 0x202)
     wait(lambda: user.IsWindowVisible(hwnd))
     hit(hwnd, HTMINBUTTON, '从托盘恢复')
-    # 仅在测试中临时增高客户区，复用游戏设置回归的退出开关坐标。
-    resize_client(hwnd, 1184, 880)
-    time.sleep(.25)
     click(hwnd, *toolbar(hwnd, 'settings'))
     time.sleep(.6)
     capture(hwnd).save(profile/'screens'/'tray-settings.png')
-    click(hwnd, 895, 761)
+    click(hwnd, 390, 477)
     wait(lambda: not json.loads((storage.data(profile)/'settings.json').read_text('utf8')).get('close_to_tray'))
 
 

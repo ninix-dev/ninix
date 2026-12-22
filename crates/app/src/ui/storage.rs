@@ -1,4 +1,5 @@
 //! 设置页的数据管理。首次启动选择目录的流程在 welcome 中。
+use super::components::preferences::{path_caption, section, separator, setting};
 use super::*;
 use crate::profile::{self, Locations};
 use anyhow::{Context as _, Result, ensure};
@@ -35,6 +36,7 @@ pub(crate) enum Event {
 #[derive(Default)]
 pub(crate) struct Storage {
     pending: Option<(Event, PathBuf)>,
+    scan: Option<gpui::Task<()>>,
     size: Option<u64>,
     busy: bool,
 }
@@ -51,14 +53,15 @@ impl Ninix {
             cx.background_spawn(
                 async move { profile::media_cache(&dir, None).map(|(size, _)| size) },
             );
-        cx.spawn(async move |this, cx| {
+        // 再次进入或清理后只接收最后一次统计结果。
+        self.storage.scan = Some(cx.spawn(async move |this, cx| {
             let size = size.await.ok();
             let _ = this.update(cx, |app, cx| {
                 app.storage.size = size;
+                app.storage.scan = None;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn storage_event(&mut self, event: Event, cx: &mut Cx) -> Result<()> {
@@ -171,104 +174,115 @@ impl Ninix {
         Ok(())
     }
 
-    pub(super) fn storage_panel(&self, cx: &Cx) -> Div {
-        let mut card = panel()
-            .py(px(15.))
-            .gap(px(9.))
-            .child(heading("folder-open", "本地数据", colors().primary))
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(
-                        text(
-                            self.lib.dir.display().to_string(),
-                            13.,
-                            colors().subtle_text(),
-                        )
-                        .flex_1()
-                        .truncate(),
-                    )
-                    .child(button(
-                        cx,
-                        Action::Pick(Pick::Battle),
-                        "upload",
-                        "导入战绩备份",
-                        false,
-                    ))
-                    .child(button(
-                        cx,
-                        Action::DataDir,
-                        "folder-open",
-                        "打开目录",
-                        false,
-                    )),
-            );
-        if let Some((event, path)) = &self.storage.pending {
-            let note = if matches!(event, Event::Restore) {
-                "将替换游戏库、游玩历史、抽卡及下载任务。当前数据库会先备份。"
-            } else {
-                "将复制数据库、设置、凭据和备份，保留原目录。缓存会按需重建。"
-            };
-            return card
-                .child(subtitle(note))
-                .child(text(path.display().to_string(), 13., colors().text).truncate())
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(subtitle("完成后请重新打开 Ninix。"))
-                        .child(space())
-                        .child(button(cx, action(Event::Cancel), "", "取消", false))
-                        .child(button(
-                            cx,
-                            action(Event::Confirm),
-                            "check",
-                            "确认并退出",
-                            true,
-                        )),
-                );
+    pub(super) fn storage_panel(&self, cx: &Cx, height: f32) -> Div {
+        if let Some((event, target)) = &self.storage.pending {
+            return storage_confirmation(cx, *event, target);
         }
-        let size = self
-            .storage
-            .size
-            .map(|n| format!("媒体缓存 {:.1} MiB", n as f64 / 1048576.))
-            .unwrap_or_else(|| "媒体缓存".into());
+        let header = heading("folder-open", "本地数据", colors().primary)
+            .child(space())
+            .child(
+                press(cx, Action::Standard)
+                    .gap(px(5.))
+                    .h_full()
+                    .px(px(6.))
+                    .rounded(px(8.))
+                    .hover(|s| s.bg(rgba(0xffffff12)))
+                    .child(text("UIGF 抽卡标准", 13., colors().accent))
+                    .child(icon("external-link", 14., colors().accent))
+                    .tooltip(hint(
+                        "支持 UIGF 导入和单账号导出，字段不全的记录仍可在本地分析。",
+                    )),
+            )
+            .child(button(
+                cx,
+                Action::Pick(Pick::Battle),
+                "upload",
+                "导入战绩备份",
+                false,
+            ));
+        let directory = setting(height, "数据目录", path_caption("data-path", &self.lib.dir))
+            .when(profile::override_root().is_none(), |s| {
+                s.child(
+                    button(cx, action(Event::Move), "arrow-right", "迁移目录", false).w(px(114.)),
+                )
+            })
+            .child(button(cx, Action::DataDir, "folder-open", "打开目录", false).w(px(116.)));
+        let database = setting(height, "数据库", subtitle("游戏库和本地记录"))
+            .child(button(cx, action(Event::Restore), "upload", "恢复备份", false).w(px(114.)))
+            .child(button(cx, action(Event::Backup), "download", "备份数据库", false).w(px(116.))
+                .tooltip(hint("将游戏库、计时、抽卡和下载任务备份到 backups 文件夹，不包含设置和登录凭据。")));
+        let usage = match self.storage.size {
+            Some(n) => format!("已使用 {}", game_settings::size(n)),
+            None if self.storage.scan.is_some() => "正在统计…".into(),
+            None => "无法统计占用空间".into(),
+        };
         let limit = match self.media.cache_limit() {
             0 => "不限大小".into(),
             n => format!("上限 {n} GiB"),
         };
-        card = card.child(subtitle(
-            "数据库备份包含游戏库、计时、抽卡和下载任务。设置和登录凭据单独存放。",
-        ));
-        card.child(
+        let cache = setting(height, "媒体缓存", subtitle(&usage))
+            .child(
+                button(
+                    cx,
+                    action(Event::Limit),
+                    "sliders-horizontal",
+                    &limit,
+                    false,
+                )
+                .w(px(114.))
+                .tooltip(hint("点击切换缓存上限，启动时优先清理较早保存的媒体")),
+            )
+            .child(button(cx, action(Event::Clear), "trash", "清理缓存", false).w(px(116.)));
+        section(header)
+            .child(directory)
+            .child(separator())
+            .child(database)
+            .child(separator())
+            .child(cache)
+    }
+}
+
+fn storage_confirmation(cx: &Cx, event: Event, target: &std::path::Path) -> Div {
+    let (title, label, note) = if matches!(event, Event::Restore) {
+        (
+            "恢复数据库备份",
+            "备份文件",
+            "将替换游戏库、游玩历史、抽卡和下载任务。恢复前会自动备份当前数据库。",
+        )
+    } else {
+        (
+            "迁移数据目录",
+            "新存储目录",
+            "将复制数据库、设置、凭据和备份，保留原目录。缓存会按需重建。",
+        )
+    };
+    section(heading("info", title, colors().warning))
+        .child(
+            col().gap(px(10.)).py(px(12.)).child(subtitle(note)).child(
+                col()
+                    .gap(px(4.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(9.))
+                    .bg(rgba(0x00000036))
+                    .child(strong(label, 14., colors().text))
+                    .child(path_caption("storage-target", target)),
+            ),
+        )
+        .child(space())
+        .child(
             row()
                 .gap(px(8.))
-                .child(button(
-                    cx,
-                    action(Event::Backup),
-                    "download",
-                    "备份数据库",
-                    false,
-                ))
-                .child(button(
-                    cx,
-                    action(Event::Restore),
-                    "upload",
-                    "恢复备份",
-                    false,
-                ))
-                .when(profile::override_root().is_none(), |s| {
-                    s.child(button(
-                        cx,
-                        action(Event::Move),
-                        "folder-open",
-                        "迁移目录",
-                        false,
-                    ))
-                })
+                .pb(px(12.))
+                .child(subtitle("完成后请重新打开 Ninix"))
                 .child(space())
-                .child(subtitle(&size))
-                .child(button(cx, action(Event::Limit), "", &limit, false))
-                .child(button(cx, action(Event::Clear), "trash", "清理缓存", false)),
+                .child(button(cx, action(Event::Cancel), "", "取消", false))
+                .child(button(
+                    cx,
+                    action(Event::Confirm),
+                    "check",
+                    "确认并退出",
+                    true,
+                )),
         )
-    }
 }

@@ -48,16 +48,16 @@ def main():
             assert all(u['id'].encode() not in blob for blob in files.values() for u in users)
             return files
 
-        first = session(1, 'initial', ['623,299', '919,553', 'bound'])
+        first = session(1, 'initial', ['620,331', '959,553', 'bound'])
         assert len(first) == 1
-        both = session(2, 'other', ['425,299', '919,553', 'second'])
+        both = session(2, 'other', ['403,331', '959,553', 'second'])
         assert len(both) == 2 and first.items() <= both.items()
-        remaining = session(1, 'restored', ['275,299', '919,553', 'reset'])
+        remaining = session(1, 'restored', ['244,331', '959,553', 'reset'])
         assert remaining.items() == both.items() - first.items()
         assert session(2, 'preserved', []) == remaining
 
         def diff(a, b):
-            box = (205, 270, 770, 323)
+            box = (189, 310, 755, 351)
             with Image.open(output / (a + '.png')) as left, Image.open(output / (b + '.png')) as right:
                 return max(ImageStat.Stat(ImageChops.difference(left.crop(box), right.crop(box))).mean)
 

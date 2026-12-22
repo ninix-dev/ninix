@@ -133,7 +133,7 @@ fn main() {
                     '@home-game2',
                     '@game-settings',
                     'desktop-link',
-                    '903,314',
+                    '914,508',
                     'delay=.8',
                     'created',
                     '886,145',

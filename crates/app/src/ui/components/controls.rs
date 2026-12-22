@@ -136,6 +136,36 @@ pub(in crate::ui) fn chip(
         ))
 }
 
+pub(in crate::ui) fn toggle(cx: &Cx, action: Action, label: &str, on: bool) -> Stateful<Div> {
+    let c = colors();
+    let target = f32::from(on);
+    press(cx, action)
+        .gap(px(10.))
+        .h(px(34.))
+        .hover(|s| s.opacity(0.85))
+        .child(text(label, 14., if on { c.primary } else { c.accent }))
+        .child(
+            row()
+                .w(px(40.))
+                .h(px(22.))
+                .rounded_full()
+                .child(div().size(px(16.)).rounded_full().with_spring(
+                    "thumb",
+                    motion::spring(target),
+                    move |s, t| {
+                        s.ml(px(3. + 18. * t)).bg(rgb(crate::theme::blend(
+                            c.text,
+                            c.on_primary(),
+                            t,
+                        )))
+                    },
+                ))
+                .with_spring("track", motion::spring(target), move |s, t| {
+                    s.bg(rgb(crate::theme::blend(c.disabled, c.primary, t)))
+                }),
+        )
+}
+
 struct Hint(String);
 
 impl Render for Hint {

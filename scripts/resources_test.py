@@ -8,7 +8,7 @@ from tempfile import mkdtemp
 import time
 from types import SimpleNamespace
 
-from PIL import ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageStat
 from window_test import capture, click, run, toolbar, user
 
 
@@ -50,6 +50,9 @@ def main():
     original = {p: p.read_bytes() for p in videos.iterdir()}
     screens = root / 'screens'
 
+    def changed(before, after, box=(184, 154, 984, 570)):
+        return max(ImageStat.Stat(ImageChops.difference(before.crop(box), after.crop(box))).mean)
+
     def exercise(_, hwnd):
         def shoot(name):
             user.PostMessageW(hwnd, 0x200, 0, (310 << 16) | 8)
@@ -62,9 +65,6 @@ def main():
             user.PostMessageW(hwnd, 0x100, 27, 0)
             user.PostMessageW(hwnd, 0x101, 27, 0)
             time.sleep(.3)
-
-        def changed(before, after, box=(184, 154, 984, 570)):
-            return max(ImageStat.Stat(ImageChops.difference(before.crop(box), after.crop(box))).mean)
 
         home = shoot('home')
         click(hwnd, *toolbar(hwnd, 'game-settings'))
@@ -111,7 +111,9 @@ def main():
     run(SimpleNamespace(**opts, client=(1184, 668), steps=[exercise]))
     run(SimpleNamespace(**opts, client=(960, 620), steps=[
         '@game-settings', 'compact', '783,91', 'delay=.5', 'compact-list',
-        '231,215', 'delay=.45', 'compact-restore']))
+        '175,215', 'delay=.45', 'compact-restore']))
+    with Image.open(screens / 'compact-list.png') as local, Image.open(screens / 'compact-restore.png') as restore:
+        assert changed(local, restore, (63, 201, 210, 229)) > 10, '未切换到待恢复列表'
     assert other.read_bytes() == b'keep' and not paths[2].exists()
     print('Resource checks passed')
 

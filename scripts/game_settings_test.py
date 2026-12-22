@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 import storage_fixture as storage
 from window_test import capture, click, run, user
 
@@ -62,16 +62,24 @@ fn main() {
             time.sleep(2.5)
             assert storage.read(profile)['games'][0]['seconds'] >= 1
 
-        session(['@game-settings', 'overview', '715,115', 'launch', '942,204',
-                 '809,115', 'display', '936,204', '626,252', '919,553', 'saved'])
-        assert list((storage.data(profile) / 'credentials').glob('launch-*.bin'))
+        session(['@game-settings', 'overview', '715,115', 'launch', '872,230',
+                 '809,115', 'display', '906,230', '506,350', '959,553', 'saved'])
+        prefs, = (storage.data(profile) / 'credentials').glob('launch-*.bin')
+        saved = prefs.read_bytes()
+        # 小窗口展开自定义分辨率和 HDR 亮度后直接关闭，确认未改写已保存的偏好。
+        session(['@game-settings', 'compact', '710,91', 'compact-display', '394,372',
+                 '853,371', '603,415', 'delay=.4', 'compact-custom', '882,91'], (960, 620))
+        with Image.open(output / 'compact-display.png') as before, Image.open(output / 'compact-custom.png') as after:
+            diff = ImageChops.difference(before, after)
+            for box in [(79, 399, 400, 447), (506, 433, 877, 488)]:
+                assert max(ImageStat.Stat(diff.crop(box)).mean) > 2, '自定义分辨率或亮度控件未展开'
+        assert prefs.read_bytes() == saved, '关闭弹窗时保存了草稿'
         session(['1045,606', restore])
-        session(['@game-settings', 'compact'], (960, 620))
 
         def close_to_tray(proc, hwnd):
             capture(hwnd).save(output / 'tray.png')
             prefs = storage.data(profile) / 'settings.json'
-            click(hwnd, 977, 761)
+            click(hwnd, 451, 477)
             wait(lambda: json.loads(prefs.read_text(encoding='utf8')).get('close_to_tray'))
             user.PostMessageW(hwnd, 0x10, 0, 0)
             wait(lambda: not user.IsWindowVisible(hwnd))
@@ -79,10 +87,16 @@ fn main() {
             user.PostMessageW(hwnd, 0x8361, 1, 0x202)
             wait(lambda: user.IsWindowVisible(hwnd))
             # 恢复后切换回退出模式，确保正常的关闭路径仍可用。
-            click(hwnd, 895, 761)
+            click(hwnd, 390, 477)
             wait(lambda: not json.loads(prefs.read_text(encoding='utf8')).get('close_to_tray'))
+            # 即使默认行为为退出，「立即隐藏」也应能临时收进托盘。
+            click(hwnd, 551, 477)
+            wait(lambda: not user.IsWindowVisible(hwnd))
+            user.PostMessageW(hwnd, 0x8361, 1, 0x202)
+            wait(lambda: user.IsWindowVisible(hwnd))
+            assert not json.loads(prefs.read_text(encoding='utf8')).get('close_to_tray')
 
-        session(['@settings', 'delay=.6', close_to_tray], (1184, 880))
+        session(['@settings', 'delay=.6', close_to_tray])
 
         def exit_from_menu(proc, hwnd):
             user.PostMessageW(hwnd, 0x10, 0, 0)

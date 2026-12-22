@@ -208,7 +208,7 @@ def main():
 
         session([checked, 'update-home', '1045,606', 'delay=.7', confirm('update')])
         (worker / 'current').touch()
-        session([checked, '@game-settings', 'repair-settings', '640,215', 'delay=.7', confirm('repair')])
+        session([checked, '@game-settings', 'repair-settings', '798,447', 'delay=.7', confirm('repair')])
         # 游戏主版本相同时，手动检查和首页入口都只显示确认页。
         (worker / 'plugins').touch()
         (worker / 'paused').unlink(missing_ok=True)
@@ -229,7 +229,7 @@ def main():
             wait_for(lambda: storage.download(profile) is None, '插件任务未完成')
             assert len(storage.read(profile)['games']) == 1
 
-        session([checked, '@game-settings', 'plugins-settings', '559,215', 'delay=.7', manual])
+        session([checked, '@game-settings', 'plugins-settings', '675,447', 'delay=.7', manual])
         session([checked, 'plugin-home', '1045,606', 'delay=.7', confirm('plugin'),
                  '930,606', leave, paused])
         (worker / 'request.json').unlink()

@@ -102,7 +102,7 @@ def main():
                          '@home-game2', wait, 'rail', 'delay=1.2', 'rail2',
                          '@home-game3', wait, 'zzz', 'delay=1.2', 'zzz2',
                          '@home-game1', 'delay=1', 'back', '@settings', 'delay=.4',
-                         '1176,396', 'delay=.4', 'offline-settings'])
+                         '630,405', 'delay=.4', 'offline-settings'])
     prefs = json.loads((storage.data(profile) / 'settings.json').read_text('utf-8'))
     assert prefs['modes'][games[0]['path']] == 'Picture' and prefs['offline']
     for key in ['genshin', 'rail', 'zzz']:

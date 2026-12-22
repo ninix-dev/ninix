@@ -15,34 +15,10 @@ pub(in crate::ui) fn size(n: u64) -> String {
     }
 }
 
-fn tab(cx: &Cx, e: Event, label: impl Into<String>, active: bool) -> Stateful<Div> {
-    press(cx, action(e))
-        .px(px(15.))
+fn tab(cx: &Cx, event: Event, label: impl Into<String>, active: bool) -> Stateful<Div> {
+    segment(cx, action(event), label, active)
+        .px(px(18.))
         .h(px(34.))
-        .rounded(px(10.))
-        .when(active, |s| s.bg(rgba(tint(colors().primary, 0x35))))
-        .when(!active, |s| s.hover(|s| s.bg(rgba(0xffffff14))))
-        .child(strong(
-            label,
-            14.,
-            if active {
-                colors().text
-            } else {
-                colors().subtle_text()
-            },
-        ))
-}
-
-pub(super) fn tile() -> Div {
-    col()
-        .w_full()
-        .px(px(20.))
-        .py(px(16.))
-        .rounded(px(14.))
-        .bg(rgba(0xffffff0c))
-        .border_1()
-        .border_color(rgba(0xffffff1c))
-        .gap(px(12.))
 }
 
 impl Dialog {
@@ -55,27 +31,26 @@ impl Dialog {
         if !self.focus.is_focused(window) {
             self.focus.focus(window, cx);
         }
+        let game = crate::store::launcher_exe(&self.exe);
         let supported = cutscenes::supported(&self.exe);
         let name = &app.lib.data.games[app.lib.data.selected].name;
-        let header = row()
-            .w_full()
-            .h(px(74.))
-            .flex_none()
-            .gap(px(12.))
-            .child(app.game_icon(name, 38.))
-            .child(strong("游戏设置", 21., colors().text))
+        let header = preferences::dialog_header("gamepad-2", "游戏设置")
             .child(
-                text(name, 14., colors().subtle_text())
+                text(name, 13., colors().accent)
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .bg(rgba(0xffffff12))
                     .truncate()
-                    .max_w(px(218.)),
+                    .min_w_0()
+                    .max_w(px(218.))
+                    .id("game-settings-name")
+                    .tooltip(hint(name)),
             )
             .child(space())
             .when(!self.review && self.progress.is_none(), |s| {
                 s.child(
-                    row()
-                        .bg(rgba(0x00000028))
-                        .p(px(3.))
-                        .rounded(px(12.))
+                    segments()
                         .child(tab(
                             cx,
                             Event::Tab(Tab::Overview),
@@ -88,7 +63,7 @@ impl Dialog {
                             "启动设置",
                             self.tab == Tab::Launch,
                         ))
-                        .when(crate::store::launcher_exe(&self.exe).is_some(), |s| {
+                        .when(game.is_some(), |s| {
                             s.child(tab(
                                 cx,
                                 Event::Tab(Tab::Display),
@@ -112,7 +87,8 @@ impl Dialog {
         let body = if matches!(self.tab, Tab::Launch | Tab::Display) {
             self.editor.render(
                 self.tab,
-                crate::store::launcher_exe(&self.exe),
+                game,
+                &self.exe,
                 app.installs.login_supported(&self.exe),
                 cx,
             )
@@ -149,26 +125,17 @@ impl Dialog {
                 })
         };
         let bounds = window.viewport_size();
-        let poster = gpui::Bounds::new(gpui::point(px(0.), px(0.)), bounds);
-        // 弹窗直接复用海报的高斯模糊纹理，避免把首页控件和版本文案混入弹窗。
-        let dialog = frosted_panel(app.artwork(cx), poster, 1.)
-            .flex_col()
-            .items_stretch()
+        let dialog = preferences::dialog(app.artwork(cx), bounds)
             .id("game-settings")
             .occlude()
-            .overflow_hidden()
-            .w(px(844.))
-            .h(px(if supported { 513. } else { 451. }))
-            .px(px(24.))
-            .pb(px(20.))
-            .shadow_lg()
-            .child(layer().rounded(px(R)).bg(fade(
-                135.,
-                tint(colors().surface, 0x4c),
-                tint(colors().background, 0x80),
-            )))
+            .w(px(888.))
+            .h(px(if game.is_some() || supported {
+                513.
+            } else {
+                451.
+            }))
             .child(header)
-            .child(divider())
+            .child(separator())
             .child(body)
             .when_some(self.menu, |s, i| s.child(self.dropdown(cx, i)));
         layer()
@@ -209,67 +176,157 @@ impl Dialog {
     }
 
     fn overview(&self, app: &Ninix, cx: &Cx) -> Div {
+        let sections = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(14.))
+            .child(self.background_panel(app, cx))
+            .child(self.install_panel(app, cx));
+        col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(14.))
+            .pt(px(14.))
+            .child(sections)
+            .when(cutscenes::supported(&self.exe), |s| {
+                s.child(
+                    surface().flex_none().child(
+                        row()
+                            .h(px(52.))
+                            .gap(px(14.))
+                            .child(
+                                col()
+                                    .gap(px(4.))
+                                    .child(heading("video", "过往游戏资源", colors().primary))
+                                    .child(subtitle(
+                                        "按版本、任务或主角管理过场动画，移除后可重新下载。",
+                                    )),
+                            )
+                            .child(space())
+                            .child(button(
+                                cx,
+                                action(Event::Resources),
+                                "arrow-right",
+                                "管理资源",
+                                false,
+                            )),
+                    ),
+                )
+            })
+    }
+
+    fn background_panel(&self, app: &Ninix, cx: &Cx) -> Div {
+        let data = &app.lib.data;
+        let official = data.launcher_game().is_some();
+        let mut header = heading("image", "游戏背景", colors().primary).child(space());
+        if official {
+            let selected = app.mode();
+            let mut modes = segments();
+            for (mode, label) in [(Mode::Video, "官方视频"), (Mode::Picture, "官方图片")] {
+                modes = modes.child(segment(cx, Action::Mode(mode), label, selected == mode));
+            }
+            if data.cover().is_some() {
+                modes = modes.child(segment(
+                    cx,
+                    Action::Mode(Mode::Local),
+                    "自定义",
+                    selected == Mode::Local,
+                ));
+            }
+            header = header.child(modes);
+        }
+        surface()
+            .flex_1()
+            .gap(px(12.))
+            .child(header.h(px(34.)).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .rounded(px(11.))
+                    .overflow_hidden()
+                    .child(backdrop(app.artwork(cx).poster.clone()).rounded(px(11.))),
+            )
+            .child(
+                row()
+                    .gap(px(10.))
+                    .when(official, |s| {
+                        s.child(
+                            button(
+                                cx,
+                                Action::Go(Page::Background),
+                                "layout-grid",
+                                "官方背景",
+                                false,
+                            )
+                            .flex_1(),
+                        )
+                    })
+                    .child(
+                        button(
+                            cx,
+                            Action::Pick(Pick::Wallpaper),
+                            "image",
+                            "选择图片或视频",
+                            false,
+                        )
+                        .flex_1(),
+                    ),
+            )
+    }
+
+    fn install_panel(&self, app: &Ninix, cx: &Cx) -> Div {
         let i = app.lib.data.selected;
         let game = &app.lib.data.games[i];
-        let path = game
-            .path
-            .parent()
-            .unwrap_or(&game.path)
-            .display()
-            .to_string();
         let recent = game.last_played.as_deref().unwrap_or("尚未启动");
-        let mut modes = row().gap(px(8.));
-        if app.lib.data.launcher_game().is_some() {
-            for (mode, label) in [(Mode::Video, "官方视频"), (Mode::Picture, "官方图片")] {
-                modes = modes.child(chip(cx, Action::Mode(mode), label, app.mode() == mode));
-            }
-        }
-        if game.cover.is_some() {
-            modes = modes.child(chip(
-                cx,
-                Action::Mode(Mode::Local),
-                "自定义",
-                app.mode() == Mode::Local,
-            ));
-        }
-        let mut body = col()
-            .flex_1()
-            .pt(px(26.))
-            .gap(px(20.))
+        let path = game.path.parent().unwrap_or(&game.path);
+        let maintenance = game.product().is_some_and(|id| app.downloads.released(id));
+        let stats = row()
+            .relative()
+            .rounded(px(11.))
+            .overflow_hidden()
+            .px(px(14.))
+            .py(px(13.))
+            .gap(px(14.))
+            .bg(fade(
+                110.,
+                tint(colors().primary, 0x28),
+                tint(colors().secondary, 0x0e),
+            ))
             .child(
-                tile()
+                stars()
+                    .absolute()
+                    .right(px(-44.))
+                    .bottom(px(-6.))
+                    .opacity(0.16),
+            )
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(subtitle("累计游玩"))
+                    .child(strong(duration(app.lib.seconds(i)), 16., colors().primary).truncate()),
+            )
+            .child(div().w(px(1.)).h(px(32.)).bg(rgba(0xffffff22)))
+            .child(
+                col()
+                    .gap(px(4.))
+                    .child(subtitle("最近启动"))
+                    .child(strong(recent, 15., colors().text).truncate().w(px(163.))),
+            );
+        surface()
+            .flex_1()
+            .pb(px(14.))
+            .justify_between()
+            .child(
+                col()
+                    .gap(px(8.))
                     .child(
-                        row()
-                            .w_full()
-                            .gap(px(12.))
-                            .child(heading("folder-open", "安装目录", colors().primary))
+                        heading("folder-open", "安装目录", colors().primary)
                             .child(space())
-                            .when(
-                                game.product().is_some_and(|id| app.downloads.released(id)),
-                                |s| {
-                                    s.child(button(
-                                        cx,
-                                        Action::Download(downloads::Event::Plugins(i)),
-                                        "",
-                                        "检查插件",
-                                        false,
-                                    ))
-                                    .child(button(
-                                        cx,
-                                        Action::Download(downloads::Event::Repair(i)),
-                                        "refresh-cw",
-                                        "修复游戏",
-                                        false,
-                                    ))
-                                    .child(button(
-                                        cx,
-                                        Action::Download(downloads::Event::Manage(i)),
-                                        "download",
-                                        "更新与预下载",
-                                        false,
-                                    ))
-                                },
-                            )
                             .child(button(
                                 cx,
                                 Action::Reveal(i),
@@ -278,98 +335,57 @@ impl Dialog {
                                 false,
                             )),
                     )
+                    .child(path_caption("install-path", path)),
+            )
+            .child(stats)
+            .child(
+                row()
+                    .child(strong("快捷启动", 15., colors().text))
+                    .child(space())
                     .child(
-                        text(path, 14., colors().text)
-                            .truncate()
-                            .id("exe-path")
-                            .tooltip(hint(game.path.display().to_string())),
-                    )
-                    .child(
-                        row()
-                            .gap(px(28.))
-                            .child(subtitle(&format!(
-                                "累计游玩   {}",
-                                duration(app.lib.seconds(i))
-                            )))
-                            .child(subtitle(&format!("最近启动   {recent}")))
-                            .child(space())
-                            .child(
-                                press(cx, action(Event::DesktopLink))
-                                    .gap(px(6.))
-                                    .child(icon("external-link", 15., colors().primary))
-                                    .child(text("创建桌面快捷方式", 14., colors().primary))
-                                    .tooltip(hint("通过 Ninix 启动这份安装，沿用账号和启动设置")),
-                            ),
+                        button(
+                            cx,
+                            action(Event::DesktopLink),
+                            "plus",
+                            "创建桌面快捷方式",
+                            false,
+                        )
+                        .tooltip(hint("通过 Ninix 启动这份安装，沿用账号和启动设置")),
                     ),
             )
-            .child(
-                tile().child(
+            .when(maintenance, |s| {
+                s.child(separator()).child(
                     row()
-                        .gap(px(20.))
+                        .gap(px(8.))
                         .child(
-                            img(app.artwork(cx).poster.clone())
-                                .w(px(160.))
-                                .h(px(90.))
-                                .rounded(px(9.))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .child(
-                            col()
-                                .gap(px(12.))
-                                .child(heading("image", "游戏背景", colors().primary))
-                                .child(modes),
-                        )
-                        .child(space())
-                        .when(game.product().is_some(), |s| {
-                            s.child(button(
+                            button(
                                 cx,
-                                Action::Go(Page::Background),
-                                "layout-grid",
-                                "官方背景",
+                                Action::Download(downloads::Event::Plugins(i)),
+                                "wrench",
+                                "检查插件",
                                 false,
-                            ))
-                        })
-                        .child(button(
-                            cx,
-                            Action::Pick(Pick::Wallpaper),
-                            "image",
-                            "选择图片或视频",
-                            false,
-                        )),
-                ),
-            );
-        if cutscenes::supported(&self.exe) {
-            body = body.child(
-                tile().child(
-                    row()
-                        .gap(px(12.))
-                        .child(
-                            col()
-                                .gap(px(6.))
-                                .child(heading("video", "过往游戏资源", colors().primary))
-                                .child(subtitle(
-                                    "按版本、任务或主角选择过场动画，移除后可重新下载。",
-                                )),
+                            )
+                            .flex_1(),
                         )
-                        .child(space())
+                        .child(
+                            button(
+                                cx,
+                                Action::Download(downloads::Event::Repair(i)),
+                                "refresh-cw",
+                                "修复游戏",
+                                false,
+                            )
+                            .flex_1(),
+                        )
                         .child(button(
                             cx,
-                            action(Event::Resources),
-                            "arrow-right",
-                            "管理资源",
+                            Action::Download(downloads::Event::Manage(i)),
+                            "download",
+                            "更新与预下载",
                             true,
                         )),
-                ),
-            );
-        } else {
-            body = body.child(
-                row()
-                    .gap(px(8.))
-                    .child(icon("info", 16., colors().muted))
-                    .child(subtitle("过往游戏资源管理目前仅支持《原神》正式服。")),
-            );
-        }
-        body
+                )
+            })
     }
 
     fn resources(&self, app: &Ninix, lib: &Library, cx: &Cx) -> Div {
@@ -459,13 +475,26 @@ impl Dialog {
                 .min_h_0()
                 .pt(px(24.))
                 .gap(px(16.))
-                .child(strong(
-                    format!("确认{verb} {count} 个过场动画？"),
-                    21.,
-                    colors().text,
-                ))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(icon(
+                            if remove { "trash" } else { "refresh-cw" },
+                            21.,
+                            if remove {
+                                colors().error
+                            } else {
+                                colors().primary
+                            },
+                        ))
+                        .child(strong(
+                            format!("确认{verb} {count} 个过场动画？"),
+                            21.,
+                            colors().text,
+                        )),
+                )
                 .child(text(note, 14., colors().subtle_text()))
-                .child(tile().flex_1().min_h_0().child(list))
+                .child(surface().flex_1().min_h_0().child(list))
                 .child(
                     row()
                         .w_full()
@@ -504,18 +533,21 @@ impl Dialog {
             .w_full()
             .gap(px(8.))
             .flex_none()
-            .child(tab(
-                cx,
-                Event::Show(Operation::Remove),
-                format!("本地  {}", lib.movies.len() - missing),
-                remove,
-            ))
-            .child(tab(
-                cx,
-                Event::Show(Operation::Restore),
-                format!("待恢复  {missing}"),
-                !remove,
-            ))
+            .child(
+                segments()
+                    .child(segment(
+                        cx,
+                        action(Event::Show(Operation::Remove)),
+                        format!("本地  {}", lib.movies.len() - missing),
+                        remove,
+                    ))
+                    .child(segment(
+                        cx,
+                        action(Event::Show(Operation::Restore)),
+                        format!("待恢复  {missing}"),
+                        !remove,
+                    )),
+            )
             .child(space());
         if known > 0 {
             for i in 0..3 {
@@ -569,13 +601,12 @@ impl Dialog {
         } else {
             "没有符合条件的待恢复动画"
         };
-        let rows = div()
+        let rows = surface()
+            .p(px(0.))
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .rounded(px(12.))
-            .bg(rgba(0x00000020))
             .when(!self.visible.is_empty(), |s| s.child(list))
             .when(self.visible.is_empty(), |s| {
                 s.flex()
@@ -667,7 +698,7 @@ impl Dialog {
                     .child(
                         col()
                             .gap(px(2.))
-                            .child(strong("过往游戏资源", 18., colors().text))
+                            .child(heading("video", "过往游戏资源", colors().primary))
                             .child(text(
                                 format!("{}    ·    {desc}", lib.install.version),
                                 12.,

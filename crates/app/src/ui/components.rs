@@ -3,6 +3,7 @@ use super::*;
 use gpui::{Bounds, ImageSource, Pixels, canvas};
 
 mod controls;
+pub(super) mod preferences;
 pub(super) use controls::*;
 
 pub(super) fn row() -> Div {

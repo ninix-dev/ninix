@@ -1,6 +1,7 @@
 """Exercise first run and portable storage in an isolated, offline release copy."""
 import argparse
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import shutil
@@ -71,15 +72,16 @@ def main():
     print('Profile', root, flush=True)
     shutil.copyfile(mock_dialog_build(root) if args.mock_dialogs else args.exe, root / 'Ninix.exe')
 
-    def select(proc, hwnd, x, path):
+    def select(proc, hwnd, y, path):
         if args.mock_dialogs:
             (root / 'fixture-path').write_text(str(path), encoding='utf-8')
-        click(hwnd, x, 580)
+        click(hwnd, 948, y)
         if not args.mock_dialogs:
             choose(proc, path)
         time.sleep(.45)
 
-    (storage.data(root) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
+    prefs = storage.data(root) / 'settings.json'
+    prefs.write_text('{"offline":true}', encoding='utf-8')
     legacy = storage.data(root) / 'library.json'
     legacy.write_bytes(b'legacy fixture')
     sample = Path('samples/demo.json').resolve()
@@ -115,7 +117,7 @@ def main():
         assert 'data-dir=.' in (root / 'config.ini').read_text()
 
     def settings(hwnd):
-        resize_client(hwnd, 1184, 720)
+        resize_client(hwnd, 1184, 668)
         time.sleep(.9)
         click(hwnd, *toolbar(hwnd, 'settings'))
         user.PostMessageW(hwnd, 0x200, 0, (520 << 16) | 360)
@@ -126,9 +128,11 @@ def main():
         settings(hwnd)
         capture(hwnd).save(root / 'settings.png')
         assert sum(len(a['records']) for a in storage.read(root)['accounts']) == 882
-        click(hwnd, 185, 580)
+        click(hwnd, 1071, 477)
         backup = wait(lambda: next(backups.glob('*.db'), None))
         time.sleep(.4)
+        click(hwnd, 948, 549)
+        wait(lambda: json.loads(prefs.read_text('utf-8')).get('cache_limit_gib') == 1)
 
     if args.portable_only:
         print('First run, restart, import and database backup passed')
@@ -137,9 +141,9 @@ def main():
     with session(root, Path('samples/beyond.json').resolve()) as (proc, hwnd):
         settings(hwnd)
         assert storage.odes(root) == 6
-        select(proc, hwnd, 290, backup)
+        select(proc, hwnd, 477, backup)
         capture(hwnd).save(root / 'restore.png')
-        click(hwnd, 1060, 605)
+        click(hwnd, 1060, 557)
         proc.wait(timeout=5)
         assert storage.odes(root) == 0 and len(list(backups.glob('*.db'))) == 2
 
@@ -150,9 +154,9 @@ def main():
     target.mkdir()
     with session(root) as (proc, hwnd):
         settings(hwnd)
-        select(proc, hwnd, 410, target)
+        select(proc, hwnd, 405, target)
         capture(hwnd).save(root / 'move.png')
-        click(hwnd, 1060, 605)
+        click(hwnd, 1060, 557)
         proc.wait(timeout=5)
     with session(root) as (_, hwnd):
         assert str(target) in (root / 'config.ini').read_text(encoding='utf-8')

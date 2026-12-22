@@ -46,89 +46,206 @@ impl Draft {
         }
     }
 
-    pub(super) fn render(&self, cx: &Cx) -> Div {
+    fn speed_panel(&self, cx: &Cx, limit: Option<u32>) -> Div {
         let c = colors();
-        let limit = parse_limit(&self.rate);
-        let field = press(cx, edit(Edit::Focus))
-            .w(px(116.))
-            .h(px(36.))
-            .rounded(px(9.))
-            .bg(rgb(c.background))
-            .border_1()
-            .border_color(rgb(if self.editing { c.primary } else { c.border }))
-            .child(num(&self.rate, 16., c.text).when(self.selected, |s| s.bg(rgb(c.selection))))
-            .when(self.editing && !self.selected, |s| {
-                s.child(div().h(px(17.)).w(px(1.)).bg(rgb(c.primary)))
-            });
-        let n = self.threads;
-        col()
-            .gap(px(18.))
+        let field = press_named(cx, edit(Edit::Focus), "rate")
+            .cursor_text()
             .child(
-                row()
-                    .child(heading("download", "下载设置", c.primary))
-                    .child(space())
-                    .child(small(cx, action(Event::Close), "x")),
-            )
-            .child(
-                row()
-                    .gap(px(9.))
-                    .child(strong("总下载限速", 16., c.text))
-                    .child(space())
-                    .child(field)
-                    .child(text("MiB/s", 14., c.subtle_text())),
-            )
-            .child(
-                row()
-                    .gap(px(9.))
-                    .children([0, 1, 5, 10, 20, 50, 100].map(|v| {
-                        let name = if v == 0 {
-                            "不限速".to_owned()
-                        } else {
-                            v.to_string()
-                        };
-                        chip(
-                            cx,
-                            edit(Edit::Limit(v)),
-                            name,
-                            limit == Some(u32::from(v) * 1024),
-                        )
-                    })),
-            )
-            .child(if limit.is_none() {
-                text("请输入 0 或 0.01 至 1024 之间的数值", 13., c.error)
+                readout()
+                    .justify_center()
+                    .border_1()
+                    .border_color(rgba(if limit.is_none() {
+                        tint(c.error, 0xff)
+                    } else if self.editing {
+                        tint(c.primary, 0xff)
+                    } else {
+                        0xffffff15
+                    }))
+                    .when(limit.is_some(), |s| {
+                        s.hover(|s| s.border_color(rgb(c.primary)))
+                    })
+                    .when(!self.editing && limit == Some(0), |s| {
+                        s.child(strong("不限速", 20., c.primary))
+                    })
+                    .when(self.editing || limit != Some(0), |s| {
+                        s.child(num(&self.rate, 26., c.primary).when(self.selected, |s| {
+                            s.bg(rgb(c.selection)).text_color(rgb(c.text))
+                        }))
+                        .when(self.editing && !self.selected, |s| {
+                            s.child(div().h(px(24.)).w(px(1.)).bg(rgb(c.primary)))
+                        })
+                    }),
+            );
+        let speeds = [0, 1, 5, 10, 20, 50, 100];
+        let preset = speeds
+            .into_iter()
+            .find(|&v| limit == Some(u32::from(v) * 1024));
+        let buttons = speeds.map(|v| {
+            let label = if v == 0 {
+                "不限速".into()
             } else {
-                subtitle("所有下载任务共享，应用后立即生效。填 0 不限速。")
-            })
-            .child(divider())
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(strong("每个任务的下载线程", 16., c.text))
-                    .child(space())
-                    .child(chip(cx, edit(Edit::Threads(0)), "自动", n == 0))
-                    .child(
-                        small(cx, edit(Edit::Threads(n.saturating_sub(1))), "minus")
-                            .when(n == 0, |s| s.opacity(0.35)),
-                    )
-                    .child(
-                        num(if n == 0 { "—".into() } else { n.to_string() }, 17., c.text)
-                            .w(px(28.))
-                            .text_center(),
-                    )
-                    .child(
-                        small(cx, edit(Edit::Threads((n + 1).min(16))), "plus")
-                            .when(n == 16, |s| s.opacity(0.35)),
-                    ),
+                v.to_string()
+            };
+            chip(
+                cx,
+                edit(Edit::Limit(v)),
+                label,
+                !self.editing && preset == Some(v),
             )
-            .child(subtitle("可选 1 到 16 线程。新任务和恢复的任务使用新值。"))
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(space())
-                    .child(button(cx, action(Event::Close), "", "取消", false))
-                    .child(button(cx, edit(Edit::Apply), "check", "应用", true)),
-            )
+        });
+        let custom = chip(
+            cx,
+            edit(Edit::Focus),
+            "自定义",
+            self.editing || preset.is_none(),
+        );
+        option_panel(
+            "chart-column",
+            "总下载限速",
+            "MiB/s",
+            "所有任务共享，应用后立即生效。",
+        )
+        .child(field)
+        .child(presets(buttons.into_iter().chain([custom])))
     }
+
+    fn thread_panel(&self, cx: &Cx) -> Div {
+        let n = self.threads;
+        let label = |v: u8| {
+            if v == 0 {
+                "自动".to_owned()
+            } else {
+                v.to_string()
+            }
+        };
+        let step = |next: u8, glyph: &str| {
+            if next == n {
+                row()
+                    .size(px(34.))
+                    .justify_center()
+                    .child(icon(glyph, 17., colors().muted))
+            } else {
+                row().child(small(cx, edit(Edit::Threads(next)), glyph))
+            }
+        };
+        let field = readout()
+            .px(px(10.))
+            .justify_between()
+            .child(step(n.saturating_sub(1), "minus"))
+            .child(if n == 0 {
+                strong(label(n), 20., colors().primary)
+            } else {
+                num(label(n), 26., colors().primary)
+            })
+            .child(step((n + 1).min(16), "plus"));
+        let buttons =
+            [0, 1, 2, 4, 6, 8, 12, 16].map(|v| chip(cx, edit(Edit::Threads(v)), label(v), n == v));
+        option_panel(
+            "sliders-horizontal",
+            "下载线程",
+            "每个任务",
+            "新建任务或恢复下载时生效。",
+        )
+        .child(field)
+        .child(presets(buttons))
+    }
+
+    pub(super) fn render(&self, cx: &Cx) -> Div {
+        let limit = parse_limit(&self.rate);
+        let c = colors();
+        let header = preferences::dialog_header("download", "下载设置")
+            .child(space())
+            .child(small(cx, action(Event::Close), "x"));
+        let note = if limit.is_none() {
+            text("请将限速设为 0 或 0.01 至 1024 MiB/s。", 13., c.error)
+        } else if self.editing {
+            subtitle("支持两位小数，按 Enter 应用设置。")
+        } else {
+            subtitle("自定义限速范围为 0.01 至 1024 MiB/s，填 0 不限速。")
+        };
+        let footer = row()
+            .gap(px(10.))
+            .child(icon(
+                "info",
+                16.,
+                if limit.is_none() { c.error } else { c.accent },
+            ))
+            .child(note)
+            .child(space())
+            .child(button(cx, action(Event::Close), "", "取消", false).w(px(82.)))
+            .child(
+                button(cx, edit(Edit::Apply), "check", "应用", true)
+                    .w(px(96.))
+                    .when(limit.is_none(), |s| s.cursor_default().opacity(0.45)),
+            );
+        col()
+            .child(header)
+            .child(preferences::separator())
+            .child(
+                row()
+                    .py(px(16.))
+                    .gap(px(14.))
+                    .child(self.speed_panel(cx, limit))
+                    .child(self.thread_panel(cx)),
+            )
+            .child(footer)
+    }
+}
+
+fn option_panel(glyph: &str, title: &str, unit: &str, detail: &str) -> Div {
+    preferences::surface()
+        .flex_1()
+        .py(px(16.))
+        .gap(px(14.))
+        .child(
+            col()
+                .gap(px(4.))
+                .child(
+                    heading(glyph, title, colors().primary)
+                        .child(space())
+                        .child(
+                            text(unit, 13., colors().accent)
+                                .rounded(px(7.))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .bg(rgba(0xffffff12)),
+                        ),
+                )
+                .child(subtitle(detail)),
+        )
+}
+
+fn readout() -> Div {
+    let c = colors();
+    row()
+        .relative()
+        .w_full()
+        .h(px(58.))
+        .rounded(px(11.))
+        .overflow_hidden()
+        .bg(fade(110., tint(c.primary, 0x28), tint(c.secondary, 0x0e)))
+        .child(
+            stars()
+                .absolute()
+                .right(px(-44.))
+                .bottom(px(-2.))
+                .w(px(164.))
+                .h(px(48.))
+                .opacity(0.14),
+        )
+}
+
+fn presets(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    let mut buttons = buttons.into_iter().peekable();
+    let mut grid = col().gap(px(8.));
+    while buttons.peek().is_some() {
+        grid = grid.child(
+            row()
+                .gap(px(8.))
+                .children(buttons.by_ref().take(4).map(|s| s.flex_1().px(px(4.)))),
+        );
+    }
+    grid
 }
 
 impl Ninix {
@@ -141,13 +258,14 @@ impl Ninix {
         let Some(d) = self.downloads.tuning.as_mut() else {
             return Ok(());
         };
-        d.selected = matches!(e, Edit::Focus);
-        d.editing = d.selected;
         match e {
             Edit::Limit(rate) => d.rate = rate.to_string(),
             Edit::Threads(n) => d.threads = n.min(16),
             Edit::Apply => {
-                let limit_kib = parse_limit(&d.rate).context("请检查下载限速")?;
+                // 表单已就地提示范围错误，按回车时保留光标以便继续输入。
+                let Some(limit_kib) = parse_limit(&d.rate) else {
+                    return Ok(());
+                };
                 self.media.set_tuning(
                     &self.lib.dir,
                     Tuning {
@@ -158,9 +276,12 @@ impl Ninix {
                 self.downloads.bandwidth.set_limit(limit_kib);
                 self.download_event(Event::Close, cx)?;
                 self.message("下载设置已保存", false, cx);
+                return Ok(());
             }
             _ => (),
         }
+        d.selected = matches!(e, Edit::Focus);
+        d.editing = d.selected;
         Ok(())
     }
 

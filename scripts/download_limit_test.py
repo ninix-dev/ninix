@@ -1,4 +1,5 @@
 """在隔离的 Release 副本中，用两个持续申请额度的模拟安装进程检查总限速，不下载游戏。"""
+import argparse
 from contextlib import closing
 import json
 from pathlib import Path
@@ -43,12 +44,15 @@ fn main() {
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    args = parser.parse_args()
     shots = Path("target/bandwidth-qa").resolve()
     shots.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=shots) as tmp:
         root = Path(tmp)
         exe = root / 'ninix.exe'
-        shutil.copyfile('target/release/ninix.exe', exe)
+        shutil.copyfile(args.exe, exe)
         source = root / 'fixture.rs'
         source.write_text(WORKER, encoding='utf8')
         subprocess.run(['rustc', '--edition=2024', source, '-o', root / 'ninix-install.exe'], check=True)
@@ -94,9 +98,9 @@ def main():
                 assert json.loads((root / (name + '.json')).read_text())['threads'] == 3
             press(790, 233)
             capture(hwnd).save(shots / 'tuning.png')
-            press(471, 288)
-            press(834, 398)
-            press(815, 486)
+            press(444, 392)
+            press(918, 332)
+            press(916, 500)
             capture(hwnd).save(shots / 'changed.png')
             assert json.loads(settings.read_text())['downloads'] == {'limit_kib': 5120, 'threads': 4}
             sample(5)

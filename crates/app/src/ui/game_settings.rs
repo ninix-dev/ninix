@@ -1,4 +1,5 @@
 //! 首页仅针对当前安装的设置。读清单、文件校验及网络传输都在工作线程上完成。
+use super::components::preferences::{path_caption, segment, segments, separator, surface};
 use super::*;
 use crate::cutscenes::{self, Job, Library, Movie, Operation, Status};
 use anyhow::{Context as _, Result, ensure};

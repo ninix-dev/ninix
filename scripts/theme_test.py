@@ -33,15 +33,17 @@ def check_picker(path, theme, compact=False):
     with Image.open(path) as shot:
         assert shot.size == ((960, 620) if compact else (1280, 720))
         check_color(shot, (7, 12, 34, 42), THEMES[theme][0], 80)
-        x0, dx = (100, 211) if compact else (108, 287)
+        x0, dx, y0, height = (100, 211, 155, 60) if compact else (108, 287, 159, 70)
         for i, (name, (primary, secondary)) in enumerate(THEMES.items()):
-            left, top = x0 + (i % 4) * dx, 152 + (i // 4) * 98
+            left, top = x0 + (i % 4) * dx, y0 + (i // 4) * (height + 10)
             right = left + dx - 12
-            check_color(shot, (left + 8, top + 55, right - 8, top + 84), primary, 300)
-            check_color(shot, (left + 8, top + 55, right - 8, top + 84), secondary, 300)
+            center = top + height // 2
+            swatch = (left + 12, center - 22, left + 60, center + 22)
+            check_color(shot, swatch, primary, 300)
+            check_color(shot, swatch, secondary, 300)
             if name == theme:
-                check_color(shot, (right - 36, top + 20, right - 12, top + 51), primary, 100)
-            mean = ImageStat.Stat(shot.crop((left, top, right, top + 88)).convert('L')).mean[0]
+                check_color(shot, (right - 40, center - 12, right - 12, center + 12), primary, 100)
+            mean = ImageStat.Stat(shot.crop((left, top, right, top + height)).convert('L')).mean[0]
             assert 12 < mean < 110, f'Expected a dark preview for theme {i + 1}, got {mean}'
 
 
@@ -67,7 +69,7 @@ def main():
     for i, name in enumerate(names):
         j = (i + 1) % len(names)
         next_name = names[j]
-        x, y = 245 + 287 * (j % 4), 200 + 98 * (j // 4)
+        x, y = 245 + 287 * (j % 4), 194 + 80 * (j // 4)
         steps = [f'{name}-home', '@settings', 'delay=.4', f'{name}-settings',
                  f'{x},{y}', 'delay=.4', f'{next_name}-selected']
         steps.extend(['@menu', '114,122', 'delay=.4', f'{next_name}-tools'])
@@ -87,7 +89,7 @@ def main():
             assert not ImageChops.difference(before, after).crop((345, 55, 1015, 66)).getbbox(), 'Theme tinted the blur'
         print(name, 'restored and switched to', next_name)
 
-    session(['@settings', 'delay=.4', 'compact-settings', '838,298', 'delay=.4', 'compact-selected'], (960, 620))
+    session(['@settings', 'delay=.4', 'compact-settings', '838,255', 'delay=.4', 'compact-selected'], (960, 620))
     check_picker(shots / 'compact-settings.png', names[0], compact=True)
     check_picker(shots / 'compact-selected.png', names[-1], compact=True)
     assert json.loads(path.read_text(encoding='utf-8'))['theme'] == names[-1]
