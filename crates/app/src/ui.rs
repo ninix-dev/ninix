@@ -27,6 +27,7 @@ pub(crate) mod playtime;
 mod settings;
 pub(crate) mod storage;
 mod switcher;
+pub(crate) use switcher::RailState;
 mod tools;
 pub(crate) mod updates;
 pub(crate) mod welcome;
@@ -84,6 +85,9 @@ impl Render for MainWindow {
 
 impl Render for Ninix {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.game_rail.finish(window.mouse_position());
+        }
         if let Some(transition) = &self.theme_transition {
             if !cx.reduce_motion() && transition.advance(self.media.ui_theme()) {
                 window.request_animation_frame();

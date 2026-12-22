@@ -2,9 +2,96 @@
 use super::home::{EDGE, FLYOUT_RIGHT, FLYOUT_TOP, GAME_RAIL_INSET, GAME_RAIL_WIDTH};
 use super::navigation::FOOTER;
 use super::*;
-use gpui::{ScrollEvent, Transformation, radians};
+use gpui::{ElementId, MouseButton, Pixels, Point, ScrollEvent, Transformation, radians};
 use motion::Hot;
 use ninix_hoyo_sdk::catalog::LauncherGame;
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct RailDrag {
+    index: usize,
+    path: PathBuf,
+    last_scroll: Cell<Option<Instant>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RailState {
+    pressed: Point<Pixels>,
+    origin_row: usize,
+    preview: Option<Preview>,
+    landing: Option<(usize, Point<Pixels>)>,
+}
+
+impl RailState {
+    fn settle(&mut self, slot: usize, row: usize, cursor: Point<Pixels>) {
+        // 保留抓取点，跨页后使用屏幕上的行差，避免从列表原下标飞回落点。
+        let mut offset = cursor - self.pressed;
+        offset.y -= px((row as f32 - self.origin_row as f32) * GAME_RAIL_WIDTH);
+        self.landing = Some((slot, offset));
+    }
+
+    pub(super) fn finish(&mut self, cursor: Point<Pixels>) {
+        if let Some(preview) = self.preview.take() {
+            if self.landing.is_none() {
+                // 取消时就近回位，避免从窗口另一端横穿整个界面。
+                let mut offset = cursor - self.pressed;
+                let distance = offset.magnitude() as f32;
+                if distance > GAME_RAIL_WIDTH {
+                    offset *= GAME_RAIL_WIDTH / distance;
+                }
+                self.landing = Some((preview.from, offset));
+            }
+        } else {
+            // 只在首次绘制时为弹簧设置起点，之后由 GPUI 保持位置和速度。
+            self.landing = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Preview {
+    from: usize,
+    to: Option<usize>,
+}
+
+impl Preview {
+    // 只改变各位置绘制的游戏，命中区域和持久化顺序在松手前保持不变。
+    fn game_at(self, slot: usize) -> usize {
+        match self.to {
+            Some(to) if slot == to => self.from,
+            Some(to) if self.from <= slot && slot < to => slot + 1,
+            Some(to) if to < slot && slot <= self.from => slot - 1,
+            _ => slot,
+        }
+    }
+}
+
+struct DragAvatar {
+    name: String,
+    image: Option<PathBuf>,
+    shift: Point<Pixels>,
+}
+
+impl Render for DragAvatar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // GPUI 以越过拖动阈值的那一帧为原点，补回按下至该帧的位移。
+        let shift = self.shift;
+        Ninix::portrait(&self.name, GAME_RAIL_WIDTH - 12., self.image.clone())
+            .relative()
+            .shadow_lg()
+            .with_animation("rail-lift", motion::ease(115), move |s, t| {
+                // 仅改变尺寸，位移始终直接跟随指针。
+                let grow = (3. * t).round();
+                s.size(px(GAME_RAIL_WIDTH - 12. + 2. * grow))
+                    .left(shift.x + px(4. - grow))
+                    .top(shift.y + px(6. - grow))
+            })
+    }
+}
 
 struct Games<'a> {
     data: &'a crate::store::Data,
@@ -81,6 +168,13 @@ struct Strip {
 }
 
 impl Strip {
+    fn target(&self, x: f32, y: f32) -> Option<usize> {
+        let top = if self.last_start == 0 { 0. } else { ARROW };
+        let row = ((y - top) / self.slot) as usize;
+        ((2.0..self.slot - 2.0).contains(&x) && y >= top && row < self.visible)
+            .then_some(self.first + row)
+    }
+
     fn new(count: usize, selected: usize, extent: f32, home: bool, start: Option<usize>) -> Self {
         let slot = if home { GAME_RAIL_WIDTH } else { 40. };
         let grid = !home && count > 3;
@@ -157,6 +251,31 @@ impl Strip {
         .bg(rgba(0x11162988))
         .opacity(if target == self.first { 0.4 } else { 1. })
         .hover(|s| s.bg(rgba(0x111629c0)))
+        .when(vertical && target != self.first, |s| {
+            let next = if forward {
+                self.first + 1
+            } else {
+                self.first - 1
+            };
+            s.drag_over::<RailDrag>(|s, _, _, _| s.bg(rgb(colors().primary)))
+                .on_drag_move(cx.listener(
+                    move |app, event: &gpui::DragMoveEvent<RailDrag>, _, cx| {
+                        if !event.bounds.contains(&event.event.position) {
+                            return;
+                        }
+                        let drag = event.drag(cx);
+                        if drag
+                            .last_scroll
+                            .get()
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
+                        {
+                            drag.last_scroll.set(Some(Instant::now()));
+                            app.game_strip_start = Some(next);
+                            cx.notify();
+                        }
+                    },
+                ))
+        })
         .tooltip(hint(if forward {
             "后面的游戏"
         } else {
@@ -194,23 +313,30 @@ fn initials(name: &str) -> String {
 }
 
 impl Ninix {
-    pub(super) fn game_icon(&self, name: &str, size: f32) -> Div {
-        let graphic = self
-            .media
+    fn icon_path(&self, name: &str) -> Option<PathBuf> {
+        self.media
             .feeds
             .values()
             .flat_map(|feed| feed.icons.iter())
             .chain(&self.downloads.directory.icons)
-            .find(|(g, _)| g.title() == name);
+            .find(|(g, _)| g.title() == name)
+            .map(|(_, path)| path.clone())
+    }
+
+    pub(super) fn game_icon(&self, name: &str, size: f32) -> Div {
+        Self::portrait(name, size, self.icon_path(name))
+    }
+
+    fn portrait(name: &str, size: f32, graphic: Option<PathBuf>) -> Div {
         let radius = px(size * 0.28);
         let tile = row()
             .flex_none()
             .size(px(size))
             .justify_center()
             .rounded(radius);
-        if let Some((_, path)) = graphic {
+        if let Some(path) = graphic {
             tile.child(
-                img(path.clone())
+                img(path)
                     .size_full()
                     .rounded(radius)
                     .object_fit(ObjectFit::Cover),
@@ -267,8 +393,27 @@ impl Ninix {
         };
         let selected = games.selected();
         let strip = Strip::new(games.len(), selected, extent, home, self.game_strip_start);
+        let sortable = home && games.len() > 1;
+        let preview = self
+            .game_rail
+            .preview
+            .filter(|p| sortable && p.from < games.len() && p.to.is_none_or(|to| to < games.len()));
         let mut group = if home {
-            col().w(px(strip.slot)).items_center()
+            col()
+                .w(px(strip.slot))
+                .items_center()
+                .on_drag_move(cx.listener(
+                    move |app, event: &gpui::DragMoveEvent<RailDrag>, _, cx| {
+                        let offset = event.event.position - event.bounds.origin;
+                        let to = strip.target(offset.x.into(), offset.y.into());
+                        if let Some(preview) = &mut app.game_rail.preview
+                            && preview.to != to
+                        {
+                            preview.to = to;
+                            cx.notify();
+                        }
+                    },
+                ))
         } else {
             row()
         }
@@ -297,6 +442,11 @@ impl Ninix {
                     };
                     if start != first {
                         app.game_strip_start = Some(start);
+                        if let Some(preview) = &mut app.game_rail.preview
+                            && let Some(to) = preview.to
+                        {
+                            preview.to = Some(start + to.saturating_sub(first));
+                        }
                         app.hovered = None;
                         cx.notify();
                     }
@@ -304,7 +454,10 @@ impl Ninix {
                 }))
                 .child(strip.arrow(cx, false, home));
         }
-        for i in strip.first..strip.first + strip.visible {
+        let mut selected_slot = None;
+        for slot in strip.first..strip.first + strip.visible {
+            let i = preview.map_or(slot, |p| p.game_at(slot));
+            let lifted = preview.is_some_and(|p| p.from == i);
             let Some((name, action, badge)) = games.item(i, &self.downloads) else {
                 continue;
             };
@@ -324,29 +477,145 @@ impl Ninix {
                     tip.push_str(&format!(" · {}", game.path.display()));
                 }
             }
+            if sortable {
+                tip.push_str(" · 拖动排序");
+            }
             let hot = Hot::Avatar(i);
             let active = selected == i && (!home || data.preview.is_none());
-            let hovered = self.hovered == Some(hot);
+            if active && !lifted {
+                selected_slot = Some(slot);
+            }
+            let hovered = preview.is_none() && self.hovered == Some(hot);
+            let image = self.icon_path(name);
+            let landing = self
+                .game_rail
+                .landing
+                .filter(|(target, _)| home && *target == slot);
             let tile = press_named(cx, action, "quick-game")
                 .relative()
                 .on_hover(hot.watch(cx))
                 .tooltip(hint(tip))
                 .size(px(strip.slot - 4.))
-                .when(home, |s| s.my(px(2.)))
+                // 纵向热区连续，松手在两个头像之间也能完成拖放。
+                .when(home, |s| s.h(px(strip.slot)))
                 .when(!home, |s| s.mx(px(2.)))
                 .rounded(px(if home { 16. } else { 12. }))
-                .child(
-                    self.game_icon(name, strip.slot - 12.)
-                        .when(home, |s| s.shadow_md())
-                        .with_spring(
-                            "portrait-size",
-                            motion::spring(f32::from(hovered)),
-                            move |s, t| s.size(px(strip.slot - 12. + (4. * t).round())),
-                        ),
-                )
+                .when(sortable, |s| {
+                    let path = data.games[slot].path.clone();
+                    let name = name.to_owned();
+                    let image = image.clone();
+                    let drag = RailDrag {
+                        index: i,
+                        path: data.games[i].path.clone(),
+                        last_scroll: Cell::new(None),
+                    };
+                    let lift = cx.processor(move |app, offset: Point<Pixels>, window, cx| {
+                        let top = if strip.last_start == 0 { 0. } else { ARROW };
+                        let y =
+                            top + (slot - strip.first) as f32 * strip.slot + f32::from(offset.y);
+                        app.game_rail.origin_row = slot - strip.first;
+                        app.game_rail.landing = None;
+                        app.game_rail.preview = Some(Preview {
+                            from: i,
+                            to: strip.target(f32::from(offset.x) + 2., y),
+                        });
+                        app.hovered = None;
+                        let shift = window.mouse_position() - app.game_rail.pressed;
+                        cx.notify();
+                        cx.new(|_| DragAvatar {
+                            name: name.clone(),
+                            image: image.clone(),
+                            shift,
+                        })
+                    });
+                    s.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, event: &gpui::MouseDownEvent, _, _| {
+                            app.game_rail.pressed = event.position;
+                        }),
+                    )
+                    .on_drag(drag, move |_, offset, window, cx| lift(offset, window, cx))
+                    .on_drop(cx.listener(
+                        move |app, drag: &RailDrag, window, cx| {
+                            // 同名安装按路径确认。拖动中游戏库若有变动，不移动已被替换的条目。
+                            let games = &app.lib.data.games;
+                            if app.page != Page::Home
+                                || games.get(drag.index).is_none_or(|g| g.path != drag.path)
+                                || games.get(slot).is_none_or(|g| g.path != path)
+                            {
+                                return;
+                            }
+                            if let Err(error) = app.lib.move_game(drag.index, slot) {
+                                app.message(format!("无法保存游戏顺序 · {error:#}"), true, cx);
+                            } else {
+                                app.game_rail.settle(
+                                    slot,
+                                    slot - strip.first,
+                                    window.mouse_position(),
+                                );
+                            }
+                            app.game_strip_start = Some(strip.first);
+                            app.hovered = None;
+                            cx.notify();
+                        },
+                    ))
+                });
+            // 按钮始终占据真实的放置区域。头像、任务徽标和运行标记一起让位。
+            let visual = row()
+                .relative()
+                .size_full()
+                .justify_center()
+                .when(lifted, |s| {
+                    let valid = preview.is_some_and(|p| p.to.is_some());
+                    let label = if valid {
+                        format!("第 {} 位", slot + 1)
+                    } else {
+                        "松开取消".into()
+                    };
+                    s.child(
+                        div()
+                            .size(px(strip.slot - 4.))
+                            .rounded(px(16.))
+                            .bg(rgba(0xffffff20))
+                            .border_2()
+                            .border_color(if valid {
+                                rgb(colors().primary)
+                            } else {
+                                rgb(0x969baa)
+                            }),
+                    )
+                    .child(
+                        row()
+                            .absolute()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(9.))
+                            .bg(rgba(0x161b2bf0))
+                            .shadow_md()
+                            .child(strong(label, 13., 0xffffff))
+                            .with_animation("rail-position", motion::ease(105), move |s, t| {
+                                s.opacity(t).right(px(strip.slot + t * 6.))
+                            }),
+                    )
+                })
+                .when(!lifted, |s| {
+                    s.child(
+                        Self::portrait(name, strip.slot - 12., image)
+                            .when(home, |s| s.shadow_md())
+                            .with_spring(
+                                "portrait-size",
+                                motion::spring(f32::from(hovered)).from(if landing.is_some() {
+                                    1.5
+                                } else {
+                                    f32::from(hovered)
+                                }),
+                                move |s, t| s.size(px(strip.slot - 12. + (4. * t).round())),
+                            ),
+                    )
+                })
                 .when_some(
                     badge.filter(|(glyph, _)| {
-                        !home || (!active && !matches!(*glyph, "download" | "clock"))
+                        !lifted && (!home || (!active && !matches!(*glyph, "download" | "clock")))
                     }),
                     |s, (glyph, _)| {
                         s.child(
@@ -376,7 +645,7 @@ impl Ninix {
                         )
                     },
                 )
-                .when(self.lib.running(i), |s| {
+                .when(!lifted && self.lib.running(i), |s| {
                     s.child(
                         div()
                             .absolute()
@@ -389,17 +658,36 @@ impl Ninix {
                             .border_color(rgb(colors().surface)),
                     )
                 });
-            group = group.child(tile.with_spring(
-                ("avatar", i),
-                motion::spring(if hovered || active { 1. } else { 0. }),
-                |s, t| s.opacity(0.80 + 0.20 * t.clamp(0., 1.)),
-            ));
+            // 按安装路径跟踪位置，松手写库、下标变化或快速折返时仍沿用同一条运动轨迹。
+            let (id, position) = if home && !lifted {
+                (
+                    ElementId::from(Arc::<Path>::from(data.games[i].path.as_path())),
+                    slot as f32,
+                )
+            } else {
+                (ElementId::from(("avatar", i)), 0.)
+            };
+            let offset = landing.map(|(_, p)| p).unwrap_or_default();
+            let slide = motion::spring(position).from(position + f32::from(offset.y) / strip.slot);
+            group = group.child(
+                tile.with_spring(
+                    "avatar-opacity",
+                    motion::spring(if lifted || hovered || active { 1. } else { 0. }),
+                    |s, t| s.opacity(0.80 + 0.20 * t.clamp(0., 1.)),
+                )
+                .with_spring(id, slide, move |tile, y| {
+                    let visual = visual.top(px(((y - position) * strip.slot).round()));
+                    tile.child(visual.with_spring(
+                        "avatar-horizontal",
+                        motion::spring(0.).from(offset.x.into()),
+                        |s, x| s.left(px(x.round())),
+                    ))
+                }),
+            );
         }
         // 翻页后若选中项不可见，不在边缘留下高亮。
-        if (!home || data.preview.is_none())
-            && (strip.first..strip.first + strip.visible).contains(&selected)
-        {
-            group = group.child(strip.selection(selected, home));
+        if let Some(slot) = selected_slot {
+            group = group.child(strip.selection(slot, home));
         }
         if strip.last_start > 0 {
             group = group.child(strip.arrow(cx, true, home));
@@ -624,6 +912,64 @@ mod tests {
                 assert_eq!(strip.first + strip.visible, count);
             }
         }
+    }
+
+    #[test]
+    fn landing_preserves_pointer_offset_across_pages_and_only_seeds_one_frame() {
+        let mut rail = RailState {
+            pressed: gpui::point(px(80.), px(200.)),
+            origin_row: 2,
+            preview: Some(Preview {
+                from: 3,
+                to: Some(7),
+            }),
+            ..Default::default()
+        };
+        let cursor = gpui::point(px(89.), px(79.));
+        rail.settle(7, 0, cursor);
+        rail.finish(cursor);
+        assert_eq!(rail.landing, Some((7, gpui::point(px(9.), px(-9.)))));
+        assert!(rail.preview.is_none());
+        rail.finish(cursor);
+        assert!(rail.landing.is_none());
+
+        rail.preview = Some(Preview { from: 2, to: None });
+        rail.finish(gpui::point(px(-450.), px(200.)));
+        assert_eq!(
+            rail.landing,
+            Some((2, gpui::point(px(-GAME_RAIL_WIDTH), px(0.))))
+        );
+    }
+
+    #[test]
+    fn preview_matches_every_drop_and_restores_original_order_outside() {
+        for from in 0..8 {
+            for to in (0..8).map(Some).chain([None]) {
+                let preview = Preview { from, to };
+                let mut order: Vec<_> = (0..8).collect();
+                if let Some(to) = to {
+                    let item = order.remove(from);
+                    order.insert(to, item);
+                }
+                for (slot, expected) in order.into_iter().enumerate() {
+                    assert_eq!(preview.game_at(slot), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preview_targets_only_avatar_slots_on_the_current_page() {
+        let s = Strip::new(8, 0, 320., true, Some(2));
+        assert_eq!(s.visible, 3);
+        assert_eq!(s.target(28., 23.), None);
+        assert_eq!(s.target(28., 24.), Some(2));
+        assert_eq!(s.target(28., 80.), Some(3));
+        assert_eq!(s.target(28., 191.), Some(4));
+        assert_eq!(s.target(28., 192.), None);
+        assert_eq!(s.target(28., 238.), None);
+        assert_eq!(s.target(0., 80.), None);
+        assert_eq!(s.target(58., 80.), None);
     }
 
     #[test]

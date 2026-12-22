@@ -545,21 +545,33 @@ impl Library {
             index.checked_add(1)
         }
         .context("无法继续移动")?;
+        self.move_game(index, other)
+    }
+
+    /// 目标下标是松手后的最终位置。一次保存整个顺序，选中的安装随条目移动。
+    pub fn move_game(&mut self, index: usize, other: usize) -> Result<()> {
         ensure!(
             index < self.data.games.len() && other < self.data.games.len(),
             "无法继续移动"
         );
+        if index == other {
+            return Ok(());
+        }
         let previous = self.data.selected;
-        self.data.games.swap(index, other);
+        let game = self.data.games.remove(index);
+        self.data.games.insert(other, game);
         self.data.selected = if previous == index {
             other
-        } else if previous == other {
-            index
+        } else if index < previous && previous <= other {
+            previous - 1
+        } else if other <= previous && previous < index {
+            previous + 1
         } else {
             previous
         };
         if let Err(e) = self.save() {
-            self.data.games.swap(index, other);
+            let game = self.data.games.remove(other);
+            self.data.games.insert(index, game);
             self.data.selected = previous;
             return Err(e);
         }
@@ -1105,6 +1117,42 @@ mod tests {
         library.data.games[0].seconds = 90;
         drop(library);
         assert_eq!(dir.saved()?.games[0].seconds, 90);
+        Ok(())
+    }
+
+    #[test]
+    fn moving_games_preserves_selection_preview_and_saved_order() -> Result<()> {
+        let dir = TestDir::new()?;
+        let mut library = Library::open(dir.0.clone())?;
+        for i in 0..5 {
+            library.add(dir.file(&format!("Game{i}.exe"))?)?;
+        }
+        library.data.selected = 2;
+        let selected = library.data.games[2].path.clone();
+        let paths = |data: &Data| {
+            data.games
+                .iter()
+                .map(|g| g.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut expected = paths(&library.data);
+        library.data.preview = Some(LauncherGame::StarRail);
+        for (from, to) in [(0, 4), (4, 1), (2, 0), (0, 4), (4, 4)] {
+            let moved = expected.remove(from);
+            expected.insert(to, moved);
+            library.move_game(from, to)?;
+            let saved = dir.saved()?;
+            assert_eq!(paths(&saved), expected);
+            assert_eq!(saved.games[saved.selected].path, selected);
+            assert_eq!(library.data.preview, Some(LauncherGame::StarRail));
+        }
+        assert!(library.move_game(5, 0).is_err());
+        assert!(library.move_game(0, 5).is_err());
+        library.data.games[0].seconds = u64::MAX;
+        assert!(library.move_game(4, 0).is_err());
+        assert_eq!(paths(&library.data), expected);
+        assert_eq!(library.data.games[library.data.selected].path, selected);
+        assert_eq!(paths(&dir.saved()?), expected);
         Ok(())
     }
 
