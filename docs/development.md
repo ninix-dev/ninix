@@ -156,7 +156,14 @@ cargo build --workspace --release --locked
 
 性能脚本在独立目录复制媒体缓存，只测 Ninix 主进程。默认比较三轮静态首页、视频首页、相册和最小化状态，分别输出私有工作集、私有提交量、占用的 CPU 核心数，以及窗口处理空消息的第 95 百分位延迟。空消息耗时不含渲染和屏幕刷新。跨版本比较时请保持视频、屏幕缩放、显卡设置一致。
 
-图像和图标已随源码提供。仅在需要重建时安装 Pillow、NumPy 并运行 `scripts/gen_art.py` 和 `scripts/gen_icon.py`。
+### 内置插画和图标
+
+图像和图标随源码提供。重建资源时需安装 Pillow 和 NumPy。
+
+- 银狼插画位于 `crates/app/assets/images/default_poster.jpg`。替换后运行 `python scripts/gen_art.py`，按原图比例更新 `default_ambient.jpg`。若主体位置改变，同时检查 `ui/welcome/view.rs` 的取景和窄窗口下的文字对比度。
+- 单独重绘「暮色列车」及其模糊背景时运行 `python scripts/gen_art.py --sunset`。
+- 运行 `python scripts/gen_icon.py` 重建图标。更新 README 的标志时，将生成的 `target/brand/Ninix.svg` 复制到 `docs/images/ninix.svg`。
+- README 的首页截图位于 `docs/images/home.png`。替换时同步更新图片说明，检查画面中是否包含 UID、账号名或本机路径。
 
 ## 打包
 

@@ -70,7 +70,8 @@ def main():
         validate_binary(file)
     bundle = DIST / f'{name}-windows-x64'
     bundle.mkdir(parents=True, exist_ok=True)
-    common = ['README.md', 'docs/usage.md', 'docs/development.md', 'LICENSE', 'NOTICE',
+    common = ['README.md', 'docs/usage.md', 'docs/development.md',
+              'docs/images/ninix.svg', 'docs/images/home.png', 'LICENSE', 'NOTICE',
               'LICENSE-Starward', 'samples/demo.json', 'samples/battle.json', 'samples/beyond.json',
               'samples/star-rail.json']
     assets = {ROOT / item: Path(item) for item in common}
