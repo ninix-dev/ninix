@@ -397,6 +397,8 @@ mod tests {
         .unwrap();
         assert!(pair.sharp.size(0).width > pair.blurred.size(0).width);
         assert_eq!(pair.blurred.size(0).width.0, 512);
+        // 预生成的毛玻璃背景应与按原图比例实时缩放的结果一致。
+        assert_eq!(Art::default().ambient.size(0), pair.blurred.size(0));
     }
 
     #[test]

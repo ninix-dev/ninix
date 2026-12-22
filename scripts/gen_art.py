@@ -1,9 +1,10 @@
-"""用 NumPy 和 Pillow 生成「月下旅人」「暮色列车」两张内置插画及其模糊背景。"""
+"""从银狼原图生成默认模糊背景。使用 --sunset 可单独重绘「暮色列车」。"""
+import argparse
 from pathlib import Path
 import math
 import random
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 OUT = Path(__file__).resolve().parents[1] / 'crates/app/assets/images'
 OUT.mkdir(exist_ok=True, parents=True)
@@ -33,69 +34,6 @@ def image(arr):
     return Image.fromarray(np.uint8(np.clip(arr,0,255))).convert('RGBA')
 
 
-def sky():
-    base=gradient([(0,(7,12,38)),(285,(23,44,99)),(525,(70,110,183)),(705,(212,168,192)),
-                   (786,(255,203,167)),(800,(124,161,203)),(920,(49,93,155)),(1152,(9,24,54))])
-    glow(base,925,380,396,394,(22,89,93))
-    glow(base,380,435,331,212,(46,14,36))
-    glow(base,864,756,313,110,(60,72,39))
-    # 叠加散射光带，让靠近地平线的一侧更亮。
-    clouds=noise(7,19)*.52+noise(16,43)*.27+noise(34,83)*.15+noise(72,152)*.08+noise(192,370)*.04
-    base+=clouds[...,None]*np.array([7,7,13])
-    for i in range(3):
-        path=360-0.27*x+np.sin(.005*x+i*.28)*81+np.cos(.009*x)*19+i*34
-        d=y-path+noise(9,9)*9
-        threads=np.clip(noise(235,2)*.055+noise(32,2)*.17+.85,0,1.4)
-        falloff=np.exp(-np.abs(d)/(15+i*7))*.26+np.exp(-np.abs(d)/110)*(d<0)*.32
-        base+=(threads*falloff*np.exp(-((x-550)/607)**2))[...,None]*np.array([(43,98,123),(9,115,107),(126,83,123)][i])
-    # 地平线附近聚集着断续的云层。
-    shadow=np.clip((clouds+.25*np.sin(.034*y+.002*x)-.26)*2.4,0,1)*np.exp(-((y-598)/150)**2)
-    base+=shadow[...,None]*np.array([25,13,22])
-    base-=np.roll(shadow,8,axis=0)[...,None]*np.array([68,54,24])
-    stretch=np.exp(-((x-886)/(37+np.clip(y-787,0,360)*.54))**2)
-    base+=(stretch*(y>789)*np.exp(-((y-795)/135)**2)*(1+noise(47,524)*.47))[...,None]*np.array([110,72,32])
-    return image(base)
-
-
-def cosmos(scene):
-    layer=Image.new('RGBA',(W,H))
-    d=ImageDraw.Draw(layer)
-    for _ in range(1900):
-        a=random.randrange(W);b=random.randrange(676)
-        r=random.choices([0,1,2],[.8,.18,.02])[0]
-        d.ellipse((a-r,b-r,a+r+1,b+r+1),fill=(218,242,255,int(random.randrange(66,255)*(1-b/780))))
-    for _ in range(29):
-        a=random.randrange(W);b=random.randrange(566);r=random.randrange(4,14)
-        d.polygon([(a,b-r),(a+1,b-1),(a+r*.72,b),(a+1,b+1),(a,b+r),(a-1,b+1),(a-r*.72,b),(a-1,b-1)],(245,255,255,216))
-    for a,b,length in [(489,392,369),(622,422,168),(230,212,139),(1249,341,215),(111,391,170)]:
-        for j in range(length):
-            t=j/length
-            d.line((a+j,b-j*.54,a+j+1,b-j*.54-.54),(219,246,255,int(249*(1-t)**2)),width=2 if j<68 else 1)
-        d.ellipse((a-3,b-3,a+3,b+3),fill='white')
-    scene=Image.alpha_composite(scene,layer.filter(ImageFilter.GaussianBlur(4)))
-    scene=Image.alpha_composite(scene,layer)
-    # 在月牙周围叠加光晕、圆轨道和倾斜的椭圆轨道，沿轨道点缀卫星。
-    cx,cy,r=924,318,148
-    mask=Image.new('L',(W,H)); m=ImageDraw.Draw(mask)
-    m.ellipse((cx-r,cy-r,cx+r,cy+r),255)
-    m.ellipse((cx-r+39,cy-r-47,cx+r+51,cy+r-35),0)
-    moon=Image.new('RGBA',(W,H),(236,253,255,255));moon.putalpha(mask)
-    glow_mask=mask.filter(ImageFilter.GaussianBlur(32))
-    halo=Image.new('RGBA',(W,H),(159,239,255,255));halo.putalpha(glow_mask)
-    scene=Image.alpha_composite(scene,halo)
-    scene=Image.alpha_composite(scene,moon.filter(ImageFilter.GaussianBlur(.7)))
-    rings=Image.new('RGBA',(W,H));d=ImageDraw.Draw(rings)
-    for rad,short,angle in [(220,220,0),(258,258,0),(547,102,-.36),(553,104,-.36)]:
-        def orbit(t):
-            a=math.cos(t)*rad;b=math.sin(t)*short
-            return cx+a*math.cos(angle)-b*math.sin(angle),cy+b*math.cos(angle)+a*math.sin(angle)
-        d.line([orbit(i*.005) for i in range(1259)],fill=(230,252,255,78 if rad!=553 else 35),width=1)
-        if rad in (220,547):
-            for t in [1.1,2.29,4.35,5.34]:
-                a,b=orbit(t); d.ellipse((a-4,b-4,a+4,b+4),fill=(254,248,209,218))
-    return Image.alpha_composite(scene,rings)
-
-
 def ridges(scene):
     for k,(color,base,amplitude) in enumerate([((87,113,168),764,214),((44,78,139),787,174),((20,48,94),810,139)]):
         strip=Image.new('RGBA',(W,H)); d=ImageDraw.Draw(strip)
@@ -122,39 +60,6 @@ def ridges(scene):
         tint=random.choice([(191,238,255),(19,48,94)])
         d.line((a,b,a+width,b),fill=tint+(random.randrange(18,96),))
     return Image.alpha_composite(scene,water)
-
-
-def traveller(scene):
-    # 以两倍分辨率绘制人物剪影，用三次贝塞尔曲线勾勒围巾和头发。
-    layer=Image.new('RGBA',(2*W,2*H));d=ImageDraw.Draw(layer)
-    def shape(start,*curves,fill):
-        p=np.array(start); points=[p]
-        for coords in curves:
-            if len(coords)==2:
-                p=np.array(coords);points.append(p);continue
-            a,b,end=np.array(coords).reshape(3,2)
-            for t in np.linspace(0,1,36):
-                points.append((1-t)**3*p+3*t*(1-t)**2*a+3*t*t*(1-t)*b+t**3*end)
-            p=end
-        d.polygon([tuple(2*v) for v in points],fill=fill)
-    dark='#08162f'
-    shape((1079,608),(948,631,952,513,767,552),(852,501,951,528,996,557),(1044,589),(1007,537,907,484,833,504),(939,444,1044,512,1081,572),fill='#15274a')
-    shape((1201,434),(1211,464),(1202,492),(1189,465),fill='#fff3c4')
-    shape((1198,487),(1204,487),(1226,994),(1218,995),fill=dark)
-    shape((1187,454),(1173,478,1198,502,1216,476),(1213,493,1192,505,1181,481),fill='#e8c48b')
-    shape((1044,671),(1112,632),(1192,586),(1200,571),(1208,574),(1209,594),(1192,602),(1134,658),(1100,752),fill=dark)
-    shape((1022,589),(1003,571,1014,521,1042,519),(1077,506,1092,561,1061,584),(1065,608),(1096,628),(1100,704),(1186,848,1170,904,1212,961),(1092,944),(1073,1014),(1043,1014),(1033,920),(992,1005),(962,1005),(978,902),(886,887),(961,739,957,720,986,641),(1022,605),fill=dark)
-    shape((1022,609),(960,612,903,704,818,709),(883,710,915,700,953,676),(893,750,912,802,761,814),(916,806,929,875,1010,831),(1082,781,1072,666,1090,639),fill='#102043')
-    shape((1063,647),(1029,751,994,842,889,812),(944,819,998,790,1063,647),fill='#304874')
-    shape((1070,610),(971,632,924,519,780,628),(906,551,950,697,1064,628),fill='#e6ae7e')
-    shape((1036,624),(886,615,903,700,730,649),(836,698,919,675,1036,624),fill='#ffd89e')
-    shape((1015,548),(1036,490,1110,539,1062,615),(1039,578,978,607,940,551),(995,582,984,567,1015,548),fill='#132444')
-    shape((1055,515),(1040,491),(1063,511),(1080,489),(1073,524),fill='#f1cb92')
-    shape((1084,665),(1093,699,1128,740,1116,825),(1103,761,1079,724,1084,665),fill='#28456c')
-    layer=layer.resize((W,H),Image.Resampling.LANCZOS)
-    rim=Image.new('RGBA',(W,H),(186,245,255,255))
-    rim.putalpha(ImageChops.offset(layer.getchannel('A'),-2,-2).filter(ImageFilter.GaussianBlur(1.6)))
-    return Image.alpha_composite(Image.alpha_composite(scene,rim),layer)
 
 
 def cliff(scene):
@@ -241,22 +146,28 @@ def sundown():
     return cliff(scene)
 
 
-def save(scene, name):
-    arr=np.asarray(scene.convert('RGB'),dtype='f')
-    arr+=rng.normal(0,2.3,(H,W,1))
-    poster=image(arr).convert('RGB')
-    poster.save(OUT/f'{name}_poster.jpg',quality=94,subsampling=1,optimize=True)
-    ambient=poster.resize((512,384),Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(12))
-    ambient.save(OUT/f'{name}_ambient.jpg',quality=94,subsampling=1,optimize=True)
+def save_ambient(poster, name):
+    # 保留各自的宽高比，让毛玻璃面板与首页清晰背景对齐。
+    width = 512
+    height = round(width * poster.height / poster.width)
+    small = poster.resize((width, height), Image.Resampling.LANCZOS)
+    ambient = small.filter(ImageFilter.GaussianBlur(width / 40))
+    ambient.save(OUT / f'{name}_ambient.jpg', quality=94, subsampling=1, optimize=True)
 
 
 def main():
-    scene=cliff(traveller(ridges(cosmos(sky()))))
-    arr=np.asarray(scene.convert('RGB'),dtype='f')
-    glow(arr,1200,462,32,47,(76,68,45))
-    save(image(arr),'default')
-    save(sundown(),'sunset')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sunset', action='store_true', help='重绘暮色列车及其模糊背景')
+    if parser.parse_args().sunset:
+        arr = np.asarray(sundown().convert('RGB'), dtype='f')
+        arr += rng.normal(0, 2.3, (H, W, 1))
+        poster = image(arr).convert('RGB')
+        poster.save(OUT / 'sunset_poster.jpg', quality=94, subsampling=1, optimize=True)
+        save_ambient(poster, 'sunset')
+    else:
+        with Image.open(OUT / 'default_poster.jpg') as poster:
+            save_ambient(poster, 'default')
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     main()

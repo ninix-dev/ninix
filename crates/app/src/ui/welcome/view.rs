@@ -7,31 +7,33 @@ const ACCENT: u32 = 0xc2b4ff;
 const COLUMN: f32 = 432.;
 
 fn backdrop_art(width: f32, height: f32, inset: f32) -> Div {
-    // 月亮位于原图横向 59% 处。向右取景，给左侧文字留出连续的暗部。
-    let w = (height * 4. / 3.).max(width * 0.82);
-    let h = w * 0.75;
-    // 窄窗口里文字区会伸到月光上，遮罩跟随列宽，在插画主体前淡出。
+    // 银狼的双眼中心在原图横向约 54% 处，取景时对准表单右侧的留白。
+    let w = (height * 16. / 9.).max(width * 0.8);
+    let h = w * 9. / 16.;
     let edge = (inset + COLUMN) / width;
+    let focus = ((1. + edge) * 0.5).clamp(0.69, 0.8);
+    // 左边界始终藏在不透明的遮罩内，窄窗口再加深表单底色。
+    let left = (width * focus - w * 0.54).min(width * 0.28);
     let shade = ((edge - 0.42) * 3.2).clamp(0., 0.72);
     layer()
-        .bg(rgb(0x0b1025))
+        .bg(rgb(0x100d22))
         .child(
             backdrop("images/default_poster.jpg")
-                .left(px(width * 0.75 - w * 0.59))
-                .top(px((height - h) * 0.42))
+                .left(px(left))
+                .top(px((height - h) * 0.5))
                 .w(px(w))
                 .h(px(h))
                 .with_animation("welcome-art", motion::ease(520), |s, t| s.opacity(t)),
         )
         .child(layer().bg(linear_gradient(
             90.,
-            linear_color_stop(rgba(0x0d1229ff), 0.28),
-            linear_color_stop(rgba(0x0d122900), 0.73),
+            linear_color_stop(rgba(0x100d22ff), 0.28),
+            linear_color_stop(rgba(0x100d2200), 0.69),
         )))
         .child(layer().opacity(shade).bg(linear_gradient(
             90.,
-            linear_color_stop(rgba(0x0d1229ff), edge),
-            linear_color_stop(rgba(0x0d122900), 0.76),
+            linear_color_stop(rgba(0x100d22ff), edge),
+            linear_color_stop(rgba(0x100d2200), 0.76),
         )))
         .child(layer().bg(linear_gradient(
             0.,
