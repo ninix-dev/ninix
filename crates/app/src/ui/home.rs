@@ -116,9 +116,19 @@ impl Ninix {
                         .pl(px(10.))
                         .gap(px(8.))
                         .justify_center()
-                        .child(div().rounded_full().size(px(7.)).bg(rgb(colors().success)))
+                        // Segoe UI 数字的可见中心偏下，微调两侧使圆点与数字对齐。
+                        .child(
+                            div()
+                                .relative()
+                                .top(px(1.))
+                                .rounded_full()
+                                .size(px(7.))
+                                .bg(rgb(colors().success)),
+                        )
                         .child(
                             num(session_clock(session.seconds()), 16., 0xffffff)
+                                .relative()
+                                .bottom(px(1.))
                                 .whitespace_nowrap(),
                         ),
                 )
