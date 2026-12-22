@@ -234,13 +234,29 @@ fn main() {
             )
         session(['blocked'], launch)
         assert count(3) and storage.download(profile)['op'] == 'plugin'
+        # 主程序已替换、版本配置尚未提交。移除任务后重启，离线和快捷方式均受目录标记保护。
+        marker = b.parent / '.ninix-update'
+        marker.write_text('2.0.0')
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
-            db.execute('DELETE FROM download_tasks')
+            db.execute("UPDATE download_tasks SET op='update', target='2.0.0'")
+        session(['@home-game2', 'delay=.4', '1122,606', 'delay=.5', '716,400', 'delay=.5',
+                 'forgotten', '1045,606', 'delay=.8', 'home-blocked'])
+        assert storage.download(profile) is None and marker.is_file() and count(3)
+        session(['shortcut-blocked'], launch)
+        assert count(3) and marker.is_file()
+        # 模拟安装器校验并写回版本后解除保护。暂停的预下载不应阻止启动。
+        marker.unlink()
+        with closing(sqlite3.connect(storage.database(profile))) as db, db:
+            db.execute(
+                "INSERT INTO download_tasks VALUES(?,?,0,1,?,0,'pre','3.0.0',NULL,NULL,NULL,NULL)",
+                (path.lower(), 'genshin', path),
+            )
+        session([lambda *_: verify(4), lambda *_: wait(lambda: finished(4), '恢复后未计时')], launch)
         storage.seed(profile, {'games': games[:1]})
         session(['removed'], launch)
-        assert count(3) and not a.with_name('runs').exists()
+        assert count(4) and not a.with_name('runs').exists()
         assert not checked.exists()
-        print('快捷方式冷启动、重复触发、窗口转交、托盘转交、计时和失效保护通过')
+        print('快捷启动、实例转交、计时、移除更新任务后的启动保护、预下载和失效保护通过')
         if args.probe:
             versions(profile, session, output)
 

@@ -923,7 +923,10 @@ impl Transfer {
                 .child(space());
             if !self.busy() {
                 line = line
-                    .child(subtitle("移除任务会保留已下载的文件"))
+                    .child(subtitle(match self.job.op {
+                        Op::Update | Op::Repair => "移除后可能仍需更新或修复",
+                        _ => "移除任务会保留已下载的文件",
+                    }))
                     .child(button(
                         cx,
                         action(Event::Forget(self.id)),

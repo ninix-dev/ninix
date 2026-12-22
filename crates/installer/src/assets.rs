@@ -397,11 +397,21 @@ pub fn install(
         }
         names.insert(key(&f.name));
     }
-    let repair = local == game.latest()?;
+    let latest = game.latest()?;
+    let repair = local == latest;
+    // 仅下载补丁时原安装仍可用。开始合并或校验前，先将目标版本写入安装目录。
+    let plan = if !local.is_empty() && !repair && game.has_patch(false, local) {
+        let plan = patches(run, game, sel, local, false)?;
+        cleanup = Preload::diffs(root, &plan)?.download(run)?;
+        Some(plan)
+    } else {
+        None
+    };
+    if !local.is_empty() {
+        disk::commit(&root.join(install_state::UPDATE), latest.as_bytes(), run)?;
+    }
     if !local.is_empty() && !repair {
-        if game.has_patch(false, local) {
-            let plan = patches(run, game, sel, local, false)?;
-            cleanup = Preload::diffs(root, &plan)?.download(run)?;
+        if let Some(plan) = plan {
             run.step("Patching", plan.changes.iter().map(|p| p.size).sum())?;
             for item in &plan.changes {
                 run.check()?;

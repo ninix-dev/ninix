@@ -152,7 +152,7 @@ pub fn lock(root: &Path, exe: &str, run: &Run) -> Result<File> {
         .write(true)
         .share_mode(0)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(root.join(".ninix-lock"))
+        .open(root.join(install_state::LOCK))
         .context("游戏目录正在使用或不可写")?;
     let mut stack = vec![root.to_owned()];
     while let Some(dir) = stack.pop() {

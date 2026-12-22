@@ -5,6 +5,8 @@ mod bandwidth;
 mod disk;
 mod hdiff;
 mod hot;
+#[path = "../../install_state.rs"]
+mod install_state;
 mod network;
 mod packages;
 mod sophon;
@@ -91,7 +93,7 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     let root = disk::root(&r.path)?;
     let executable = root.join(exe);
     let signature = format!("{}/{}", r.biz, r.audio);
-    let marker = root.join(".ninix-install");
+    let marker = root.join(install_state::INSTALL);
     let resume = disk::small_text(&marker)?.as_deref() == Some(&signature);
     let mut ini = disk::Ini::load(&root)?;
     if r.fresh {
@@ -190,7 +192,7 @@ fn execute(r: Request, run: Run) -> Result<Value> {
             );
         } else {
             for item in root.read_dir()? {
-                ensure!(item?.file_name() == ".ninix-lock", "游戏目录不再为空");
+                ensure!(item?.file_name() == install_state::LOCK, "游戏目录不再为空");
             }
             disk::commit(&marker, signature.as_bytes(), &run)?;
         }
@@ -229,8 +231,11 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         );
         ini.save(&root, &run)?;
     }
-    if r.fresh {
-        let _ = std::fs::remove_file(marker);
+    // 主清单、附加包和版本配置都已提交。只读查询、预下载和独立插件任务不能解除保护。
+    if matches!(r.op, Op::Install | Op::Update | Op::Repair) {
+        disk::remove(&marker).context("无法清除安装标记，请解除文件占用后修复游戏")?;
+        disk::remove(&root.join(install_state::UPDATE))
+            .context("无法清除更新标记，请解除文件占用后修复游戏")?;
     }
     Ok(json!({"kind":"done","executable":executable,"repaired":repaired}))
 }

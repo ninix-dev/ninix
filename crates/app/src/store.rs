@@ -641,6 +641,7 @@ impl Library {
             .name("ninix-launch".into())
             .spawn(move || {
                 let result = executable(&original).and_then(|exe| {
+                    check_installation(&exe)?;
                     let options = Options::load(&dir, &original)
                         .context("启动设置不可用，请在游戏设置中重置")?;
                     if let Some(id) = shortcut {
@@ -669,6 +670,11 @@ impl Library {
                         };
                         (exe.clone(), auth)
                     };
+                    // 授权可能耗时。启动前重新检查，并覆盖指向其他安装的自定义程序。
+                    check_installation(&exe)?;
+                    if target != exe {
+                        check_installation(&target)?;
+                    }
                     let args = options.prepare(&exe)?;
                     let changes = crate::launch_options::graphics::apply(&exe, &options)?;
                     let child = Process::spawn(&target, stdin, auth.as_ref(), &args)
@@ -816,6 +822,26 @@ pub(crate) fn is_exe(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+fn check_installation(exe: &Path) -> Result<()> {
+    use crate::install_state::{INSTALL, LOCK, UPDATE};
+    let root = exe.parent().context("找不到游戏目录")?;
+    for (name, message) in [
+        (LOCK, "安装组件正在使用游戏目录，请稍后再试"),
+        (
+            UPDATE,
+            "游戏更新或修复未完成，请继续任务或在游戏设置中选择「修复游戏」",
+        ),
+        (INSTALL, "游戏尚未安装完成，请继续下载或修复游戏"),
+    ] {
+        match root.join(name).symlink_metadata() {
+            Ok(_) => anyhow::bail!(message),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e).context("无法确认游戏安装状态，请检查目录权限"),
+        }
+    }
+    Ok(())
 }
 
 fn executable(path: &Path) -> Result<PathBuf> {
@@ -1181,6 +1207,31 @@ mod tests {
             assert!(!library.starting(0) && !library.active());
             assert_eq!(library.seconds(0), 0);
             assert!(dir.saved()?.games[0].last_played.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unfinished_installation_blocks_launch_before_login_without_a_task() -> Result<()> {
+        use crate::install_state::{INSTALL, LOCK, UPDATE};
+        let dir = TestDir::new()?;
+        let mut library = Library::open(dir.0.clone())?;
+        let exe = dir.file("StarRail.exe")?;
+        library.add(exe.clone())?;
+        let other = dir.0.join("另一份安装");
+        fs::create_dir(&other)?;
+        let other_exe = other.join("StarRail.exe");
+        fs::write(&other_exe, [])?;
+        for marker in [INSTALL, UPDATE, LOCK] {
+            let file = dir.file(marker)?;
+            let launch = library.launch_configured(0, None, |_| anyhow::bail!("不应请求登录"))?;
+            let err = finish(&mut library, launch).unwrap_err();
+            assert!(err.to_string().contains("游戏"), "{err:#}");
+            assert!(!library.starting(0) && !library.active());
+            assert!(dir.saved()?.games[0].last_played.is_none());
+            check_installation(&other_exe)?;
+            fs::remove_file(file)?;
+            check_installation(&exe)?;
         }
         Ok(())
     }

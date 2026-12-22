@@ -10,6 +10,8 @@ mod feed;
 mod files;
 mod game_login;
 mod hoyo;
+#[path = "../../install_state.rs"]
+mod install_state;
 mod instance;
 mod launch_options;
 mod login;

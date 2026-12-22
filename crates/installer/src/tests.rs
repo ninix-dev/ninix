@@ -35,6 +35,8 @@ fn containment_and_cancellation() -> Result<()> {
         "con",
         "config.ini",
         ".ninix-lock",
+        ".ninix-update",
+        ".ninix-install",
         "\\\\server\\share",
         "a//b",
     ] {
@@ -369,6 +371,64 @@ fn validate_all_archive_names_before_extracting() -> Result<()> {
 }
 
 #[test]
+fn interrupted_update_stays_blocked_until_config_is_committed() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    let guard = root.join(install_state::UPDATE);
+    let old = sample("1.0.0", b"old")?;
+    let new = sample("2.0.0", b"new")?;
+    execute(request(root, Op::Install, "1.0.0"), offline(old.clone())?)?;
+    execute(request(root, Op::Pre, "2.0.0"), offline(old.clone())?)?;
+    assert!(!guard.exists());
+
+    // 补丁已写入，但模拟其他进程占用版本文件。错误退出应释放临时锁，保留更新标记。
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(root.join("config.ini"))?;
+    let update = || execute(request(root, Op::Update, "2.0.0"), offline(new.clone())?);
+    let err = update().unwrap_err();
+    assert!(err.to_string().contains("config.ini"), "{err}");
+    assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"new");
+    assert_eq!(disk::Ini::load(root)?.get("game_version"), "1.0.0");
+    assert!(!root.join(install_state::LOCK).exists());
+    assert_eq!(fs::read_to_string(&guard)?, "2.0.0");
+    drop(lock);
+
+    for op in [Op::Info, Op::RepairInfo] {
+        execute(request(root, op, ""), offline(new.clone())?)?;
+    }
+    execute(request(root, Op::Pre, "2.0.0"), offline(old)?)?;
+    assert!(guard.is_file());
+    assert_eq!(update()?["kind"], "done");
+    assert_eq!(disk::Ini::load(root)?.get("game_version"), "2.0.0");
+    assert!(!guard.exists());
+    Ok(())
+}
+
+#[test]
+fn cannot_replace_game_files_without_update_marker() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path();
+    execute(
+        request(root, Op::Install, "1.0.0"),
+        offline(sample("1.0.0", b"old")?)?,
+    )?;
+    fs::create_dir(root.join(install_state::UPDATE))?;
+    let update = execute(
+        request(root, Op::Update, "2.0.0"),
+        offline(sample("2.0.0", b"new")?)?,
+    );
+    assert!(update.is_err());
+    assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"old");
+    assert_eq!(disk::Ini::load(root)?.get("game_version"), "1.0.0");
+    Ok(())
+}
+
+#[test]
 fn repair_checks_published_files_preserves_preload_and_never_downgrades() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path();
@@ -384,9 +444,11 @@ fn repair_checks_published_files_preserves_preload_and_never_downgrades() -> Res
     assert_eq!(repair(files.clone())?["repaired"], 0);
     fs::write(&exe, b"wrong")?;
     assert!(repair(files.clone()).is_err());
+    assert!(root.join(install_state::UPDATE).is_file());
     assert_eq!(fs::read(&exe)?, b"wrong");
     files.insert("chunk_a".into(), chunk);
     assert_eq!(repair(files.clone())?["repaired"], 1);
+    assert!(!root.join(install_state::UPDATE).exists());
     assert_eq!(fs::read(&exe)?, b"valid");
     fs::remove_file(&exe)?;
     assert_eq!(
