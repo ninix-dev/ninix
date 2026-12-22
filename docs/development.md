@@ -12,6 +12,8 @@ ninix-dev/
 │  └─ src/records/                角色识别、便笺解析与测试
 └─ ninix/
    ├─ crates/
+   │  ├─ build.rs、ninix.rc        主程序和安装器共用的 Windows 版本资源
+   │  ├─ install_state.rs          两端共用的安装目录标记
    │  ├─ app/src/
    │  │  ├─ main.rs               启动、本地目录锁、窗口和页面生命周期
    │  │  ├─ instance.rs           按数据目录查找主窗口，转交显示窗口或启动请求
@@ -37,7 +39,7 @@ ninix-dev/
    │  │  ├─ ui/library/           游戏库路径选择和二次确认
    │  │  ├─ ui/discovery/         本机游戏选择器视图
    │  │  ├─ ui/home/              公告与轮播
-   │  │  └─ ui/battle/            米游社账号、战绩窗口与便笺卡片
+   │  │  └─ ui/battle/            米游社账号、战绩窗口、便笺卡片与签到福利
    │  ├─ records/src/              查询键、快照、月报、挑战、备份校验
    │  ├─ core/src/                 抽卡、颂愿、保底规则和 UIGF
    │  ├─ storage/src/              SQLite、事务、备份和恢复
@@ -76,9 +78,11 @@ flowchart LR
 | --- | --- |
 | 首次进入主页 | `main.rs` 接收欢迎页交接。`store/discovery.rs` 负责有界扫描，`ui/discovery.rs` 管理勾选与取消，`files.rs` 统一处理确认入库。在临时程序副本旁的 `Games` 里放置虚构主程序做离线检查，验证跳过、选择与重启 |
 | 切换游戏或修改首页 | `ui/home.rs`、`ui/switcher.rs`、`ui/navigation.rs`、`ui/layout.rs`、`actions.rs`。预览、滚动和选择游戏有不同的副作用 |
+| 窗口与标题栏 | `fixed_window.rs` 管理主窗口和欢迎页的逻辑尺寸、显示器工作区与 DPI。非首页的标题栏在 `ui.rs` 中独立绘制，避免 GPUI 复用视频前景时丢失原生命中区域。关闭到托盘由 `tray.rs` 处理 |
 | 界面动效 | `ui/motion.rs` 定义入场和弹簧动画，`ui/components/controls.rs` 提供按钮悬停效果。动画 ID 随内容稳定，系统关闭动画时直接显示终态 |
 | 背景与视频 | `feed.rs` 缓存官方分组，`media.rs` 管理选择和播放，`media/transition.rs` 在切换游戏时保留上一帧并负责释放纹理，`video.rs` 负责解码，`ui/backgrounds.rs` 展示预览 |
 | 读写记录 | `files.rs` 处理本地导入，`ui/wish/` 处理同步，`core` 负责合并，`storage` 负责事务。用不同游戏、UID 和卡池验证隔离 |
+| 米游社签到 | SDK 的 `src/checkin.rs` 负责国服活动、会话筛选和先查后签。桌面端 `ui/battle/checkin.rs` 按账号、游戏、区服、UID 和北京时间日期检查请求，`checkin/view.rs` 显示累计奖励。离开页面使待发送的请求失效。仅用模拟传输测试提交，不把签到状态写入战绩备份 |
 | 游戏库排序与定位 | `ui/library.rs` 和 `ui/library/location.rs` 负责排序、后台核对与预览，`store.rs` 排队保存。`store/relocate.rs` 在数据库提交前暂存新旧路径的设置，启动时依据数据库状态恢复。`storage/src/library.rs` 在同一事务中迁移游玩明细，避免删除旧路径触发级联丢失。定位前用 `store/process.rs` 核对同名进程的实际路径。`game-channels.json` 记录最近一次识别的区服，随数据目录迁移 |
 | 数据目录或表结构 | `crates/storage/src/schema.sql`、数据库版本识别、恢复校验、`scripts/storage_fixture.py` 和 `crates/app/src/profile.rs` |
 | 游玩统计 | `storage/src/library.rs` 以路径键读取 `play_sessions`。`ui/playtime.rs` 等待保存完成后在后台汇总，回写前核对弹窗、请求和安装路径。实时会话按 ID 排除已有快照，再叠加本次时长。`play/history.rs` 用本地日期和整点起始时间分日，周一换周 |
@@ -86,6 +90,8 @@ flowchart LR
 | SDK | 分别检查两个仓库，在 SDK 目录跑 `cargo test --locked` 和 `cargo test --locked --no-default-features --features uigf`。发布时先提供匹配的 SDK 版本 |
 
 `info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
+
+安装器在游戏目录持有临时锁 `.ninix-lock`。新安装用 `.ninix-install` 记录续传信息。已有安装在正式更新或修复时，先在 `.ninix-update` 中写入目标版本，再合并补丁或校验文件。文件替换、附加包处理和版本配置写入全部成功后才清除标记。预下载和独立插件任务不改变这些标记。启动线程在申请登录票据前和启动前核对目录状态，移除任务、切换数据目录或重启都不会解除保护。
 
 首页的 `info.plugin_update` 仅在本地与正式版相同时检查，插件接口异常不影响本体版本。`plugininfo` 只读检查，返回待更新列表、总量和 `plugin_target`。`plugin` 启动和续传时重算游戏版本与插件清单摘要，不依赖游戏补丁、语音和预下载接口。`crates/installer/src/packages/plugins.rs` 复用官方附加包下载、解压和文件校验，暂存目录通过验证后才替换文件。独立更新遇到写入失败或暂停时撤回已替换的文件，无法还原时保留原件并提示路径。安装器忽略插件命令和 DXSETUP。新增下载操作时要同时核对两端的查询判断、任务恢复、备份校验与首页入口。
 
@@ -130,8 +136,8 @@ cargo build --workspace --release --locked
 
 | 目的 | 命令或脚本 |
 | --- | --- |
-| 模拟登录、历史页倒计时、增量同步、换号、续期和取消 | `python scripts/sync_test.py`，会在 `target` 中编译独立副本，用模拟响应替换在线请求 |
-| 快捷方式与版本检查 | `python scripts/launcher_test.py` 用隔离的模拟安装验证启动、转交、唤醒、下载冲突、失效链接和防重复。加 `--probe` 编译临时副本，在临时桌面生成真实链接，模拟发行页查询和跳转，验证离线与自动检查开关 |
+| 模拟登录、签到验证与防重复提交、增量同步、换号、续期和取消 | `python scripts/sync_test.py`，会在 `target` 中编译独立副本，用模拟响应替换在线请求 |
+| 快捷方式与版本检查 | `python scripts/launcher_test.py` 用隔离的模拟安装验证启动、转交、唤醒、下载冲突、移除更新任务后的启动保护、暂停预下载、失效链接和防重复。加 `--probe` 编译临时副本，在临时桌面生成真实链接，模拟发行页查询和跳转，验证离线与自动检查开关 |
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入和备份。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
 | 游玩统计 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、同名安装隔离、下载设置输入和保存 |
 | 多任务限速 | `python scripts/download_limit_test.py` 用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。不会获取真实游戏资源 |
@@ -146,12 +152,16 @@ cargo build --workspace --release --locked
 | 账号与记录隔离 | `scripts/profile_test.py`、`scripts/gacha_scope_test.py` |
 | 战绩窗口 | `cargo test --locked -p ninix -- --ignored login::tests::empty_webview login::records::tests::inprivate_records login::bridge::tests::login_click --test-threads=1`，联网检查三款游戏访客页是否显示登录或绑定提示，并用独立的本地会话检查登录、角色信息和授权范围 |
 | 战绩设备注册 | 运行 `cargo test --locked -p ninix -- --ignored login::device::tests::profile_registers_with_official_service`，用临时配置向米游社注册，不读取本机账号 |
+| 公开签到日历 | `cargo test --locked -p ninix -- --ignored ui::battle::checkin::tests::public_calendars`，只读取三款游戏的本月公开奖励，不带凭据，不提交签到 |
 | 战绩窗口离线回归 | `cargo test --locked -p ninix -- --ignored login::window:: login::records:: login::bridge:: --test-threads=1`，验证预热、分享整页截图、网页回调和账号隔离 |
 | 首页与导航布局 | `python scripts/layout_test.py`，检查控件位置、选中状态和小窗口布局。窗口操作工具在 `scripts/window_test.py` |
+| 首页游戏排序 | `python scripts/rail_sort_test.py`，采集模拟头像的让位和回落帧，按 Windows 动画设置检查过渡与最终位置。验证抓取点、序号提示、松手前不写库、同名安装、取消、跨页排序和重启 |
 | 动效 | `python scripts/motion_test.py` 检查中间帧和静止状态，按当前 Windows 动画开关选择断言。需要逐帧查看时加 `--frames` |
 | 页面或主题 | 业务页面用 `python scripts/pages_test.py`，主题配色用 `python scripts/theme_test.py` |
 | 官方背景 | `python scripts/media_test.py --preview-only` 联网检查空库首次播放、背景切换和离线重启。去掉参数可继续验证多游戏切换、视频播放和缓存复用 |
 | 视频连续性 | `python scripts/continuity_test.py` 使用 FFmpeg 生成测试视频 |
+| 固定窗口与标题栏 | `python scripts/titlebar_test.py` 用 FFmpeg 生成视频，在各页检查 Windows 原生命中、禁止最大化、最小化、退出与托盘恢复。其他布局测试可用 `SetWindowPos` 主动模拟不同尺寸 |
+| 显示器缩放 | `cargo test --locked -p ninix -- --ignored fixed_window::tests::dpi_changes_keep_the_same_viewport --test-threads=1` 在独立窗口中模拟 125%、150%、200% 和 100% 的 DPI 切换，检查 GPUI 的逻辑尺寸，不修改系统设置 |
 | 离线性能对比 | `python scripts/perf_test.py --feed target/media-qa-xxxx/cache/official-feed`，传入上一步媒体测试生成的缓存。可用 `--exe` 切换版本，`--repeat` 指定轮数，`--max-private-mib` 设置本机视频首页的私有工作集上限 |
 
 性能脚本在独立目录复制媒体缓存，只测 Ninix 主进程。默认比较三轮静态首页、视频首页、相册和最小化状态，分别输出私有工作集、私有提交量、占用的 CPU 核心数，以及窗口处理空消息的第 95 百分位延迟。空消息耗时不含渲染和屏幕刷新。跨版本比较时请保持视频、屏幕缩放、显卡设置一致。
@@ -167,8 +177,12 @@ cargo build --workspace --release --locked
 
 ## 打包
 
-执行 `python scripts/package.py` 会在 `dist` 生成 Windows x64 包、包含两个项目的对应源码包和 SHA-256 校验清单。分发程序时请一并提供对应源码和许可声明。
+先同步工作区版本、锁文件和 `NOTICE`，按[本地验证](#本地验证)构建整个工作区。打包需要 NSIS 3（已验证 3.13）。脚本依次查找环境变量 `MAKENSIS` 指定的可执行文件、`PATH` 中的 `makensis.exe` 和仓库内的 `target/tools/nsis/Bin/makensis.exe`。
 
-Windows x64 包不包含 `samples/`。配套源码包保留 `ninix/samples/`，供 Rust 测试和桌面回归使用。部分测试在编译时就会读取示例文件。构建 Release 后运行 `python scripts/package_test.py`，可在临时目录验证两个压缩包的示例文件清单。
+1. 运行 `python scripts/package_test.py`，在临时目录检查版本不符、旧文件混入、便携数据保留、源码完整性和校验失败。安装测试使用独立的应用标识、开始菜单快捷方式和当前用户卸载项，覆盖中文路径、文件占用、升级、卸载和重装。
+2. 运行 `python scripts/package.py`，离线增量构建并核对两个程序的 Windows x64 架构、用途和完整版本号。脚本用同一份文件清单生成便携 ZIP 和 `scripts/setup.nsi` 所需的安装、卸载指令，随后生成安装版 EXE 和配套源码 ZIP。
+3. 在 `dist` 中检查 `-setup-x64.exe`、`-windows-x64.zip` 和 `-source.zip`。脚本复核三个发行文件和便携目录内两个程序的 SHA-256，最后更新 `SHA256SUMS.txt`。分发程序时请一并提供对应源码和许可声明。
+
+安装版和便携版不包含 `samples/`。配套源码包保留 `ninix/samples/`，供 Rust 测试和桌面回归使用。部分测试在编译时就会读取示例文件。
 
 打包脚本只收集明确列出的文件。增加随包文档时更新 `scripts/package.py` 的 `common`，增加示例时更新同一脚本的 `samples` 清单，增加 SDK 文件类型时更新 `scripts/workspace.py`。核对压缩包中的两个程序、源码相对路径、许可证和校验清单，排除本地设置、账号、媒体缓存和回归截图。

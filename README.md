@@ -32,9 +32,10 @@
 
 ## 快速开始
 
-在 Windows x64 上，先查看[发行页](https://github.com/ninix-dev/ninix/releases)。如果没有可用的压缩包，请按下方步骤从源码构建。
+在 Windows x64 上，从[发行页](https://github.com/ninix-dev/ninix/releases)选择安装版或便携版。若暂无发行文件，可[从源码构建](#从源码构建)。
 
-已有 Windows 压缩包时，完整解压后双击 `Ninix.exe`，按[首次启动](#首次启动)完成配置。保留同目录的 `ninix-install.exe`，下载和更新游戏时会用到它。
+- **安装版**　双击以 `-setup-x64.exe` 结尾的文件，按提示安装。以后可从开始菜单打开 Ninix。
+- **便携版**　完整解压以 `-windows-x64.zip` 结尾的文件，双击 `Ninix.exe`。保留同目录的 `ninix-install.exe`，下载和更新游戏时会用到它。
 
 ### 从源码构建
 
@@ -54,7 +55,7 @@ cargo build --workspace --release --locked
 
 1. 在欢迎页选择数据存储位置，通常保留「用户目录」，点击「进入 Ninix」。便携使用时选「程序目录」。游戏安装目录稍后单独选择。
 2. 核对自动找到的游戏路径，勾选后点击「添加所选」。还没安装游戏时，点击「跳过」，再通过首页右侧「＋」选择游戏并下载。
-3. 点击首页右侧的游戏头像，再点右下角的「开始游戏」。
+3. 点击首页右侧的游戏头像，再点右下角的「开始游戏」。按住头像上下拖动可调整顺序。
 
 网页登录和战绩网页需要 Microsoft Edge WebView2。缺少该组件时仍可使用本地功能。
 
@@ -64,7 +65,7 @@ cargo build --workspace --release --locked
 - **查看实时便笺**　从左侧头像登录米游社，选择角色。点击首页右上角的便笺查看体力和派遣进度。[米游社工具箱](docs/usage.md#米游社工具箱)还可查看挑战和月报。
 - **备份记录**　在「设置 → 本地数据」点击「备份数据库」。备份包含游戏路径、时长和抽卡记录，不包含游戏文件、登录凭据或设置。详见[备份、恢复和迁移](docs/usage.md#备份恢复和迁移)。
 
-无需登录也能试用便笺和抽卡统计。Windows 发行包不附带示例。可从[仓库的 samples 目录](https://github.com/ninix-dev/ninix/tree/main/samples)下载示例，按[演示指南](docs/usage.md#独立体验演示账号)使用独立数据目录，避免将虚构记录合并到日常数据库。
+无需登录也能试用便笺和抽卡统计。安装版和便携版不附带示例。可从[仓库的 samples 目录](https://github.com/ninix-dev/ninix/tree/main/samples)下载示例，按[演示指南](docs/usage.md#独立体验演示账号)使用独立数据目录，避免将虚构记录合并到日常数据库。
 
 ## 文档与开发
 
