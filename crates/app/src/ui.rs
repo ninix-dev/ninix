@@ -60,18 +60,29 @@ pub(crate) struct MainWindow(pub gpui::Entity<Ninix>);
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.0.read(cx);
+        let home = app.page == Page::Home;
+        let cache = app.media.frame.is_some() && !matches!(app.page, Page::Home | Page::Background);
         let mut root = div().relative().size_full().overflow_hidden();
-        if app.page != Page::Home {
+        if !home {
             let size = window.viewport_size();
             root = root.child(blurred_background(
                 app.artwork(cx),
                 size.width.into(),
                 size.height.into(),
             ));
+            // GPUI 复用前景绘制时不会重建 Windows 标题栏命中区域。把标题栏放在
+            // 背景上、页面弹层下，每帧单独绘制，保留系统拖动和关闭到托盘的行为。
+            let bar = self.0.update(cx, |app, cx| app.titlebar(cx));
+            root = root.child(
+                bar.absolute()
+                    .top_0()
+                    .left_0()
+                    .font_family("Microsoft YaHei UI"),
+            );
         }
         // 只有首页的毛玻璃和背景预览依赖视频帧。其他页面复用 GPUI 的前景绘制结果，
         // 输入、动效、数据变化以及窗口尺寸变化仍会使其失效。
-        if app.media.frame.is_some() && !matches!(app.page, Page::Home | Page::Background) {
+        if cache {
             root.child(
                 self.0
                     .clone()

@@ -42,7 +42,7 @@ fn backdrop_art(width: f32, height: f32, inset: f32) -> Div {
         )))
 }
 
-fn titlebar(window: &Window) -> Div {
+fn titlebar() -> Div {
     row()
         .w_full()
         .bg(fade(180., 0x070a1b60, 0x070a1b00))
@@ -61,7 +61,7 @@ fn titlebar(window: &Window) -> Div {
                         .font_family("Segoe UI"),
                 ),
         )
-        .child(navigation::controls(window))
+        .child(navigation::controls())
 }
 
 fn intro(compact: bool) -> Div {
@@ -417,7 +417,7 @@ impl Render for Welcome {
                 }
             }))
             .child(backdrop_art(width, height, inset))
-            .child(titlebar(window))
+            .child(titlebar())
             .child(
                 col()
                     .flex_1()

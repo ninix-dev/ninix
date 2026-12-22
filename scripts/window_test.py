@@ -67,13 +67,18 @@ def capture(hwnd):
 
 
 def resize_client(hwnd, width=1280, height=720):
-    # 按窗口和客户区的尺寸差补足边框，确保客户区达到指定大小。
+    # 仅供测试模拟不同客户区。窗口首次显示后还会按 DPI 校正一次尺寸。
     outer, inner = w.RECT(), w.RECT()
-    if not user.GetWindowRect(hwnd, c.byref(outer)) or not user.GetClientRect(hwnd, c.byref(inner)):
-        raise c.WinError()
-    if not user.SetWindowPos(hwnd, 0, 0, 0, width + outer.right - outer.left - inner.right,
-                             height + outer.bottom - outer.top - inner.bottom, 6):
-        raise c.WinError()
+    for _ in range(4):
+        if not user.GetWindowRect(hwnd, c.byref(outer)) or not user.GetClientRect(hwnd, c.byref(inner)):
+            raise c.WinError()
+        if not user.SetWindowPos(hwnd, 0, 0, 0, width + outer.right - outer.left - inner.right,
+                                 height + outer.bottom - outer.top - inner.bottom, 6):
+            raise c.WinError()
+        time.sleep(.16)
+        if user.GetClientRect(hwnd, c.byref(inner)) and (inner.right, inner.bottom) == (width, height):
+            return
+    raise AssertionError(('测试客户区尺寸不匹配', (width, height), (inner.right, inner.bottom)))
 
 
 def toolbar(hwnd, target, games=None):

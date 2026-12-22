@@ -8,6 +8,7 @@ mod cutscenes;
 mod download;
 mod feed;
 mod files;
+mod fixed_window;
 mod game_login;
 mod hoyo;
 #[path = "../../install_state.rs"]
@@ -31,10 +32,7 @@ use actions::{Action, Connect, Counter, Menu};
 use anyhow::{Context as _, Result};
 use art::Art;
 use files::Pick;
-use gpui::{
-    App, Bounds, Context, TitlebarOptions, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
-};
+use gpui::{App, Bounds, Context, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size};
 use media::Media;
 use ninix_core::{AccountAnalysis, GameId, PityInput, analysis, rules};
 use std::{fs::File, path::PathBuf, time::Duration};
@@ -336,6 +334,7 @@ impl Render for StartupError {
 }
 
 fn main() {
+    fixed_window::enable_dpi();
     gpui_platform::application()
         .with_assets(art::Assets)
         .run(|cx: &mut App| {
@@ -354,6 +353,7 @@ fn main() {
                     cx.open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            is_resizable: false,
                             ..Default::default()
                         },
                         move |_, cx| {
@@ -371,57 +371,38 @@ fn open_main(
     first_run: bool,
     cx: &mut App,
 ) -> gpui::Task<Result<gpui::WindowHandle<ui::MainWindow>>> {
-    let mut window_size = size(px(1184.), px(668.));
-    if let Some(display) = cx.primary_display() {
-        let screen = display.visible_bounds().size;
-        window_size.width = window_size.width.min(screen.width - px(30.));
-        window_size.height = window_size.height.min(screen.height - px(30.));
-    }
-    let bounds = Bounds::centered(None, window_size, cx);
-    let task = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.), px(620.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Ninix".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            app_owns_titlebar_drag: true,
-            ..Default::default()
-        },
-        move |window, cx| {
-            let content = cx.new(|cx| {
-                app.tray = tray::Tray::attach(window, app.media.close_to_tray());
-                app.setup_media(window, cx);
-                app.listen_for_shortcuts(cx);
-                app.check_launcher_on_start(cx);
-                app.refresh_installations(cx);
-                app.profile_avatar(cx);
-                // 只在欢迎页交接的首次空库主页启动。显式打开文件时优先完成用户指定的操作。
-                if first_run && app.lib.data.games.is_empty() && std::env::args_os().len() == 1 {
-                    app.find_installed_games(cx);
-                }
-                // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
-                // 游戏路径仅用于添加游戏，仍需用户另行点击才能启动。
-                let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-                match instance::request(&args) {
-                    Ok(Some(0)) => (),
-                    Ok(Some(id)) => app.launch_shortcut(id, cx),
-                    Ok(None) => {
-                        for path in args {
-                            if let Ok(absolute) = std::path::absolute(path) {
-                                app.open_path(absolute, cx);
-                            }
+    let task = cx.open_window(fixed_window::MAIN.options(cx), move |window, cx| {
+        fixed_window::MAIN.attach(window);
+        let content = cx.new(|cx| {
+            app.tray = tray::Tray::attach(window, app.media.close_to_tray());
+            app.setup_media(window, cx);
+            app.listen_for_shortcuts(cx);
+            app.check_launcher_on_start(cx);
+            app.refresh_installations(cx);
+            app.profile_avatar(cx);
+            // 只在欢迎页交接的首次空库主页启动。显式打开文件时优先完成用户指定的操作。
+            if first_run && app.lib.data.games.is_empty() && std::env::args_os().len() == 1 {
+                app.find_installed_games(cx);
+            }
+            // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
+            // 游戏路径仅用于添加游戏，仍需用户另行点击才能启动。
+            let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+            match instance::request(&args) {
+                Ok(Some(0)) => (),
+                Ok(Some(id)) => app.launch_shortcut(id, cx),
+                Ok(None) => {
+                    for path in args {
+                        if let Ok(absolute) = std::path::absolute(path) {
+                            app.open_path(absolute, cx);
                         }
                     }
-                    Err(e) => app.message(e.to_string(), true, cx),
                 }
-                app
-            });
-            cx.new(|_| ui::MainWindow(content))
-        },
-    );
+                Err(e) => app.message(e.to_string(), true, cx),
+            }
+            app
+        });
+        cx.new(|_| ui::MainWindow(content))
+    });
     cx.activate(true);
     task
 }

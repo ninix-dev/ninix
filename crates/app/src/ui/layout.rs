@@ -21,11 +21,11 @@ impl Ninix {
             _ => EDGE,
         };
         let home = self.page == Page::Home;
-        let top = if home { 0. } else { 14. };
+        let top = if home { 0. } else { TOP + 14. };
         let left = if home { 0. } else { pad + SIDE };
         let inner_width = width - left - pad;
         let scroll = !toolbox && !matches!(self.page, Page::Home | Page::Gacha);
-        let inner_height = height - TOP - top - FOOTER - if scroll { 16. } else { 0. };
+        let inner_height = height - top - FOOTER - if scroll { 16. } else { 0. };
         let mut shell = col()
             .relative()
             .size_full()
@@ -143,7 +143,7 @@ impl Ninix {
             }
         };
         shell
-            .child(self.titlebar(window, cx))
+            .when(home, |s| s.child(self.titlebar(cx)))
             .child(body)
             .when(home, |s| s.child(self.home_games(cx, height, rail())))
             .when(!home, |s| s.child(self.game_footer(cx, width)))

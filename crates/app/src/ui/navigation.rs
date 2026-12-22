@@ -6,18 +6,10 @@ use motion::Hot;
 
 pub(super) const TOP: f32 = 54.;
 
-pub(super) fn controls(window: &Window) -> Div {
+pub(super) fn controls() -> Div {
     let mut group = row().h(px(48.)).flex_none().self_start();
     for (name, area) in [
         ("minus", WindowControlArea::Min),
-        (
-            if window.is_maximized() {
-                "copy"
-            } else {
-                "square"
-            },
-            WindowControlArea::Max,
-        ),
         ("x", WindowControlArea::Close),
     ] {
         group = group.child(
@@ -27,11 +19,7 @@ pub(super) fn controls(window: &Window) -> Div {
                 .justify_center()
                 .window_control_area(area)
                 .hover(move |s| s.bg(rgba(if name == "x" { 0xc42b1cff } else { 0xffffff1a })))
-                .child(icon(
-                    name,
-                    if name == "square" { 12. } else { 15. },
-                    0xffffff,
-                )),
+                .child(icon(name, 15., 0xffffff)),
         );
     }
     group
@@ -253,7 +241,7 @@ impl Ninix {
             })
     }
 
-    pub(super) fn titlebar(&self, window: &Window, cx: &Cx) -> Div {
+    pub(super) fn titlebar(&self, cx: &Cx) -> Div {
         row()
             .relative()
             .w_full()
@@ -281,7 +269,7 @@ impl Ninix {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .child(controls(window))
+            .child(controls())
     }
 
     pub(super) fn navigation_menu(&self, cx: &Cx, menu: Menu) -> Div {

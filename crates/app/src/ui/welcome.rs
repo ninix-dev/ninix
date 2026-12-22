@@ -1,10 +1,11 @@
 //! 未配置数据位置时显示的单页引导。只有用户确认后才打开数据库、保存配置并交接主窗口。
 use super::*;
+use crate::fixed_window::WELCOME;
 use crate::{
     StartupLibrary, download, login,
     profile::{self, Locations},
 };
-use gpui::{App, Bounds, FocusHandle, TitlebarOptions, WindowBounds, WindowOptions, size};
+use gpui::{App, FocusHandle};
 use std::path::PathBuf;
 
 mod view;
@@ -77,42 +78,23 @@ pub(crate) struct Welcome {
 
 impl Welcome {
     pub(crate) fn open(locations: Locations, cx: &mut App) {
-        let mut initial = size(px(1000.), px(600.));
-        if let Some(display) = cx.primary_display() {
-            let screen = display.visible_bounds().size;
-            initial.width = initial.width.min(screen.width - px(24.));
-            initial.height = initial.height.min(screen.height - px(24.));
-        }
-        let bounds = Bounds::centered(None, initial, cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(740.), px(460.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Ninix".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                app_owns_titlebar_drag: true,
-                ..Default::default()
-            },
-            move |_, cx| {
-                cx.new(|cx| {
-                    let mut view = Self {
-                        locations,
-                        folders: None,
-                        components: None,
-                        focus: cx.focus_handle(),
-                        busy: false,
-                        browsing: false,
-                        error: None,
-                    };
-                    view.check_folders(cx);
-                    view.check_components(cx);
-                    view
-                })
-            },
-        )
+        cx.open_window(WELCOME.options(cx), move |window, cx| {
+            WELCOME.attach(window);
+            cx.new(|cx| {
+                let mut view = Self {
+                    locations,
+                    folders: None,
+                    components: None,
+                    focus: cx.focus_handle(),
+                    busy: false,
+                    browsing: false,
+                    error: None,
+                };
+                view.check_folders(cx);
+                view.check_components(cx);
+                view
+            })
+        })
         .detach_and_log_err(cx);
         cx.activate(true);
     }

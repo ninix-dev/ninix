@@ -13,11 +13,7 @@ from motion_test import cpu_seconds
 from window_test import toolbar, capture, click, run, user
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
-    parser.add_argument('--ffmpeg', default='ffmpeg')
-    args = parser.parse_args()
+def video_profile(ffmpeg):
     root = Path('target').resolve()
     root.mkdir(exist_ok=True)
     profile = Path(mkdtemp(prefix='continuity-qa-', dir=root))
@@ -25,11 +21,20 @@ def main():
     video = profile / 'clock.mp4'
     # 左半幅的亮度值每秒增加 8，用来推算播放时间。右半幅保持高亮，用分界线检验模糊效果。
     pattern = "nullsrc=s=320x180:r=30:d=22,geq=lum='if(lt(X,W/2),25+8*T,214)':cb=128:cr=128"
-    subprocess.run([args.ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', pattern,
+    subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', pattern,
                     '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '6', '-pix_fmt', 'yuv420p', video], check=True)
     game = dict(name='原神', path=str(profile / 'missing.exe'), cover=str(video), seconds=0, last_played=None)
     storage.seed(profile, dict(games=[game], selected=0, accounts=[], wallpaper=None))
     (storage.data(profile) / 'settings.json').write_text('{"offline":true}', encoding='utf-8')
+    return profile
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--ffmpeg', default='ffmpeg')
+    args = parser.parse_args()
+    profile = video_profile(args.ffmpeg)
 
     def exercise(proc, hwnd):
         def sample(name, home=False):
