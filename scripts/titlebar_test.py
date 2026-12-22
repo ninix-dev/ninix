@@ -12,6 +12,7 @@ import storage_fixture as storage
 from window_test import capture, click, resize_client, run, toolbar, user
 
 HTCAPTION, HTMINBUTTON, HTCLOSE = 2, 8, 20
+WM_MOUSEMOVE, WM_NCMOUSEMOVE = 0x200, 0xA0
 WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCLBUTTONDBLCLK = 0x84, 0xA1, 0xA2, 0xA3
 
 
@@ -22,20 +23,42 @@ def wait(check):
         time.sleep(.05)
 
 
-def hit(hwnd, part, name):
+def screen_pos(hwnd, x):
+    pt = w.POINT(x, 24)
+    assert user.ClientToScreen(hwnd, c.byref(pt))
+    return (pt.y & 0xffff) << 16 | (pt.x & 0xffff)
+
+
+def query_hit(hwnd, pos):
+    # GPUI 按最近的鼠标位置识别控件，且会忽略重复的 WM_MOUSEMOVE。
+    # 用非客户区消息同步屏幕坐标，不把预期的命中值传给窗口。
+    user.SendMessageW(hwnd, WM_NCMOUSEMOVE, 0, pos)
+    return user.SendMessageW(hwnd, WM_NCHITTEST, 0, pos)
+
+
+def hit(hwnd, part, name, *, interrupt=False):
     rect = w.RECT()
     assert user.GetClientRect(hwnd, c.byref(rect))
     x = rect.right - {HTCLOSE: 24, HTMINBUTTON: 72, HTCAPTION: 144}[part]
-    pt = w.POINT(x, 24)
-    assert user.ClientToScreen(hwnd, c.byref(pt))
-    pos = (pt.y & 0xffff) << 16 | (pt.x & 0xffff)
-    user.SendMessageW(hwnd, 0x200, 0, 24 << 16 | x)
+    pos = screen_pos(hwnd, x)
+    user.SendMessageW(hwnd, WM_MOUSEMOVE, 0, 24 << 16 | x)
     # 先等悬停触发的重绘结束，再跨多个视频帧检查原生命中区域。
-    time.sleep(.23)
-    for _ in range(3):
-        actual = user.SendMessageW(hwnd, WM_NCHITTEST, 0, pos)
-        assert actual == part, (name, x, actual, part)
-        time.sleep(.05)
+    for sample, delay in enumerate((.23, .05, .05), 1):
+        time.sleep(delay)
+        if interrupt:
+            # 模拟采样间隙移到关闭按钮或内容区，不移动系统光标。
+            if sample == 2:
+                user.SendMessageW(hwnd, WM_NCMOUSEMOVE, 0, screen_pos(hwnd, rect.right - 24))
+            elif sample == 3:
+                user.SendMessageW(hwnd, WM_MOUSEMOVE, 0, 310 << 16 | 648)
+        before, after = w.POINT(), w.POINT()
+        tracked = user.GetCursorPos(c.byref(before))
+        actual = query_hit(hwnd, pos)
+        # 两条消息之间仍可能插入真实输入。仅在光标确实移动时补采一次。
+        if actual != part and tracked and user.GetCursorPos(c.byref(after)):
+            if (before.x, before.y) != (after.x, after.y):
+                actual = query_hit(hwnd, pos)
+        assert actual == part, f'{name} 第 {sample} 次采样 ({x}, 24) 命中 {actual}，预期 {part}'
     return pos
 
 
@@ -55,7 +78,7 @@ def exercise(proc, hwnd):
     assert not style & (0x40000 | 0x10000) and style & 0x20000, hex(style)
     rect = w.RECT()
     assert user.GetClientRect(hwnd, c.byref(rect)) and (rect.right, rect.bottom) == (1184, 668)
-    pos = hit(hwnd, HTCAPTION, '首页')
+    pos = hit(hwnd, HTCAPTION, '首页', interrupt=True)
     user.SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION, pos)
     user.PostMessageW(hwnd, 0x112, 0xF030, 0)  # WM_SYSCOMMAND / SC_MAXIMIZE
     time.sleep(.3)

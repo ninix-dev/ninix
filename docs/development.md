@@ -160,7 +160,7 @@ cargo build --workspace --release --locked
 | 页面或主题 | 业务页面用 `python scripts/pages_test.py`，主题配色用 `python scripts/theme_test.py` |
 | 官方背景 | `python scripts/media_test.py --preview-only` 联网检查空库首次播放、背景切换和离线重启。去掉参数可继续验证多游戏切换、视频播放和缓存复用 |
 | 视频连续性 | `python scripts/continuity_test.py` 使用 FFmpeg 生成测试视频 |
-| 固定窗口与标题栏 | `python scripts/titlebar_test.py` 用 FFmpeg 生成视频，在各页检查 Windows 原生命中、禁止最大化、最小化、退出与托盘恢复。其他布局测试可用 `SetWindowPos` 主动模拟不同尺寸 |
+| 固定窗口与标题栏 | `python scripts/titlebar_test.py` 用 FFmpeg 生成视频，跨帧检查各页标题栏命中，并验证禁止最大化、最小化、退出与托盘恢复。首页模拟鼠标移入关闭按钮和内容区后回到拖动区。仅当命中异常且系统光标在查询期间移动时补采一次。其他布局测试可用 `SetWindowPos` 主动模拟不同尺寸 |
 | 显示器缩放 | `cargo test --locked -p ninix -- --ignored fixed_window::tests::dpi_changes_keep_the_same_viewport --test-threads=1` 在独立窗口中模拟 125%、150%、200% 和 100% 的 DPI 切换，检查 GPUI 的逻辑尺寸，不修改系统设置 |
 | 离线性能对比 | `python scripts/perf_test.py --feed target/media-qa-xxxx/cache/official-feed`，传入上一步媒体测试生成的缓存。可用 `--exe` 切换版本，`--repeat` 指定轮数，`--max-private-mib` 设置本机视频首页的私有工作集上限 |
 
