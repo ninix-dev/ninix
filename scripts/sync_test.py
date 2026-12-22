@@ -151,7 +151,8 @@ fn send(req: Request<'_>) -> io::Result<Vec<u8>> {
             assert!(req.path.starts_with("/event/luna/info?") && req.path.ends_with("region=cn_gf01&uid=100000001"));
             trace.push('I');
             let signed = trace.matches('S').count() >= 2;
-            json!({"today":today().to_string(),"total_sign_day":if signed {6} else {5},"is_sign":signed})
+            // 状态查询可能不回传区服。请求与提交仍须使用所选角色的 cn_gf01。
+            json!({"region":"","today":today().to_string(),"total_sign_day":if signed {6} else {5},"is_sign":signed})
         }
     };
     std::fs::write(log, trace)?;
