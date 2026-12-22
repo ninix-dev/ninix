@@ -1,5 +1,43 @@
 //! 游戏库列表与启动、定位和移除入口。
 use super::*;
+use gpui::{Transformation, radians};
+mod location;
+pub(crate) use location::State;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Event {
+    Move(usize, bool),
+    Locate(usize),
+    Pick,
+    Confirm,
+    Cancel,
+}
+fn action(event: Event) -> Action {
+    Action::Library(event)
+}
+
+fn move_button(cx: &Cx, index: usize, up: bool, enabled: bool) -> Div {
+    let glyph = icon("chevron-right", 16., colors().text).with_transformation(
+        Transformation::rotate(radians(if up {
+            -std::f32::consts::FRAC_PI_2
+        } else {
+            std::f32::consts::FRAC_PI_2
+        })),
+    );
+    let cell = row().w(px(26.)).h(px(28.)).justify_center().rounded(px(8.));
+    if enabled {
+        cell.child(
+            press(cx, action(Event::Move(index, up)))
+                .size_full()
+                .rounded(px(8.))
+                .tooltip(hint(if up { "上移" } else { "下移" }))
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .child(glyph),
+        )
+    } else {
+        cell.opacity(0.22).child(glyph)
+    }
+}
 
 impl Ninix {
     pub(super) fn games(&self, cx: &Cx) -> Div {
@@ -50,17 +88,41 @@ impl Ninix {
             let current = self.lib.data.preview.is_none() && self.lib.data.selected == i;
             let running = self.lib.running(i);
             let mut line = row()
-                .gap(px(15.))
+                .gap(px(11.))
+                .when(games.len() > 1, |s| {
+                    s.child(
+                        col()
+                            .gap(px(2.))
+                            .child(move_button(cx, i, true, i > 0))
+                            .child(move_button(cx, i, false, i + 1 < games.len())),
+                    )
+                })
                 .child(self.game_icon(&game.name, 54.))
                 .child(
                     col()
                         .gap(px(3.))
                         .flex_1()
                         .min_w_0()
-                        .child(strong(&game.name, 19., colors().text).truncate())
+                        .child(
+                            row()
+                                .gap(px(9.))
+                                .child(strong(&game.name, 19., colors().text).min_w_0().truncate())
+                                .when_some(self.installs.label(&game.path), |s, region| {
+                                    s.child(
+                                        text(region, 12., colors().primary)
+                                            .px(px(8.))
+                                            .py(px(2.))
+                                            .flex_none()
+                                            .rounded(px(6.))
+                                            .bg(rgba(tint(colors().primary, 0x20))),
+                                    )
+                                }),
+                        )
                         .child(
                             text(game.path.display().to_string(), 13., colors().subtle_text())
-                                .truncate(),
+                                .truncate()
+                                .id(("library-path", i))
+                                .tooltip(hint(game.path.display().to_string())),
                         )
                         .child(text(
                             format!(
@@ -74,7 +136,7 @@ impl Ninix {
                 );
             if self.removing == Some(i) {
                 line = line
-                    .child(subtitle("仅移除游戏及其计时记录"))
+                    .child(subtitle("同时移除启动设置和计时记录"))
                     .child(button(cx, Action::Cancel, "", "取消", false))
                     .child(
                         button(cx, Action::Confirm(i), "trash", "确认移除", false)
@@ -95,7 +157,12 @@ impl Ninix {
                             )
                         },
                     )
-                    .child(small(cx, Action::Reveal(i), "folder-open"))
+                    .child(
+                        small(cx, Action::Reveal(i), "folder-open").tooltip(hint("打开所在目录")),
+                    )
+                    .when(!running && !self.lib.starting(i), |s| {
+                        s.child(button(cx, action(Event::Locate(i)), "", "重新定位", false))
+                    })
                     .child(button(
                         cx,
                         Action::Select(i),

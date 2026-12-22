@@ -1,6 +1,8 @@
 //! 每个下载任务独占安装器管道。进度和续传记录按安装目录隔离。
+mod bandwidth;
 use crate::store;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use bandwidth::{Bandwidth, Tuning};
 use ninix_hoyo_sdk::catalog::LauncherGame;
 use ninix_storage::{Database, Download};
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,10 @@ pub(crate) const INSTALLER: &str = "ninix-install.exe";
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Op {
     Info,
+    PluginInfo,
+    Plugin,
+    RepairInfo,
+    Repair,
     Install,
     Update,
     Pre,
@@ -25,9 +31,16 @@ pub(crate) enum Op {
 }
 
 impl Op {
+    pub fn query(self) -> bool {
+        matches!(self, Self::Info | Self::RepairInfo | Self::PluginInfo)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Info => "检查版本",
+            Self::PluginInfo => "检查插件",
+            Self::Plugin => "更新插件",
+            Self::RepairInfo | Self::Repair => "修复游戏",
             Self::Install => "下载安装",
             Self::Update => "更新游戏",
             Self::Pre => "预下载",
@@ -62,6 +75,14 @@ impl Default for Job {
 }
 
 impl Job {
+    pub fn target_label(&self) -> &str {
+        if self.op == Op::Plugin {
+            self.target.split_once('@').map_or("游戏插件", |(v, _)| v)
+        } else {
+            &self.target
+        }
+    }
+
     pub fn biz(&self) -> &'static str {
         self.game.biz(self.global)
     }
@@ -119,6 +140,21 @@ impl Job {
                 ..Self::default()
             };
             if job.biz() == biz {
+                // 修复允许缺失主程序，必须先确认它与清单要写入的程序匹配。
+                let expected = match (game, job.global) {
+                    (LauncherGame::Genshin, false) => "YuanShen.exe",
+                    (LauncherGame::Genshin, true) => "GenshinImpact.exe",
+                    (LauncherGame::StarRail, _) => "StarRail.exe",
+                    (LauncherGame::Zenless, _) => "ZenlessZoneZero.exe",
+                    (LauncherGame::Honkai3, _) => "BH3.exe",
+                    (LauncherGame::PetitPlanet, _) => "PetitPlanet.exe",
+                    (LauncherGame::NexusAnima, _) => "NexusAnima.exe",
+                };
+                ensure!(
+                    exe.file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(expected)),
+                    "主程序与区服不匹配，请检查游戏目录和 config.ini"
+                );
                 return Ok(job);
             }
         }
@@ -179,7 +215,21 @@ impl Job {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct Plugin {
+    pub id: String,
+    pub local: String,
+    pub version: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct Info {
+    #[serde(default)]
+    pub plugin_update: bool,
+    #[serde(default)]
+    pub plugin_target: String,
+    #[serde(default)]
+    pub plugins: Vec<Plugin>,
     pub latest: String,
     pub local: String,
     pub pre: String,
@@ -192,6 +242,23 @@ pub(crate) struct Info {
 }
 
 impl Info {
+    pub fn update(&self) -> Option<&str> {
+        fn version(s: &str) -> Option<[u32; 4]> {
+            let mut values = [0; 4];
+            if !(2..=4).contains(&s.split('.').count()) {
+                return None;
+            }
+            for (number, part) in values.iter_mut().zip(s.split('.')) {
+                if !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                *number = part.parse().ok()?;
+            }
+            Some(values)
+        }
+        (version(&self.local)? < version(&self.latest)?).then_some(self.latest.as_str())
+    }
+
     // 与安装组件保留的临时文件空间一致，预下载已缓存的整包不重复占位。
     pub fn enough_space(&self) -> bool {
         self.free >= self.disk.saturating_add(256 << 20)
@@ -205,9 +272,16 @@ pub(crate) use ninix_storage::Progress;
 pub(crate) enum Reply {
     Info(Info),
     Progress(Progress),
-    Error { message: String },
-    Done { executable: PathBuf },
+    Error {
+        message: String,
+    },
+    Done {
+        executable: PathBuf,
+        #[serde(default)]
+        repaired: usize,
+    },
     Paused,
+    Budget,
 }
 
 #[derive(Default)]
@@ -245,26 +319,34 @@ impl Control {
         ensure!(job.game == game, "游戏与配置不匹配");
         let (exe, request) = Self::request(&job)?;
         let (tx, _rx) = async_channel::unbounded();
-        match run(&exe, request, self.0.clone(), &tx, None)? {
+        match run(&exe, request, self.0.clone(), &tx, None, None)? {
             Reply::Info(info) => Ok(info),
             Reply::Error { message } => bail!("{message}"),
             _ => bail!("版本检查已中断"),
         }
     }
 
-    pub fn start(job: Job, db: &Database) -> Result<(Self, async_channel::Receiver<Reply>)> {
-        let (exe, request) = Self::request(&job)?;
-        if job.op != Op::Info {
+    pub fn start(
+        job: Job,
+        db: &Database,
+        threads: u8,
+        bandwidth: Bandwidth,
+    ) -> Result<(Self, async_channel::Receiver<Reply>)> {
+        let (exe, mut request) = Self::request(&job)?;
+        let bandwidth = (!job.op.query()).then_some(bandwidth);
+        request["threads"] = threads.into();
+        request["metered"] = bandwidth.is_some().into();
+        if !job.op.query() {
             job.save(db)?;
         }
-        let db = (job.op != Op::Info).then(|| (db.clone(), job.path));
+        let db = (!job.op.query()).then(|| (db.clone(), job.path));
         let control = Control::default();
         let input = control.0.clone();
         let (tx, rx) = async_channel::unbounded();
         std::thread::Builder::new()
             .name("ninix-installer".into())
             .spawn(move || {
-                let result = run(&exe, request, input, &tx, db);
+                let result = run(&exe, request, input, &tx, db, bandwidth);
                 let reply = result.unwrap_or_else(|e| Reply::Error {
                     message: format!("{e:#}"),
                 });
@@ -280,6 +362,7 @@ fn run(
     input: Arc<Mutex<Input>>,
     tx: &async_channel::Sender<Reply>,
     db: Option<(Database, PathBuf)>,
+    bandwidth: Option<Bandwidth>,
 ) -> Result<Reply> {
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
@@ -309,6 +392,19 @@ fn run(
         let mut latest = None;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let reply: Reply = serde_json::from_str(&line?).context("安装组件返回了无效结果")?;
+            if let Reply::Budget = reply {
+                let bytes = bandwidth
+                    .as_ref()
+                    .context("查询任务不能申请下载额度")?
+                    .grant();
+                let mut guard = input.lock().unwrap();
+                if !guard.paused
+                    && let Some(pipe) = guard.pipe.as_mut()
+                {
+                    writeln!(pipe, "{}", serde_json::json!({"grant": bytes}))?;
+                }
+                continue;
+            }
             if let Reply::Progress(progress) = &reply {
                 latest = Some(progress.clone());
                 if let Some((db, path)) = &db
@@ -391,6 +487,9 @@ mod tests {
         let job = Job::installed(&exe).unwrap();
         assert!(job.global && !job.fresh);
         assert_eq!(job.game, LauncherGame::StarRail);
+        fs::write(&ini, "[General]\ngame_biz=hk4e_global").unwrap();
+        assert!(Job::installed(&dir.path().join("YuanShen.exe")).is_err());
+        assert!(Job::installed(&dir.path().join("GenshinImpact.exe")).is_ok());
         fs::write(&ini, "[General]\ngame_biz=hkrpg_bilibili").unwrap();
         assert!(Job::installed(&exe).is_err());
     }

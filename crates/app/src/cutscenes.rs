@@ -283,7 +283,7 @@ pub fn scan(exe: &Path, dir: &Path, online: bool) -> Result<Library> {
     }
     movies.sort_by_key(|m| m.0);
     Ok(Library {
-        running: files::running(&install.exe)?,
+        running: crate::store::process::running_named(&install.exe)?,
         install,
         movies: movies.into_iter().map(|(_, m)| m).collect(),
     })
@@ -327,7 +327,7 @@ impl Job {
         let idle = || -> Result<()> {
             check_cancel(cancel)?;
             ensure!(
-                !files::running(&self.install.exe)?,
+                !crate::store::process::running_named(&self.install.exe)?,
                 "请先退出游戏再管理资源"
             );
             Ok(())

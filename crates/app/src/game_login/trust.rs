@@ -94,7 +94,7 @@ fn lock_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn official_config(text: &str, biz: &str) -> bool {
+pub(super) fn official_config(text: &str, biz: &str) -> bool {
     let mut general = false;
     let (mut channel, mut sub_channel, mut game_biz, mut cps) = (None, None, None, None);
     for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {

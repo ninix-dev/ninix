@@ -143,6 +143,9 @@ def main():
         proc.wait(timeout=5)
         assert storage.odes(root) == 0 and len(list(backups.glob('*.db'))) == 2
 
+    # 旧备份没有区服记录。迁移时也要保留后续新增的识别缓存。
+    channels = storage.data(root) / 'game-channels.json'
+    channels.write_bytes(b'{}')
     target = root / '新位置'
     target.mkdir()
     with session(root) as (proc, hwnd):
@@ -154,6 +157,7 @@ def main():
     with session(root) as (_, hwnd):
         assert str(target) in (root / 'config.ini').read_text(encoding='utf-8')
         assert storage.read(root) == storage.read(target)
+        assert (storage.data(target) / channels.name).read_bytes() == channels.read_bytes()
         assert not (storage.data(target) / 'library.json').exists()
         assert legacy.read_bytes() == b'legacy fixture'
     print('Portable profile checks passed')

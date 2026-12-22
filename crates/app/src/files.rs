@@ -134,6 +134,9 @@ impl Ninix {
         let count = paths.len();
         let was_empty = self.lib.data.games.is_empty();
         let added = self.lib.add_folder(paths)?;
+        if added > 0 && page != Page::Games {
+            self.refresh_installations(cx);
+        }
         let preview = self.lib.data.preview;
         if let Some(i) = self
             .lib
@@ -178,6 +181,7 @@ impl Ninix {
             }
             Pick::Game => match self.lib.add(path) {
                 Ok(_) => {
+                    self.refresh_installations(cx);
                     self.enter_page(Page::Home, cx);
                     self.follow_game(cx);
                     cx.notify();

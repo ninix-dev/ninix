@@ -30,7 +30,10 @@ pub(super) enum Menu {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Action {
     Discover(ui::discovery::Event),
+    Library(ui::library::Event),
+    Playtime(ui::playtime::Event),
     Download(ui::downloads::Event),
+    Update(ui::updates::Event),
     GameSettings(ui::game_settings::Event),
     Menu(Menu),
     Profile(ui::battle::ProfileEvent),
@@ -55,6 +58,8 @@ pub(super) enum Action {
     Shortcut(usize),
     Refresh,
     Offline,
+    CloseToTray(bool),
+    HideToTray,
     ExpandNews,
     ToggleNews,
     Pick(Pick),
@@ -111,9 +116,20 @@ impl Ninix {
                 }
             }
             Action::Profile(event) => self.profile_event(event, cx)?,
+            Action::Library(event) => self.library_event(event, cx)?,
+            Action::Playtime(event) => self.playtime_event(event, cx)?,
             Action::Discover(event) => self.discovery_event(event, cx),
             Action::Download(event) => self.download_event(event, cx)?,
+            Action::Update(event) => self.update_event(event, cx)?,
             Action::GameSettings(event) => self.game_settings_event(event, cx)?,
+            Action::HideToTray => self.tray.minimize(true),
+            Action::CloseToTray(enabled) => {
+                ensure!(self.tray.configure(enabled), "系统托盘暂不可用");
+                if let Err(e) = self.media.set_close_to_tray(&self.lib.dir, enabled) {
+                    self.tray.configure(self.media.close_to_tray());
+                    return Err(e);
+                }
+            }
             Action::Go(page) => self.enter_page(page, cx),
             Action::Album(event) => self.album_event(event, cx)?,
             Action::Gacha(event) => self.gacha_event(event, cx)?,
@@ -150,6 +166,7 @@ impl Ninix {
                 self.toggle_offline(cx)?;
                 if self.media.offline() {
                     self.downloads.pause_offline();
+                    self.updates.offline();
                 }
                 self.wish.cancel();
                 self.battle.cancel_pending();
@@ -207,7 +224,7 @@ impl Ninix {
                     self.enter_page(self.page, cx);
                 }
             }
-            Action::Launch(i) => self.launch_game(i, cx)?,
+            Action::Launch(i) => self.launch_game(i, None, cx)?,
             Action::Reveal(i) => {
                 if let Some(game) = self.lib.data.games.get(i) {
                     cx.reveal_path(&game.path);
@@ -216,13 +233,25 @@ impl Ninix {
             Action::Remove(i) => self.removing = Some(i),
             Action::Confirm(i) => {
                 let changed = self.lib.data.preview.is_none() && self.lib.data.selected == i;
+                let path = self
+                    .lib
+                    .data
+                    .games
+                    .get(i)
+                    .context("游戏不存在")?
+                    .path
+                    .clone();
                 self.lib.remove(i)?;
+                self.refresh_installations(cx);
                 if changed {
                     if self.lib.data.games.is_empty() {
                         self.lib.data.preview = Some(self.downloads.initial_game());
                     }
                     self.follow_game(cx);
                 }
+                crate::launch_options::Options::default()
+                    .save(&self.lib.dir, &path)
+                    .context("已从游戏库移除，但未能清除该安装的启动设置")?;
                 self.message("已从游戏库移除，本地文件保留", false, cx);
             }
             Action::Cancel => (),

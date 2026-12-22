@@ -46,6 +46,14 @@ struct Preferences {
     news_collapsed: bool,
     #[serde(default)]
     cache_limit_gib: u8,
+    #[serde(default)]
+    close_to_tray: bool,
+    #[serde(default)]
+    skip_update_check: bool,
+    #[serde(default)]
+    downloads: crate::download::Tuning,
+    #[serde(default)]
+    day_start: u8,
 }
 
 #[derive(Default)]
@@ -152,6 +160,59 @@ impl Media {
             )?;
         }
         Ok(())
+    }
+    pub fn tuning(&self) -> crate::download::Tuning {
+        self.prefs.downloads.bounded()
+    }
+    pub fn set_tuning(&mut self, dir: &Path, downloads: crate::download::Tuning) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                downloads: downloads.bounded(),
+                ..self.prefs.clone()
+            },
+        )
+    }
+    pub fn day_start(&self) -> u8 {
+        self.prefs.day_start.min(23)
+    }
+    pub fn set_day_start(&mut self, dir: &Path, day_start: u8) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                day_start,
+                ..self.prefs.clone()
+            },
+        )
+    }
+    pub fn auto_update_check(&self) -> bool {
+        !self.prefs.skip_update_check
+    }
+    pub fn set_auto_update_check(&mut self, dir: &Path, enabled: bool) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                skip_update_check: !enabled,
+                ..self.prefs.clone()
+            },
+        )
+    }
+    pub fn close_to_tray(&self) -> bool {
+        self.prefs.close_to_tray
+    }
+    pub fn set_close_to_tray(&mut self, dir: &Path, enabled: bool) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                close_to_tray: enabled,
+                ..self.prefs.clone()
+            },
+        )
+    }
+    pub(crate) fn relocate_mode(&mut self, old: &Path, new: &Path) {
+        if let Some(mode) = self.prefs.modes.remove(old) {
+            self.prefs.modes.insert(new.into(), mode);
+        }
     }
     fn save(&mut self, dir: &Path, next: Preferences) -> Result<()> {
         store::replace_file(&dir.join("settings.json"), &serde_json::to_vec(&next)?)?;

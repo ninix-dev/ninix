@@ -10,13 +10,17 @@ mod feed;
 mod files;
 mod game_login;
 mod hoyo;
+mod instance;
+mod launch_options;
 mod login;
 mod media;
 mod net;
 mod play;
 mod profile;
+mod shortcut;
 mod store;
 mod theme;
+mod tray;
 mod ui;
 mod vault;
 mod video;
@@ -49,8 +53,11 @@ enum Page {
 }
 
 struct Ninix {
+    updates: ui::updates::Updates,
     downloads: ui::downloads::Downloads,
+    tray: tray::Tray,
     discovery: Option<ui::discovery::Dialog>,
+    installs: ui::library::State,
     lib: Library,
     storage: ui::storage::Storage,
     imports: std::collections::VecDeque<(PathBuf, bool)>,
@@ -70,6 +77,7 @@ struct Ninix {
     ledger: ui::ledger::Ledger,
     wish: ui::wish::Wish,
     game_settings: Option<ui::game_settings::Dialog>,
+    playtime: Option<ui::playtime::Dialog>,
     prompt: Option<ui::connect::Prompt>,
     signing_in: bool,
     stats: Vec<AccountAnalysis>,
@@ -131,7 +139,23 @@ impl Ninix {
             };
             dir
         };
-        Self::open_at(dir).map(Some)
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        let request = instance::request(&args)?;
+        match Self::open_at(dir.clone()) {
+            Ok(app) => Ok(Some(app)),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+            {
+                let id = request.context("Ninix 已打开，请将文件拖入已有窗口导入")?;
+                instance::forward(&dir, id)?;
+                cx.quit();
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn open_at(dir: PathBuf) -> Result<Self> {
@@ -167,9 +191,13 @@ impl Ninix {
         let art = Art::builtin(lib.data.selected_game());
         let media = Media::open(&lib.dir);
         media.ui_theme().apply();
+        downloads.bandwidth.set_limit(media.tuning().limit_kib);
         let mut app = Self {
+            updates: Default::default(),
             downloads,
+            tray: Default::default(),
             discovery: None,
+            installs: ui::library::State::open(&lib.dir),
             storage: Default::default(),
             imports: Default::default(),
             lib,
@@ -189,6 +217,7 @@ impl Ninix {
             ledger: Default::default(),
             wish: Default::default(),
             game_settings: None,
+            playtime: None,
             prompt: None,
             signing_in: false,
             stats,
@@ -218,6 +247,7 @@ impl Ninix {
 
     fn follow_game(&mut self, cx: &mut Context<Self>) {
         self.game_settings = None;
+        self.playtime = None;
         self.game_strip_start = None;
         self.hovered = None;
         self.battle.close_records();
@@ -232,6 +262,8 @@ impl Ninix {
 
     fn enter_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.game_settings = None;
+        self.playtime = None;
+        self.installs.dialog = None;
         self.menu = None;
         self.battle.close_profile();
         if self.page == Page::Battle && page != self.page {
@@ -256,6 +288,7 @@ impl Ninix {
         self.game_strip_start = None;
         self.downloads.close_dialog();
         match page {
+            Page::Games => self.refresh_installations(cx),
             Page::Settings => self.storage_enter(cx),
             Page::Album => self.album_refresh(cx),
             Page::Gacha => self.gacha_enter(cx),
@@ -355,7 +388,11 @@ fn open_main(
         },
         move |window, cx| {
             let content = cx.new(|cx| {
+                app.tray = tray::Tray::attach(window, app.media.close_to_tray());
                 app.setup_media(window, cx);
+                app.listen_for_shortcuts(cx);
+                app.check_launcher_on_start(cx);
+                app.refresh_installations(cx);
                 app.profile_avatar(cx);
                 // 只在欢迎页交接的首次空库主页启动。显式打开文件时优先完成用户指定的操作。
                 if first_run && app.lib.data.games.is_empty() && std::env::args_os().len() == 1 {
@@ -363,10 +400,18 @@ fn open_main(
                 }
                 // 启动器未运行时，资源管理器会将拖入的文件路径作为启动参数传入。
                 // 游戏路径仅用于添加游戏，仍需用户另行点击才能启动。
-                for path in std::env::args_os().skip(1) {
-                    if let Ok(absolute) = std::path::absolute(path) {
-                        app.open_path(absolute, cx);
+                let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+                match instance::request(&args) {
+                    Ok(Some(0)) => (),
+                    Ok(Some(id)) => app.launch_shortcut(id, cx),
+                    Ok(None) => {
+                        for path in args {
+                            if let Ok(absolute) = std::path::absolute(path) {
+                                app.open_path(absolute, cx);
+                            }
+                        }
                     }
+                    Err(e) => app.message(e.to_string(), true, cx),
                 }
                 app
             });

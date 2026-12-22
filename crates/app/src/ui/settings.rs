@@ -116,10 +116,14 @@ impl Ninix {
                 row()
                     .child(strong("设置", 28., colors().text))
                     .child(space())
-                    .child(subtitle(&format!(
-                        "Ninix  {}    /    Windows",
-                        env!("CARGO_PKG_VERSION")
-                    ))),
+                    .child(button(cx, downloads::tuning::open(), "download", "下载设置", false))
+                    .child(div().w(px(16.)))
+                    .child(press(cx, Action::Update(updates::Event::Open))
+                        .w(px(148.)).h(px(34.)).gap(px(8.)).rounded(px(10.))
+                        .hover(|s|s.bg(rgb(colors().hover)))
+                        .child(icon("refresh-cw",15.,colors().primary))
+                        .child(text(format!("检查更新 · {}",env!("CARGO_PKG_VERSION")),14.,colors().text))
+                        .tooltip(hint("检查 Ninix 启动器版本"))),
             )
             .child(
                 col()
@@ -170,7 +174,14 @@ impl Ninix {
                 ),
             );
         }
+        let tray = self.media.close_to_tray();
         content.child(self.storage_panel(cx))
+            .child(panel().py(px(15.)).child(row().gap(px(10.))
+                .child(col().flex_1().gap(px(6.)).child(heading("minus","关闭主窗口时",colors().primary))
+                    .child(subtitle("托盘中仍会计时和下载。右键托盘图标可完全退出。")))
+                .child(chip(cx,Action::CloseToTray(false),"退出",!tray))
+                .child(chip(cx,Action::CloseToTray(true),"收进托盘",tray))
+                .child(button(cx,Action::HideToTray,"minus","立即隐藏",false))))
             .child(panel().py(px(15.)).child(row().gap(px(18.)).child(col().gap(px(8.)).flex_1().child(heading("info","抽卡数据格式",colors().warning))
                 .child(subtitle("支持 UIGF 导入及单账号导出。缺少导出必需字段的记录仍可在本地分析。")))
                 .child(button(cx,Action::Standard,"external-link","UIGF-Org",false))))

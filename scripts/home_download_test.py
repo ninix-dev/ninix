@@ -19,6 +19,18 @@ use std::{fs, io::{self, Write}, path::Path, sync::mpsc, thread, time::Duration}
 fn main() {
     let mut request = String::new();
     io::stdin().read_line(&mut request).unwrap();
+    if request.contains(r#""op":"plugininfo""#) {
+        fs::write("check.json", request).unwrap();
+        println!("{}", r#"{"kind":"info","latest":"3.10.0","local":"3.10.0","pre":"","cached":false,"resume":false,"bytes":131072,"disk":262144,"free":247819927552,"audio":0,"plugin_update":true,"plugin_target":"3.10.0@fixture","plugins":[{"id":"Example","local":"1.0","version":"2.0","bytes":65536},{"id":"Test","local":"1.1","version":"1.1","bytes":65536}]}"#);
+        return;
+    }
+    if request.contains(r#""op":"repairinfo""#) || (request.contains(r#""op":"info""#) && request.contains(r#""fresh":false"#)) {
+        let local = if Path::new("current").exists() { "3.10.0" } else { "3.9.0" };
+        let plugins = Path::new("plugins").exists();
+        println!(r#"{{"kind":"info","latest":"3.10.0","local":"{local}","plugin_update":{plugins},"pre":"","cached":false,"resume":false,"bytes":0,"disk":0,"free":247819927552,"audio":1}}"#);
+        fs::write("check.json", request).unwrap();
+        return;
+    }
     if request.contains(r#""op":"info""#) {
         fs::write("info.json", request).unwrap();
         println!("{}", r#"{"kind":"info","latest":"3.4.0","local":"","pre":"","cached":false,"resume":false,"bytes":91709359931,"disk":93261984001,"free":247819927552,"audio":1}"#);
@@ -149,6 +161,79 @@ def main():
         # remain selectable after restarting the launcher.
         assert storage.read(profile)['selected'] == 0
         session(['@home-add2', '@catalog3', 'delay=1', 'restored', '930,606', leave, transfer, complete])
+        # 已安装游戏的后台探测不创建任务。主按钮只打开更新确认，不应启动空白测试文件。
+        (worker / 'finish').unlink()
+        (worker / 'request.json').unlink(missing_ok=True)
+        (profile / 'config.ini').write_text('[General]\ngame_biz=hk4e_cn\n', encoding='utf8')
+        storage.seed(profile, dict(games=games[:1]))
+        def checked(_, hwnd):
+            wait_for((worker / 'check.json').is_file, '没有版本检查')
+            assert storage.download(profile) is None
+            assert not (worker / 'request.json').exists()
+            (worker / 'check.json').unlink()
+            time.sleep(.35)
+
+        def confirm(operation):
+            def check(_, hwnd):
+                assert storage.download(profile) is None
+                result = worker / 'check.json'
+                wait_for(result.is_file, '未显示确认页')
+                assert json.loads(result.read_text())['op'] == ('info' if operation == 'update' else operation + 'info')
+                shot = capture(hwnd)
+                shot.save(args.output / f'{operation}-confirm.png')
+                rows = [y for y in range(350, 540) if shot.getpixel((841, y)) == (167, 139, 250)]
+                assert len(rows) > 12, '未发现确认按钮'
+                if operation == 'repair':
+                    # 已装中文不可取消，日语可额外勾选。
+                    click(hwnd, 416, 328)
+                    click(hwnd, 544, 328)
+                    time.sleep(.25)
+                    assert storage.download(profile) is None
+                click(hwnd, 810, rows[len(rows) // 2])
+                wait_for((worker / 'request.json').is_file, '未收到安装器请求')
+                task = storage.download(profile)
+                target = '3.10.0@fixture' if operation == 'plugin' else '3.10.0'
+                assert task['op'] == operation and task['target'] == target
+                if operation == 'plugin':
+                    assert task['audio'] == 0 and not task['fresh']
+                    return
+                if operation == 'repair':
+                    assert task['audio'] == 5
+                (worker / 'finish').touch()
+                wait_for(lambda: storage.download(profile) is None, '任务未完成')
+                assert len(storage.read(profile)['games']) == 1
+                for name in ('finish', 'request.json', 'check.json'):
+                    (worker / name).unlink(missing_ok=True)
+            return check
+
+        session([checked, 'update-home', '1045,606', 'delay=.7', confirm('update')])
+        (worker / 'current').touch()
+        session([checked, '@game-settings', 'repair-settings', '640,215', 'delay=.7', confirm('repair')])
+        # 游戏主版本相同时，手动检查和首页入口都只显示确认页。
+        (worker / 'plugins').touch()
+        (worker / 'paused').unlink(missing_ok=True)
+
+        def manual(_, hwnd):
+            result = worker / 'check.json'
+            wait_for(result.is_file, '未收到插件检查请求')
+            assert json.loads(result.read_text())['op'] == 'plugininfo'
+            assert storage.download(profile) is None and not (worker / 'request.json').exists()
+            result.unlink()
+
+        def finish_plugin(_, hwnd):
+            sent = worker / 'request.json'
+            wait_for(sent.is_file, '插件没有恢复下载')
+            job = json.loads(sent.read_text())
+            assert job['op'] == 'plugin' and job['target'] == '3.10.0@fixture'
+            (worker / 'finish').touch()
+            wait_for(lambda: storage.download(profile) is None, '插件任务未完成')
+            assert len(storage.read(profile)['games']) == 1
+
+        session([checked, '@game-settings', 'plugins-settings', '559,215', 'delay=.7', manual])
+        session([checked, 'plugin-home', '1045,606', 'delay=.7', confirm('plugin'),
+                 '930,606', leave, paused])
+        (worker / 'request.json').unlink()
+        session(['plugin-restored', '930,606', leave, finish_plugin])
     print('Home download checks passed')
 
 

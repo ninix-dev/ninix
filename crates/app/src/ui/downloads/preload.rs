@@ -1,4 +1,4 @@
-//! 首页预下载只查询当前安装。后台版本查询不接管下载面板，也不写入任务表。
+//! 首页版本检查只查询当前安装。后台版本查询不接管下载面板，也不写入任务表。
 use super::*;
 use crate::ui::game_settings::size;
 use gpui::{Bounds, Pixels};
@@ -15,6 +15,8 @@ pub(super) struct Preloads {
 struct Check {
     at: Instant,
     offer: Option<Offer>,
+    update: Option<String>,
+    plugin_update: bool,
     probe: Option<Control>,
 }
 
@@ -35,6 +37,15 @@ impl Offer {
 }
 
 impl Preloads {
+    pub(super) fn forget(&mut self, exe: &std::path::Path) {
+        if let Some(root) = exe.parent()
+            && let Some(check) = self.by_dir.remove(root)
+            && let Some(probe) = check.probe
+        {
+            probe.pause();
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         for check in self.by_dir.values() {
             if let Some(probe) = &check.probe {
@@ -52,18 +63,30 @@ impl Preloads {
                     at: Instant::now(),
                     probe: None,
                     offer: Offer::from_info(info),
+                    update: info.update().map(str::to_owned),
+                    plugin_update: info.local == info.latest && info.plugin_update,
                 },
             );
         }
     }
 
+    pub(super) fn record_plugin(&mut self, job: &Job, available: bool) {
+        if let Some(check) = self.by_dir.get_mut(&job.path) {
+            // 手动校验也会查出同版本损坏，保留此前的游戏更新和预下载结果。
+            check.plugin_update = available;
+        }
+    }
+
     pub(super) fn finished(&mut self, job: &Job) {
         if job.op == Op::Pre {
+            let plugin_update = self.by_dir.get(&job.path).is_some_and(|c| c.plugin_update);
             self.by_dir.insert(
                 job.path.clone(),
                 Check {
                     at: Instant::now(),
                     probe: None,
+                    update: None,
+                    plugin_update,
                     offer: Some(Offer {
                         version: job.target.clone(),
                         bytes: 0,
@@ -78,6 +101,24 @@ impl Preloads {
 }
 
 impl Ninix {
+    fn home_check(&self) -> Option<&Check> {
+        let data = &self.lib.data;
+        if self.media.offline() || self.downloads.selected_task(data).is_some() {
+            return None;
+        }
+        let dir = data.current()?.path.parent()?;
+        self.downloads.preloads.by_dir.get(dir)
+    }
+
+    pub(in crate::ui) fn home_update(&self) -> Option<&str> {
+        self.home_check()?.update.as_deref()
+    }
+
+    pub(in crate::ui) fn home_plugin_update(&self) -> bool {
+        self.home_check()
+            .is_some_and(|s| s.update.is_none() && s.plugin_update)
+    }
+
     /// 复用首页可见时的低频时钟。按安装目录区分国服、国际服和同一游戏的多份副本。
     pub(crate) fn check_preload(&mut self, cx: &mut Cx) {
         let d = &mut self.downloads;
@@ -112,9 +153,12 @@ impl Ninix {
         let check = d.preloads.by_dir.entry(root.clone()).or_insert(Check {
             at,
             offer: None,
+            update: None,
+            plugin_update: false,
             probe: None,
         });
         check.at = at;
+        check.plugin_update = false;
         check.probe = Some(probe.clone());
         let work = cx.background_spawn(async move { probe.inspect(&exe, product).ok() });
         cx.spawn(async move |this, cx| {
@@ -131,6 +175,10 @@ impl Ninix {
                     return;
                 };
                 state.probe = None;
+                state.update = info.as_ref().and_then(Info::update).map(str::to_owned);
+                state.plugin_update |= info
+                    .as_ref()
+                    .is_some_and(|i| i.local == i.latest && i.plugin_update);
                 state.offer = info.as_ref().and_then(Offer::from_info);
                 if app.lib.data.current().and_then(|g| g.path.parent()) == Some(root.as_path()) {
                     cx.notify();
@@ -291,5 +339,61 @@ impl Transfer {
                     .tooltip(hint(format!("{label}预下载")))
                     .child(progress_ring(progress.map_or(0., |p| p.percent), glyph)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(local: &str, latest: &str) -> Info {
+        Info {
+            latest: latest.into(),
+            local: local.into(),
+            plugin_update: true,
+            plugin_target: String::new(),
+            plugins: Vec::new(),
+            pre: "4.0.0".into(),
+            cached: false,
+            resume: false,
+            bytes: 25,
+            disk: 25,
+            free: 0,
+            audio: 1,
+        }
+    }
+
+    #[test]
+    fn official_update_precedes_preload_and_only_follows_the_checked_install() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cache = Preloads::default();
+        let job = Job {
+            path: root.path().join("cn"),
+            fresh: false,
+            ..Job::default()
+        };
+        let other = Job {
+            path: root.path().join("global"),
+            ..job.clone()
+        };
+        cache.record(&job, &info("3.9.0", "3.10.0"));
+        cache.record(&other, &info("3.10.0", "3.10.0"));
+        assert_eq!(cache.by_dir[&job.path].update.as_deref(), Some("3.10.0"));
+        assert!(cache.by_dir[&job.path].offer.is_none());
+        assert!(cache.by_dir[&other.path].update.is_none());
+        assert!(cache.by_dir[&other.path].offer.is_some());
+        assert!(!cache.by_dir[&job.path].plugin_update);
+        assert!(cache.by_dir[&other.path].plugin_update);
+        cache.record_plugin(&other, false);
+        assert!(!cache.by_dir[&other.path].plugin_update);
+        assert!(cache.by_dir[&other.path].offer.is_some());
+        cache.finished(&job);
+        assert!(!cache.by_dir.contains_key(&job.path));
+        assert!(cache.by_dir.contains_key(&other.path));
+        cache.cancel();
+        assert!(cache.by_dir.is_empty());
+        for local in ["3.11.0", "3.10", "", "3.-1", "3.8.bad", "3.1.0.2.0"] {
+            assert!(info(local, "3.10.0").update().is_none());
+        }
     }
 }

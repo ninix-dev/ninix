@@ -180,7 +180,7 @@ def main():
     # 取一段无遮挡的红蓝分界线。高斯模糊应让两色平滑过渡，且各副页的过渡一致。
     strip = (440, 55, 740, 67)
     sample = get('album').crop(strip)
-    for name in (*pages, 'gear', 'clock'):
+    for name in (*pages, 'gear'):
         assert not ImageChops.difference(get(name).crop(strip), sample).getbbox(), name
     line = [sample.getpixel((i, 8))[2] for i in range(sample.width)]
     assert line[-1] - line[0] > 40 and len(set(line)) > 30
@@ -192,8 +192,9 @@ def main():
     # 避开居中游戏栏的底部投影。
     assert home.crop((1050, 468, 1150, 496)).getextrema() == ((103, 103), (20, 20), (34, 34))
     assert storage.download(profile) is None
-    for a, b in [('settings', 'gear'), ('library', 'clock')]:
-        assert not ImageChops.difference(get(a), get(b)).crop((320, 120, 930, 510)).getbbox(), (a, b)
+    assert not ImageChops.difference(get('settings'), get('gear')).crop((320, 120, 930, 510)).getbbox()
+    # 首页时钟打开游玩统计，使用弹窗遮罩，不能切换成游戏库或停留在首页。
+    assert get('clock').getpixel((390, 158)) not in [home.getpixel((390, 158)), get('library').getpixel((390, 158))]
 
     # 战绩样例默认打开角色总览。未展开便笺时就应显示树脂 94/200，切换游戏不沿用旧值。
     backup = Path(__file__).resolve().parents[1] / 'samples/battle.json'

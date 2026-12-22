@@ -11,6 +11,7 @@ Ninix 0.1.0
 Starward.Assets 0.6.5 所示的游戏物品。相关游戏和美术资源的权利归各自权利人所有。
 https://www.nuget.org/packages/Starward.Assets/0.6.5
 
+游戏窗口、分辨率、原神 HDR、星穹铁道帧率与语音的注册表字段参考 Starward 的 GameSettingService。
 首次启动页的交互和本机游戏安装记录的查找参考 Starward 的 WelcomeWindow 和 HoYoDiscoveryProvider。
 米游社战绩窗口的布局和交互参考 Starward 0.19.6 的 BBSWebBridgeWindow 与 WindowBase。
 crates/app/src/login/device/ 以 Rust 适配了 Starward.Core 的 Android 设备模板和注册请求。

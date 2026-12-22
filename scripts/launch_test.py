@@ -36,7 +36,7 @@ def shell_probe(source, scratch):
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            return Self::shell_open(path, dir, None);
+            return Self::shell_open(path, dir, None, args);
         }
         '''
     store.write_text(code.replace(before, probe + before), encoding='utf-8')

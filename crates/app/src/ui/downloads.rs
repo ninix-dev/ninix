@@ -9,15 +9,19 @@ use std::{
 mod folders;
 mod preload;
 mod tasks;
+pub(crate) mod tuning;
 use tasks::Transfer;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Event {
+    Tuning(tuning::Edit),
     Open(u64),
     List,
     Install,
     Close,
     Manage(usize),
+    Plugins(usize),
+    Repair(usize),
     DefaultFolder,
     Folder(folders::Browse),
     Reservation,
@@ -79,11 +83,13 @@ fn progress_ring(percent: f64, glyph: &'static str) -> Div {
 }
 
 pub(crate) struct Downloads {
+    pub(crate) bandwidth: crate::download::Bandwidth,
     focus: Option<gpui::FocusHandle>,
     pub(super) directory: crate::feed::Feed,
     loading_directory: bool,
     preloads: preload::Preloads,
     folder: Option<folders::Picker>,
+    tuning: Option<tuning::Draft>,
     draft: Transfer,
     tasks: Vec<Transfer>,
     detail: Option<u64>,
@@ -98,16 +104,22 @@ impl Downloads {
             .map(|(row, progress)| Ok(Transfer::new(Job::restore(row)?, progress)))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
+            bandwidth: Default::default(),
             focus: None,
             directory: Default::default(),
             loading_directory: false,
             preloads: Default::default(),
             folder: None,
+            tuning: None,
             draft: Transfer::new(Job::default(), None),
             tasks,
             detail: None,
             list: false,
         })
+    }
+
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.focus.is_some()
     }
 
     pub fn choosing_folder(&self) -> bool {
@@ -143,6 +155,7 @@ impl Downloads {
 
     pub(crate) fn close_dialog(&mut self) {
         self.focus = None;
+        self.tuning = None;
         self.detail = None;
         self.list = false;
         self.folder = None;
@@ -154,7 +167,8 @@ impl Downloads {
 
     fn remove_task(&mut self, id: u64) {
         self.tasks.retain(|t| t.id != id);
-        if self.detail == Some(id) || (self.list && self.tasks.is_empty()) {
+        if self.detail == Some(id) || (self.list && self.tasks.is_empty() && self.tuning.is_none())
+        {
             self.close_dialog();
         }
     }
@@ -239,12 +253,18 @@ impl Transfer {
             return "已暂停";
         }
         if !self.pending() {
-            return "检查版本和资源…";
+            return if self.job.op == Op::PluginInfo {
+                "正在检查游戏插件…"
+            } else {
+                "检查版本和资源…"
+            };
         }
         match self.progress.as_ref().map(|p| p.step.as_str()) {
             Some("Downloading") => match self.job.op {
                 Op::Pre => "预下载中",
                 Op::Update | Op::Hot => "更新中",
+                Op::Repair => "修复中",
+                Op::Plugin => "更新插件中",
                 _ => "下载中",
             },
             Some("Verifying") => "校验文件",
@@ -355,6 +375,14 @@ impl Ninix {
 
     pub(crate) fn download_event(&mut self, e: Event, cx: &mut Cx) -> Result<()> {
         match e {
+            Event::Tuning(edit) => return self.edit_tuning(edit, cx),
+            Event::Close if self.downloads.tuning.is_some() => {
+                self.downloads.tuning = None;
+                if !self.downloads.list || self.downloads.tasks.is_empty() {
+                    self.downloads.close_dialog();
+                }
+                return Ok(());
+            }
             Event::Close => {
                 if self.downloads.folder.take().is_none() {
                     self.downloads.close_dialog();
@@ -376,11 +404,19 @@ impl Ninix {
                 d.focus = Some(cx.focus_handle());
                 return Ok(());
             }
-            Event::Install | Event::Manage(_) => {
+            Event::Install | Event::Manage(_) | Event::Repair(_) | Event::Plugins(_) => {
                 let job = match e {
-                    Event::Manage(i) => {
+                    Event::Manage(i) | Event::Repair(i) | Event::Plugins(i) => {
                         let game = self.lib.data.games.get(i).context("找不到游戏")?;
-                        let job = Job::installed(&game.path)?;
+                        let mut job = Job::installed(&game.path)?;
+                        ensure!(game.product() == Some(job.game), "游戏与配置不匹配");
+                        if matches!(e, Event::Plugins(_)) {
+                            job.op = Op::PluginInfo;
+                            job.audio = 0;
+                        } else if matches!(e, Event::Repair(_)) {
+                            job.op = Op::RepairInfo;
+                            job.audio = 0;
+                        }
                         if self.lib.data.preview.is_some() || i != self.lib.data.selected {
                             self.act(Action::Select(i), cx)?;
                         }
@@ -410,9 +446,10 @@ impl Ninix {
                     d.detail = Some(task.id);
                     return Ok(());
                 }
+                let query = job.op;
                 d.draft = Transfer::new(job, None);
                 if !d.draft.job.path.as_os_str().is_empty() && !self.media.offline() {
-                    self.start_download(Op::Info, None, cx)?;
+                    self.start_download(query, None, cx)?;
                 }
                 return Ok(());
             }
@@ -474,6 +511,15 @@ impl Ninix {
                     self.start_download(Op::Info, None, cx)?;
                 }
             }
+            Event::Audio(bit) if d.job.op == Op::RepairInfo => {
+                ensure!(
+                    matches!(bit, 1 | 2 | 4 | 8) && d.job.game != LauncherGame::Honkai3,
+                    "不支持此语音包"
+                );
+                if d.info.as_ref().is_some_and(|info| info.audio & bit == 0) {
+                    d.job.audio ^= bit;
+                }
+            }
             Event::Run(op) => self.start_download(op, None, cx)?,
             _ => (),
         }
@@ -494,7 +540,7 @@ impl Ninix {
         }
         ensure!(!self.media.offline(), "请先在设置里关闭离线模式");
         ensure!(!job.path.as_os_str().is_empty(), "请先选择安装位置");
-        if op != Op::Info {
+        if !op.query() {
             ensure!(
                 !d.tasks
                     .iter()
@@ -511,7 +557,13 @@ impl Ninix {
             }
             if resume.is_none() {
                 let info = source.info.as_ref().context("请先检查版本")?;
-                job.target = if op == Op::Pre {
+                job.target = if op == Op::Plugin {
+                    ensure!(
+                        job.op == Op::PluginInfo && !info.plugins.is_empty(),
+                        "请先检查插件"
+                    );
+                    &info.plugin_target
+                } else if op == Op::Pre {
                     &info.pre
                 } else {
                     &info.latest
@@ -521,10 +573,15 @@ impl Ninix {
             }
         }
         job.op = op;
-        let (control, rx) = Control::start(job.clone(), &self.lib.db)?;
+        let (control, rx) = Control::start(
+            job.clone(),
+            &self.lib.db,
+            self.media.tuning().threads,
+            d.bandwidth.clone(),
+        )?;
         let task = if let Some(id) = resume {
             d.task_mut(id).context("任务已结束")?
-        } else if op == Op::Info {
+        } else if op.query() {
             d.draft = Transfer::new(job, None);
             &mut d.draft
         } else {
@@ -535,7 +592,7 @@ impl Ninix {
         task.control = Some(control);
         task.error = None;
         task.stopping = false;
-        if op != Op::Info && !d.list {
+        if !op.query() && !d.list {
             d.close_dialog();
         }
         cx.spawn(async move |this, cx| {
@@ -568,11 +625,17 @@ impl Ninix {
         match reply {
             Reply::Info(info) => {
                 if d.draft.id == id {
-                    d.preloads.record(&job, &info);
+                    if job.op == Op::RepairInfo {
+                        d.draft.job.audio = info.audio;
+                    } else if job.op == Op::PluginInfo {
+                        d.preloads.record_plugin(&job, info.plugin_update);
+                    } else {
+                        d.preloads.record(&job, &info);
+                    }
                     d.draft.info = Some(info);
                 }
             }
-            Reply::Paused | Reply::Progress(_) => (),
+            Reply::Paused | Reply::Progress(_) | Reply::Budget => (),
             Reply::Error { message } => {
                 task.error = Some(message);
                 if d.focus.is_none() {
@@ -583,9 +646,19 @@ impl Ninix {
                     );
                 }
             }
-            Reply::Done { executable } => {
+            Reply::Done {
+                executable,
+                repaired,
+            } => {
                 d.preloads.finished(&job);
-                let summary = format!("{} · {}完成", job.game.title(), job.op.title());
+                let summary = if job.op == Op::Repair {
+                    format!(
+                        "{} · 校验完成，已修复 {repaired} 个游戏文件",
+                        job.game.title()
+                    )
+                } else {
+                    format!("{} · {}完成", job.game.title(), job.op.title())
+                };
                 let cleared = self.lib.db.clear_download(&job.path);
                 d.remove_task(id);
                 if job.op == Op::Install {
@@ -600,6 +673,9 @@ impl Ninix {
                             return;
                         }
                     }
+                }
+                if job.op == Op::Install {
+                    self.refresh_installations(cx);
                 }
                 if let Err(e) = cleared {
                     self.message(format!("无法清除任务记录 · {e}"), true, cx);
@@ -621,7 +697,9 @@ impl Ninix {
             focus.focus(window, cx);
         }
         let size = window.viewport_size();
-        let body = if d.list {
+        let body = if let Some(tuning) = &d.tuning {
+            tuning.render(cx)
+        } else if d.list {
             d.task_list(cx, f32::from(size.height))
         } else if let Some(picker) = &d.folder {
             picker.render(cx)
@@ -652,6 +730,8 @@ impl Ninix {
                     cx.stop_propagation();
                     if event.keystroke.key == "escape" {
                         app.dispatch(action(Event::Close), cx);
+                    } else if app.downloads.tuning.is_some() {
+                        app.tuning_key(event, cx);
                     }
                 }))
                 .child(
@@ -682,7 +762,7 @@ impl Ninix {
         let d = d.detail.and_then(|id| d.task(id)).unwrap_or(&d.draft);
         let job = &d.job;
         let locked = d.busy() || d.pending();
-        let heading = if d.pending() {
+        let heading = if d.pending() || matches!(job.op, Op::RepairInfo | Op::PluginInfo) {
             job.op.title()
         } else if job.fresh {
             "安装游戏"
@@ -700,7 +780,7 @@ impl Ninix {
             .child(space())
             .when(!locked && !job.fresh, |s| {
                 s.child(
-                    small(cx, action(Event::Run(Op::Info)), "refresh-cw")
+                    small(cx, action(Event::Run(job.op)), "refresh-cw")
                         .tooltip(hint("重新检查版本")),
                 )
             })
@@ -743,7 +823,7 @@ impl Ninix {
                     .child(subtitle(job.server_label(job.global)))
                     .child(space())
                     .when(d.pending(), |s| {
-                        s.child(strong(job.target.clone(), 16., colors().primary))
+                        s.child(strong(job.target_label().to_owned(), 16., colors().primary))
                     }),
             );
         }
@@ -872,6 +952,59 @@ impl Transfer {
                 ));
             }
         } else if let Some(info) = &self.info {
+            if self.job.op == Op::PluginInfo {
+                if info.plugins.is_empty() {
+                    return body.child(strong("游戏插件已是最新", 15., colors().success));
+                }
+                let mut list = col()
+                    .id("plugin-list")
+                    .max_h(px(176.))
+                    .overflow_y_scroll()
+                    .gap(px(9.));
+                for p in &info.plugins {
+                    let local = if p.local.is_empty() {
+                        "未记录版本"
+                    } else {
+                        &p.local
+                    };
+                    let version = if local == p.version {
+                        format!("{local} · 需要修复")
+                    } else {
+                        format!("{local} → {}", p.version)
+                    };
+                    list = list.child(
+                        row()
+                            .w_full()
+                            .gap(px(14.))
+                            .child(strong(p.id.clone(), 14., colors().text).flex_1().truncate())
+                            .child(
+                                text(version, 14., colors().muted)
+                                    .max_w(px(280.))
+                                    .truncate(),
+                            )
+                            .child(subtitle(&size(p.bytes))),
+                    );
+                }
+                line = line
+                    .child(strong(
+                        format!("预计下载 {}", size(info.bytes)),
+                        14.,
+                        colors().text,
+                    ))
+                    .child(space());
+                line = if info.enough_space() {
+                    line.child(subtitle("请先退出游戏")).child(run(Op::Plugin))
+                } else {
+                    line.child(strong("磁盘可用空间不足", 14., colors().error))
+                };
+                return body
+                    .child(subtitle(&format!(
+                        "只更新以下插件，游戏版本 {} 保持不变",
+                        info.local
+                    )))
+                    .child(list)
+                    .child(line);
+            }
             let stat = |label: &str, value: String, color| {
                 col()
                     .flex_1()
@@ -909,11 +1042,43 @@ impl Transfer {
                     },
                     colors().text,
                 ));
-                if info.local != info.latest {
+                if info.update().is_some() {
                     line = line
                         .child(subtitle("将按需下载并校验游戏文件"))
                         .child(space())
                         .child(run(Op::Update));
+                } else if self.job.op == Op::RepairInfo {
+                    if self.job.game != LauncherGame::Honkai3 {
+                        let mut voices = row().gap(px(7.)).child(subtitle("校验语音"));
+                        for (bit, label) in [(1, "中文"), (2, "英语"), (4, "日语"), (8, "韩语")]
+                        {
+                            let installed = info.audio & bit != 0;
+                            voices = voices.child(
+                                chip(
+                                    cx,
+                                    action(Event::Audio(bit)),
+                                    label,
+                                    installed || self.job.audio & bit != 0,
+                                )
+                                .when(installed, |s| {
+                                    s.relative().opacity(0.65).child(
+                                        layer().id(("existing-audio", bit as usize)).occlude(),
+                                    )
+                                }),
+                            );
+                        }
+                        body = body.child(voices);
+                    }
+                    let note = if self.job.game == LauncherGame::Honkai3 {
+                        "按官方清单校验并补齐损坏或缺失的游戏文件。"
+                    } else {
+                        "按官方清单补齐损坏或缺失的文件。保留已装语音，额外勾选的语音将一并下载。"
+                    };
+                    body = body.child(text(note, 13., colors().muted));
+                    line = line
+                        .child(subtitle("请先退出游戏"))
+                        .child(space())
+                        .child(run(Op::Repair));
                 } else {
                     let state = if info.pre.is_empty() {
                         "暂未开放预下载".into()
@@ -966,9 +1131,9 @@ impl Transfer {
         } else {
             line = line.child(space()).child(button(
                 cx,
-                action(Event::Run(Op::Info)),
+                action(Event::Run(self.job.op)),
                 "refresh-cw",
-                "检查版本",
+                self.job.op.title(),
                 true,
             ));
         }

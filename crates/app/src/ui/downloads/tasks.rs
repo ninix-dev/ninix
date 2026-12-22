@@ -32,7 +32,7 @@ impl Transfer {
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.job.op != Op::Info
+        !self.job.op.query()
     }
 
     pub(super) fn pause(&mut self) {
@@ -88,6 +88,20 @@ impl Downloads {
 
     pub fn busy(&self) -> bool {
         self.draft.busy() || self.tasks.iter().any(Transfer::busy)
+    }
+
+    pub(crate) fn forget_location(&mut self, exe: &Path) {
+        self.preloads.forget(exe);
+    }
+
+    pub(crate) fn has_task_in(&self, exe: &Path) -> bool {
+        exe.parent().is_some_and(|dir| {
+            let dir = ninix_storage::path_key(dir);
+            self.tasks.iter().any(|t| {
+                let root = ninix_storage::path_key(&t.job.path);
+                root.starts_with(&dir) || dir.starts_with(root)
+            })
+        })
     }
 
     pub fn blocks(&self, exe: &Path) -> bool {
@@ -151,7 +165,7 @@ impl Downloads {
             let detail = format!(
                 "{} · {} · {}",
                 t.job.server_label(t.job.global),
-                t.job.target,
+                t.job.target_label(),
                 t.phase()
             );
             list = list.child(
@@ -214,6 +228,9 @@ impl Downloads {
                     .when(speed > 0, |s| {
                         s.child(num(format!("{}/s", size(speed)), 14., colors().text))
                     })
+                    .child(
+                        small(cx, tuning::open(), "settings").tooltip(hint("下载限速与线程设置")),
+                    )
                     .child(small(cx, action(Event::Close), "x").tooltip(hint("关闭"))),
             )
             .child(list)

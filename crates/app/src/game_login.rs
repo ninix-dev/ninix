@@ -29,6 +29,10 @@ pub(crate) fn supports(path: &Path) -> bool {
     business(path).is_some()
 }
 
+pub(crate) fn official_config(exe: &Path, config: &str) -> bool {
+    business(exe).is_some_and(|game| trust::official_config(config, game.biz()))
+}
+
 pub(crate) struct Login {
     cookie: Arc<String>,
     userid: String,
@@ -59,6 +63,11 @@ fn check_active(active: &AtomicBool) -> Result<()> {
 }
 
 impl Login {
+    #[cfg(test)]
+    pub(crate) fn refresh_fixture(self, updated: String) -> Result<()> {
+        (self.refresh)(updated)
+    }
+
     pub(crate) fn new(
         cookie: Arc<String>,
         userid: String,

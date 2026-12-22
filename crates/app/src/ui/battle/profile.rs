@@ -157,7 +157,7 @@ pub(super) struct Profile {
     pub(super) image: Option<Arc<RenderImage>>,
 }
 
-pub(super) struct Label {
+pub(in crate::ui) struct Label {
     pub name: String,
     pub id: String,
     pub enabled: bool,
@@ -404,53 +404,94 @@ impl Battle {
         Ok(())
     }
 
+    pub(in crate::ui) fn launch_accounts(&self) -> Vec<Label> {
+        self.profile.labels().1
+    }
+
+    /// 解析器随本次启动交给工作线程。选账号不改变米游社当前成员、角色和战绩快照。
     pub(crate) fn game_login(
         &self,
         dir: &Path,
         game: Option<&Game>,
         offline: bool,
-    ) -> Result<Option<game_login::Login>> {
-        let profile = &self.profile;
-        let book = profile.book();
-        // 开关只表达玩家偏好。只有战绩会话时走普通启动，不能把战绩凭据交给游戏。
-        let Some(user) = book.current().filter(|u| u.enabled && !u.launch.is_empty()) else {
-            return Ok(None);
-        };
-        if !game.is_some_and(|g| game_login::supports(&g.path)) {
-            return Ok(None);
-        }
-        ensure!(
-            !offline,
-            "游戏登录需要联网。请恢复联网或在头像中关闭「使用当前账号登录游戏」"
-        );
-        let id = user.id.clone();
-        let previous = Arc::new(user.launch.clone());
-        let accounts = profile.book.clone();
-        let active = profile.active.clone();
+    ) -> impl FnOnce(Option<&str>) -> Result<Option<game_login::Login>> + Send + use<> {
+        let supported = game.is_some_and(|g| game_login::supports(&g.path));
+        let accounts = self.profile.book.clone();
+        let active = self.profile.active.clone();
         let dir = dir.to_owned();
-        Ok(Some(game_login::Login::new(
-            previous.clone(),
-            id.clone(),
-            move |updated| {
-                let mut saved = accounts
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("无法更新登录状态"))?;
-                saved.commit(&dir, |next| {
-                    let index = next.current.context("账号已退出")?;
-                    let current = &mut next.members[index];
-                    ensure!(
-                        active.load(Ordering::Acquire)
-                            && current.enabled
-                            && current.id == id
-                            && current.launch == *previous,
-                        "当前授权已变更，请重试"
-                    );
-                    current.launch = updated;
-                    Ok(())
-                })
-            },
-            profile.active.clone(),
-        )))
+        move |bound| {
+            if !supported {
+                ensure!(
+                    bound.is_none(),
+                    "该主程序不支持绑定账号，请在启动设置中重选"
+                );
+                return Ok(None);
+            }
+            let book = accounts
+                .lock()
+                .map_err(|_| anyhow::anyhow!("无法读取登录状态"))?;
+            let user = if let Some(id) = bound {
+                let member = book
+                    .members
+                    .iter()
+                    .find(|m| m.id == id)
+                    .context("默认账号已退出，请重新登录或在「启动设置」重选账号")?;
+                ensure!(
+                    member.enabled,
+                    "默认账号已关闭游戏登录，请在头像中开启或在「启动设置」重选账号"
+                );
+                ensure!(
+                    !member.launch.is_empty(),
+                    "默认账号缺少游戏授权，请重新登录或在「启动设置」重选账号"
+                );
+                member
+            } else {
+                // 跟随当前账号时保留普通启动行为，战绩会话不能用于游戏登录。
+                let Some(user) = book.current().filter(|u| u.enabled && !u.launch.is_empty())
+                else {
+                    return Ok(None);
+                };
+                user
+            };
+            ensure!(
+                !offline,
+                "游戏登录需要联网。请恢复联网，或取消账号绑定并关闭游戏登录"
+            );
+            ensure!(active.load(Ordering::Acquire), "账号登录授权已变更，请重试");
+            let id = user.id.clone();
+            let previous = Arc::new(user.launch.clone());
+            drop(book);
+            let valid = active.clone();
+            let follow = bound.is_none();
+            Ok(Some(game_login::Login::new(
+                previous.clone(),
+                id.clone(),
+                move |updated| {
+                    let mut saved = accounts
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("无法更新登录状态"))?;
+                    saved.commit(&dir, |next| {
+                        if follow {
+                            ensure!(next.current().is_some_and(|m| m.id == id), "账号已切换");
+                        }
+                        let member = next
+                            .members
+                            .iter_mut()
+                            .find(|m| m.id == id)
+                            .context("账号已退出")?;
+                        ensure!(
+                            valid.load(Ordering::Acquire)
+                                && member.enabled
+                                && member.launch == *previous,
+                            "当前授权已变更，请重试"
+                        );
+                        member.launch = updated;
+                        Ok(())
+                    })
+                },
+                active,
+            )))
+        }
     }
 }
 
@@ -968,7 +1009,7 @@ mod tests {
             path: dir.join("StarRail.exe"),
             ..Default::default()
         };
-        assert!(b.game_login(&dir, Some(&game), false)?.is_none());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_none());
         let records = b.session.as_deref().unwrap();
         assert!(
             records.contains("DEVICEFP=official-fp") && records.contains("_MHYUUID=official-id")
@@ -976,8 +1017,51 @@ mod tests {
         let raw = fs::read(dir.join(FILE))?;
         assert!(!raw.windows(9).any(|v| v == b"official-"));
         b.attach_session(&dir, format!("{FIXTURE}; mid=example; stoken=sample"))?;
-        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_some());
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn installation_login_keeps_current_account_and_refreshes_only_bound_member() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let mut b = Battle::default();
+        let game = Game {
+            path: dir.join("StarRail.exe"),
+            ..Default::default()
+        };
+        let first = format!("{FIXTURE}; mid=sample-a; stoken=fixture-a");
+        b.attach_session(dir, first)?;
+        b.attach_session(
+            dir,
+            format!(
+                "{}; mid=sample-b; stoken=fixture-b",
+                FIXTURE.replace("123456789", "56789")
+            ),
+        )?;
+        let before = b.profile.book().current().unwrap().launch.clone();
+        let login = b.game_login(dir, Some(&game), false)(Some("123456789"))?.unwrap();
+        login.refresh_fixture("mid=sample-a; stoken=renewed".into())?;
+        let mut b = Battle::restore(dir)?;
+        {
+            let book = b.profile.book();
+            assert_eq!(book.current().unwrap().id, "56789");
+            assert_eq!(book.current().unwrap().launch, before);
+            assert!(book.members[0].launch.contains("renewed"));
+        }
+        assert!(b.game_login(dir, Some(&game), false)(Some("unavailable")).is_err());
+        assert!(b.game_login(dir, Some(&game), true)(Some("123456789")).is_err());
+        let stale = b.game_login(dir, Some(&game), false)(Some("123456789"))?.unwrap();
+        b.profile.book().commit(dir, |book| book.select(0))?;
+        b.resume_account();
+        assert!(stale.refresh_fixture("stale".into()).is_err());
+        b.profile.book().commit(dir, Book::toggle)?;
+        assert!(b.game_login(dir, Some(&game), false)(Some("123456789")).is_err());
+        b.profile.book().commit(dir, Book::forget)?;
+        b.resume_account();
+        assert!(b.game_login(dir, Some(&game), false)(Some("123456789")).is_err());
+        assert!(b.game_login(dir, Some(&game), false)(Some("56789"))?.is_some());
         Ok(())
     }
 
@@ -992,11 +1076,11 @@ mod tests {
         };
         let full = format!("{FIXTURE}; mid=sample-a; stoken=example-only; other=omitted");
         b.attach_session(&dir, full)?;
-        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_some());
         let mut b = Battle::restore(&dir)?;
-        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
-        assert!(b.game_login(&dir, Some(&game), true).is_err());
-        assert!(b.game_login(&dir, Some(&Game::default()), false)?.is_none());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_some());
+        assert!(b.game_login(&dir, Some(&game), true)(None).is_err());
+        assert!(b.game_login(&dir, Some(&Game::default()), false)(None)?.is_none());
         assert!(b.session.as_ref().is_some_and(|v| v.as_str() == FIXTURE));
         let active = b.profile.active.clone();
         b.attach_session(&dir, FIXTURE.replace("123456789", "56789"))?;
@@ -1005,13 +1089,13 @@ mod tests {
         b.profile.book().commit(&dir, Book::toggle)?;
         let b = Battle::restore(&dir)?;
         assert!(!b.profile.book().current().unwrap().enabled);
-        assert!(b.game_login(&dir, Some(&game), false)?.is_none());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_none());
         b.profile.book().commit(&dir, Book::forget)?;
         let mut b = Battle::restore(&dir)?;
         assert!(!b.connected() && b.session.is_none());
         b.profile.book().commit(&dir, |book| book.select(0))?;
         b.resume_account();
-        assert!(b.game_login(&dir, Some(&game), false)?.is_some());
+        assert!(b.game_login(&dir, Some(&game), false)(None)?.is_some());
         b.profile.book().commit(&dir, Book::forget)?;
         assert!(!dir.join(FILE).exists());
         assert!(!Battle::restore(&dir)?.connected());

@@ -1,11 +1,17 @@
 //! 从游戏库启动游戏并跟踪进程。游戏运行状态与记录保存结果分别处理。
+pub(crate) mod history;
 use crate::{Ninix, store};
 use anyhow::{Result, ensure};
 use gpui::Context;
 use std::time::{Duration, Instant};
 
 impl Ninix {
-    pub(super) fn launch_game(&mut self, i: usize, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn launch_game(
+        &mut self,
+        i: usize,
+        shortcut: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         if let Some(game) = self.lib.data.games.get(i) {
             ensure!(
                 !self.downloads.blocks(&game.path),
@@ -16,21 +22,27 @@ impl Ninix {
             &self.lib.dir,
             self.lib.data.games.get(i),
             self.media.offline(),
-        )?;
-        let launch = match login {
-            Some(login) => self.lib.launch_with_login(i, login)?,
-            None => self.lib.launch(i)?,
-        };
+        );
+        // 在启动线程读完当前安装的设置后，再判断是否需要游戏账号。
+        let launch = self.lib.launch_configured(i, shortcut, login)?;
         self.hovered = None;
         self.notice = None;
         cx.spawn(async move |this, cx| {
             let outcome = launch.wait().await;
             let _ = this.update(cx, |app, cx| {
                 let tracking = app.lib.active();
+                let after = outcome.after(app.lib.data.current());
                 match app.lib.finish_launch(outcome) {
                     Ok(save) => Self::watch_save(save, cx),
                     Err(e) => app.message(format!("{e:#}"), true, cx),
                 }
+                use crate::launch_options::After;
+                match after {
+                    After::Keep => (),
+                    After::Minimize => app.tray.minimize(false),
+                    After::Tray => app.tray.minimize(true),
+                }
+                app.refresh_playtime(cx);
                 // 即使保存启动记录失败，已经启动的游戏仍需计时。
                 if !tracking && app.lib.active() {
                     app.track(cx);
@@ -70,6 +82,7 @@ impl Ninix {
                         Err(e) => app.message(format!("{e:#}"), true, cx),
                         Ok(None) => (),
                     }
+                    app.refresh_playtime(cx);
                     cx.notify();
                     app.lib.active()
                 });

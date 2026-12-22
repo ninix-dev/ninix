@@ -15,15 +15,17 @@ from window_test import capture, click, run, toolbar, user
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--global-server', action='store_true', help='使用国际服样本，避开正在运行的国服进程')
     args = parser.parse_args()
+    stem, biz, region = ('GenshinImpact', 'hk4e_global', 'os') if args.global_server else ('YuanShen', 'hk4e_cn', 'cn')
     root = Path(mkdtemp(prefix='resources-qa-', dir=Path('target').resolve()))
     print('Profile', root, flush=True)
     game = root / 'test-game'
-    videos = game / 'YuanShen_Data/StreamingAssets/VideoAssets/StandaloneWindows64'
+    videos = game / f'{stem}_Data/StreamingAssets/VideoAssets/StandaloneWindows64'
     videos.mkdir(parents=True)
-    (game / 'YuanShen.exe').write_bytes(b'fixture')
-    (game / 'config.ini').write_text('game_biz=hk4e_cn\ngame_version=7.3.0\n')
-    games = [dict(name='原神', path=str(game / 'YuanShen.exe'), seconds=900, last_played=None)]
+    (game / f'{stem}.exe').write_bytes(b'fixture')
+    (game / 'config.ini').write_text(f'game_biz={biz}\ngame_version=7.3.0\n')
+    games = [dict(name='原神', path=str(game / f'{stem}.exe'), seconds=900, last_played=None)]
     storage.seed(root, dict(games=games, selected=0, accounts=[], wallpaper=None))
     (storage.data(root) / 'settings.json').write_text('{"offline":true}')
     package, tags = [], []
@@ -42,7 +44,7 @@ def main():
                          category='魔神任务', quest=f'测试剧情 {i}', chapter='测试章节', act='第一幕'))
     (game / 'pkg_version').write_text('\n'.join(package))
     (root / 'cache').mkdir(exist_ok=True)
-    (root / 'cache/cutscenes-cnrelwin7.3.0.json').write_text(json.dumps(tags))
+    (root / f'cache/cutscenes-{region}relwin7.3.0.json').write_text(json.dumps(tags))
     other = videos / 'unlisted.usm'
     other.write_bytes(b'keep')
     original = {p: p.read_bytes() for p in videos.iterdir()}

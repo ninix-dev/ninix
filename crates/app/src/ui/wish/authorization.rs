@@ -130,6 +130,7 @@ impl Ninix {
             hoyo::game_id(kind.game()).title()
         );
         self.lib.add(path)?;
+        self.refresh_installations(cx);
         self.follow_game(cx);
         if self.media.offline() {
             self.message("已添加游戏，请开启联网更新后同步", false, cx);

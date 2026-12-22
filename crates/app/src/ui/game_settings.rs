@@ -12,14 +12,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod options;
 mod view;
+use options::{Edit, Editor, Tab};
 pub(super) use view::size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Open,
+    DesktopLink,
     Close,
-    Overview,
+    Tab(Tab),
+    Edit(Edit),
     Resources,
     Refresh,
     Filter(usize),
@@ -45,7 +49,8 @@ struct Progress {
 pub(crate) struct Dialog {
     focus: gpui::FocusHandle,
     exe: PathBuf,
-    resources: bool,
+    tab: Tab,
+    editor: Editor,
     scan: Option<gpui::Task<()>>,
     library: Option<Library>,
     error: Option<String>,
@@ -60,11 +65,16 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    fn new(exe: PathBuf, cx: &Cx) -> Self {
+    pub(crate) fn operating(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    fn new(exe: PathBuf, editor: Editor, cx: &Cx) -> Self {
         Self {
             focus: cx.focus_handle(),
             exe,
-            resources: false,
+            tab: Tab::Overview,
+            editor,
             scan: None,
             library: None,
             error: None,
@@ -167,13 +177,16 @@ impl Ninix {
         d.visible.clear();
         let exe = d.exe.clone();
         let dir = self.lib.cache.clone();
+        let selected = exe.clone();
         let online = !self.media.offline();
         let work = cx.background_spawn(async move { cutscenes::scan(&exe, &dir, online) });
         // 对话框关闭时丢弃回调，避免旧扫描覆盖下一个安装的状态。
         d.scan = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(dialog) = &mut app.game_settings {
+                if let Some(dialog) = &mut app.game_settings
+                    && dialog.exe == selected
+                {
                     dialog.set_library(result);
                     cx.notify();
                 }
@@ -186,7 +199,11 @@ impl Ninix {
         if e == Event::Open && self.game_settings.is_none() {
             self.notice = None;
             self.hovered = None;
-            self.game_settings = Some(Dialog::new(game.path.clone(), cx));
+            self.game_settings = Some(Dialog::new(
+                game.path.clone(),
+                Editor::load(&self.lib.dir, &game.path, self.battle.launch_accounts()),
+                cx,
+            ));
             return Ok(());
         }
         let Some(d) = self.game_settings.as_mut() else {
@@ -205,13 +222,34 @@ impl Ninix {
         let menu = d.menu.take();
         match e {
             Event::Open | Event::HideMenu => (),
+            Event::DesktopLink => {
+                let id = d.editor.shortcut_id(&self.lib.dir, &game.path)?;
+                let mut name = game.name.clone();
+                if self
+                    .lib
+                    .data
+                    .games
+                    .iter()
+                    .any(|other| other.name == game.name && other.path != game.path)
+                    && let Some(folder) = game.path.parent().and_then(|p| p.file_name())
+                {
+                    name.push_str(&format!(" · {}", folder.to_string_lossy()));
+                }
+                self.create_shortcut(game.path.clone(), name, id, cx)?;
+            }
             Event::Close if menu.is_some() => (),
             Event::Close | Event::Cancel if d.review => d.review = false,
             Event::Close | Event::Cancel => self.game_settings = None,
-            Event::Overview => d.resources = false,
+            Event::Tab(tab) => {
+                d.tab = tab;
+                d.editor.blur();
+            }
+            Event::Edit(edit) => self.edit_options(edit, cx)?,
+
             Event::Resources | Event::Refresh => {
                 ensure!(cutscenes::supported(&d.exe), "暂仅支持原神正式服");
-                d.resources = true;
+                d.tab = Tab::Resources;
+                d.editor.blur();
                 if d.scan.is_none() && (d.library.is_none() || e == Event::Refresh) {
                     self.load_movies(cx)
                 }

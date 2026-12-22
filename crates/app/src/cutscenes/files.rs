@@ -1,47 +1,9 @@
 use super::*;
 use std::os::windows::{
     fs::{MetadataExt, OpenOptionsExt},
-    io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    io::AsRawHandle,
 };
-use windows_sys::Win32::{
-    Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::*,
-    System::Diagnostics::ToolHelp::*,
-};
-
-// 不依赖 Ninix 的计时器，官方启动器或快捷方式启动的游戏同样需要拦截。
-pub(super) fn running(exe: &Path) -> Result<bool> {
-    let name = exe.file_name().context("无主程序")?.to_string_lossy();
-    // 快照由 OwnedHandle 释放。系统按 dwSize 填写进程名。
-    unsafe {
-        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error().into());
-        }
-        let _snapshot = OwnedHandle::from_raw_handle(raw);
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as _,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(raw, &mut entry);
-        while ok != 0 {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(&name) {
-                return Ok(true);
-            }
-            ok = Process32NextW(raw, &mut entry);
-        }
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-            return Err(e.into());
-        }
-    }
-    Ok(false)
-}
+use windows_sys::Win32::Storage::FileSystem::*;
 
 pub(super) fn regular(meta: &fs::Metadata) -> bool {
     meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0

@@ -308,16 +308,29 @@ impl Ninix {
             let Some((name, action, badge)) = games.item(i, &self.downloads) else {
                 continue;
             };
+            let mut tip =
+                badge.map_or_else(|| name.to_owned(), |(_, label)| format!("{name} · {label}"));
+            if let Some(game) = data.games.get(i) {
+                if let Some(region) = self.installs.label(&game.path) {
+                    tip.push_str(&format!(" · {region}"));
+                }
+                if data
+                    .games
+                    .iter()
+                    .filter(|g| g.name == game.name)
+                    .nth(1)
+                    .is_some()
+                {
+                    tip.push_str(&format!(" · {}", game.path.display()));
+                }
+            }
             let hot = Hot::Avatar(i);
             let active = selected == i && (!home || data.preview.is_none());
             let hovered = self.hovered == Some(hot);
             let tile = press_named(cx, action, "quick-game")
                 .relative()
                 .on_hover(hot.watch(cx))
-                .tooltip(hint(badge.map_or_else(
-                    || name.to_owned(),
-                    |(_, label)| format!("{name} · {label}"),
-                )))
+                .tooltip(hint(tip))
                 .size(px(strip.slot - 4.))
                 .when(home, |s| s.my(px(2.)))
                 .when(!home, |s| s.mx(px(2.)))
@@ -467,11 +480,21 @@ impl Ninix {
                         for i in r * MENU_COLS..(r + 1) * MENU_COLS {
                             if let Some((name, action, badge)) = games.item(i, &app.downloads) {
                                 let active = i == games.selected();
-                                let detail = if let Some((_, label)) = badge {
-                                    label.to_owned()
+                                let region = games
+                                    .data
+                                    .games
+                                    .get(i)
+                                    .and_then(|g| app.installs.label(&g.path));
+                                let detail = if let Some(g) = games.data.games.get(i) {
+                                    let path = &g.path;
+                                    let dir = path.parent().unwrap_or(path).display();
+                                    if let Some(r) = region {
+                                        format!("{r} · {dir}")
+                                    } else {
+                                        dir.to_string()
+                                    }
                                 } else {
-                                    let path = &games.data.games[i].path;
-                                    path.parent().unwrap_or(path).display().to_string()
+                                    badge.map(|(_, label)| label.to_owned()).unwrap_or_default()
                                 };
                                 line = line.child(
                                     press_named(cx, action, "all-games")
@@ -491,6 +514,9 @@ impl Ninix {
                                                 .min_w_0()
                                                 .truncate(),
                                         )
+                                        .when_some(region, |s, r| {
+                                            s.child(text(r, 12., colors().primary).flex_none())
+                                        })
                                         .when_some(badge, |s, (_, label)| {
                                             s.child(text(label, 12., colors().muted))
                                         })

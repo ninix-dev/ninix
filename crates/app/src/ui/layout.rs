@@ -32,8 +32,16 @@ impl Ninix {
             .overflow_hidden()
             .font_family("Microsoft YaHei UI")
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                for path in paths.paths() {
-                    this.open_path(path.clone(), cx);
+                if this.installs.dialog.is_some() {
+                    if let [path] = paths.paths() {
+                        this.inspect_location(path.clone(), false, cx);
+                    } else {
+                        this.message("请只拖入一个游戏主程序", true, cx);
+                    }
+                } else {
+                    for path in paths.paths() {
+                        this.open_path(path.clone(), cx);
+                    }
                 }
             }))
             .text_color(rgb(colors().text))

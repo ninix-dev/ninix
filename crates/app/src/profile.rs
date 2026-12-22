@@ -192,6 +192,10 @@ pub fn migrate(db: &Database, dir: &Path, target: &Path, locations: &Locations) 
         target.is_absolute() && target.is_dir(),
         "请选择有效的本地目录"
     );
+    ensure!(
+        !dir.join(crate::store::relocate::PENDING).try_exists()?,
+        "重新定位的设置尚未清理，请先重启 Ninix 再迁移"
+    );
     let dest = target.join("data");
     ensure!(!dest.try_exists()?, "目标目录已有 data，请另选目录以免覆盖");
     let source_root = dir.parent().context("找不到数据根目录")?;
@@ -215,6 +219,7 @@ pub fn migrate(db: &Database, dir: &Path, target: &Path, locations: &Locations) 
         "settings.json",
         "gacha-selection.json",
         "screenshot-folders.json",
+        crate::store::relocate::CHANNELS,
     ] {
         let from = dir.join(name);
         if from.try_exists()? {

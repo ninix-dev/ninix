@@ -17,6 +17,7 @@ mod reports;
 mod tests;
 mod toolbox;
 mod view;
+pub(in crate::ui) use profile::Label;
 pub(crate) use profile::ProfileEvent;
 
 #[derive(Clone, Copy, Debug)]

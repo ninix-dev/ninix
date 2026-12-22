@@ -146,22 +146,37 @@ impl Ninix {
                 fg,
             )));
         } else {
+            let (event, label, tip) = if let Some(version) = self.home_update() {
+                (
+                    Action::Download(downloads::Event::Manage(i)),
+                    "更新游戏",
+                    format!("查看 {name} {version} 更新"),
+                )
+            } else if self.home_plugin_update() {
+                (
+                    Action::Download(downloads::Event::Plugins(i)),
+                    "更新插件",
+                    format!("查看{name}的插件更新"),
+                )
+            } else {
+                (Action::Launch(i), "开始游戏", format!("启动{name}"))
+            };
             launch = launch.child(
-                press(cx, Action::Launch(i))
+                press(cx, event)
                     .relative()
                     .on_hover(Hot::Launch.watch(cx))
                     .flex_1()
                     .h_full()
                     .pl(px(10.))
                     .rounded_full()
-                    .tooltip(hint(format!("启动{name}")))
+                    .tooltip(hint(tip))
                     .child(
                         row()
                             .relative()
                             .w_full()
                             .h_full()
                             .justify_center()
-                            .child(strong("开始游戏", 15., fg))
+                            .child(strong(label, 15., fg))
                             .with_spring(
                                 "launch-label",
                                 motion::spring(f32::from(hover)),
@@ -202,13 +217,13 @@ impl Ninix {
         controls
             .child(
                 glass().child(
-                    press_named(cx, Action::Go(Page::Games), "time")
+                    press_named(cx, Action::Playtime(playtime::Event::Open), "time")
                         .h_full()
                         .px(px(16.))
                         .gap(px(8.))
                         .rounded_full()
                         .tooltip(hint(format!(
-                            "{name} · 累计游玩 {} · 打开游戏库",
+                            "{name} · 累计游玩 {} · 查看游玩统计",
                             duration(seconds)
                         )))
                         .hover(|s| s.bg(rgba(0xffffff20)))

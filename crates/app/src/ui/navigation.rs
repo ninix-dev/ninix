@@ -263,6 +263,19 @@ impl Ninix {
                 s.bg(fade(180., 0x080f24bd, 0x080f2400))
             })
             .child(self.brand(cx))
+            .when(self.updates.available(), |s| {
+                s.child(
+                    press_named(cx, Action::Update(updates::Event::Open), "new-release")
+                        .px(px(12.))
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .rounded_full()
+                        .bg(rgba(0x141726c8))
+                        .child(icon("download", 14., 0xffffff))
+                        .child(strong("Ninix 有新版", 13., 0xffffff))
+                        .tooltip(hint("查看新版说明和下载入口")),
+                )
+            })
             .child(
                 space()
                     .h_full()

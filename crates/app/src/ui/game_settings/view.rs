@@ -33,7 +33,7 @@ fn tab(cx: &Cx, e: Event, label: impl Into<String>, active: bool) -> Stateful<Di
         ))
 }
 
-fn tile() -> Div {
+pub(super) fn tile() -> Div {
     col()
         .w_full()
         .px(px(20.))
@@ -70,20 +70,53 @@ impl Dialog {
                     .max_w(px(218.)),
             )
             .child(space())
-            .when(supported && !self.review && self.progress.is_none(), |s| {
+            .when(!self.review && self.progress.is_none(), |s| {
                 s.child(
                     row()
                         .bg(rgba(0x00000028))
                         .p(px(3.))
                         .rounded(px(12.))
-                        .child(tab(cx, Event::Overview, "基本信息", !self.resources))
-                        .child(tab(cx, Event::Resources, "资源管理", self.resources)),
+                        .child(tab(
+                            cx,
+                            Event::Tab(Tab::Overview),
+                            "基本信息",
+                            self.tab == Tab::Overview,
+                        ))
+                        .child(tab(
+                            cx,
+                            Event::Tab(Tab::Launch),
+                            "启动设置",
+                            self.tab == Tab::Launch,
+                        ))
+                        .when(crate::store::launcher_exe(&self.exe).is_some(), |s| {
+                            s.child(tab(
+                                cx,
+                                Event::Tab(Tab::Display),
+                                "画面与语音",
+                                self.tab == Tab::Display,
+                            ))
+                        })
+                        .when(supported, |s| {
+                            s.child(tab(
+                                cx,
+                                Event::Resources,
+                                "资源管理",
+                                self.tab == Tab::Resources,
+                            ))
+                        }),
                 )
             })
             .when(self.progress.is_none(), |s| {
                 s.child(small(cx, action(Event::Close), "x"))
             });
-        let body = if !self.resources {
+        let body = if matches!(self.tab, Tab::Launch | Tab::Display) {
+            self.editor.render(
+                self.tab,
+                crate::store::launcher_exe(&self.exe),
+                app.installs.login_supported(&self.exe),
+                cx,
+            )
+        } else if self.tab == Tab::Overview {
             self.overview(app, cx)
         } else if let Some(lib) = &self.library {
             self.resources(app, lib, cx)
@@ -147,7 +180,11 @@ impl Dialog {
             .occlude()
             .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
                 cx.stop_propagation();
-                if ev.keystroke.key == "escape" {
+                if let Some(d) = &mut app.game_settings
+                    && d.editor.key(ev, cx)
+                {
+                    cx.notify();
+                } else if ev.keystroke.key == "escape" {
                     app.dispatch(action(Event::Close), cx);
                 }
             }))
@@ -212,6 +249,20 @@ impl Dialog {
                                 |s| {
                                     s.child(button(
                                         cx,
+                                        Action::Download(downloads::Event::Plugins(i)),
+                                        "",
+                                        "检查插件",
+                                        false,
+                                    ))
+                                    .child(button(
+                                        cx,
+                                        Action::Download(downloads::Event::Repair(i)),
+                                        "refresh-cw",
+                                        "修复游戏",
+                                        false,
+                                    ))
+                                    .child(button(
+                                        cx,
                                         Action::Download(downloads::Event::Manage(i)),
                                         "download",
                                         "更新与预下载",
@@ -240,7 +291,15 @@ impl Dialog {
                                 "累计游玩   {}",
                                 duration(app.lib.seconds(i))
                             )))
-                            .child(subtitle(&format!("最近启动   {recent}"))),
+                            .child(subtitle(&format!("最近启动   {recent}")))
+                            .child(space())
+                            .child(
+                                press(cx, action(Event::DesktopLink))
+                                    .gap(px(6.))
+                                    .child(icon("external-link", 15., colors().primary))
+                                    .child(text("创建桌面快捷方式", 14., colors().primary))
+                                    .tooltip(hint("通过 Ninix 启动这份安装，沿用账号和启动设置")),
+                            ),
                     ),
             )
             .child(

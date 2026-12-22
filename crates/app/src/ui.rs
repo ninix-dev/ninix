@@ -20,13 +20,15 @@ pub(crate) mod game_settings;
 mod home;
 mod layout;
 pub(crate) mod ledger;
-mod library;
+pub(crate) mod library;
 pub(crate) mod motion;
 mod navigation;
+pub(crate) mod playtime;
 mod settings;
 pub(crate) mod storage;
 mod switcher;
 mod tools;
+pub(crate) mod updates;
 pub(crate) mod welcome;
 pub(crate) mod wish;
 
@@ -104,6 +106,15 @@ impl Render for Ninix {
                 prompt.focus.focus(window, cx);
             }
             shell = shell.child(prompt.render(cx, self.media.offline()));
+        }
+        if let Some(dialog) = &self.playtime {
+            shell = shell.child(dialog.render(self, window, cx));
+        }
+        if let Some(dialog) = &self.installs.dialog {
+            shell = shell.child(dialog.render(self, window, cx));
+        }
+        if let Some(dialog) = self.launcher_update_dialog(window, cx) {
+            shell = shell.child(dialog);
         }
         if let Some((message, error)) = &self.notice {
             shell = shell.child(

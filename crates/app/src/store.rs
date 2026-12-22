@@ -1,4 +1,6 @@
 pub(crate) mod discovery;
+pub(crate) mod process;
+pub(crate) mod relocate;
 pub use discovery::discover;
 
 use std::cell::Cell;
@@ -17,6 +19,7 @@ pub use ninix_storage::Game;
 use ninix_storage::{Database, LibraryState, PlaySession, path_key};
 
 use crate::game_login::{Authorization, Login};
+use crate::launch_options::{After, Options};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -110,13 +113,18 @@ pub struct Session {
     started_at: String,
     path: PathBuf,
     child: Process,
+    after: After,
+    free_cursor: bool,
     started: Instant,
     pub executable: String,
     pub pid: Option<u32>,
 }
 
 impl Session {
-    fn record(&self, finished: bool) -> PlaySession {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+    pub(crate) fn record(&self, finished: bool) -> PlaySession {
         PlaySession {
             id: self.id.clone(),
             path: self.path.clone(),
@@ -141,6 +149,16 @@ pub struct Outcome {
     result: Result<Session>,
 }
 
+impl Outcome {
+    pub fn after(&self, current: Option<&Game>) -> After {
+        // 授权期间若已切换游戏，不要把用户正在操作的窗口收起来。
+        if current.is_none_or(|game| game.path != self.path) {
+            return After::Keep;
+        }
+        self.result.as_ref().map(|s| s.after).unwrap_or_default()
+    }
+}
+
 impl Launch {
     pub async fn wait(self) -> Outcome {
         Outcome {
@@ -162,11 +180,16 @@ enum Process {
 }
 
 impl Process {
-    fn spawn(path: &Path, stdin: Stdio, auth: Option<&Authorization>) -> Result<Self> {
+    fn spawn(path: &Path, stdin: Stdio, auth: Option<&Authorization>, args: &str) -> Result<Self> {
         let dir = path.parent().context("无法确定游戏目录")?;
         let mut command = Command::new(path);
         if let Some(auth) = auth {
             command.arg(auth.argument()?);
+        }
+        if !args.is_empty() {
+            use std::os::windows::process::CommandExt;
+            // 仅传入 CreateProcess 的参数区，程序路径独立指定，不经命令解释器。
+            command.raw_arg(args);
         }
         match command.current_dir(dir).stdin(stdin).spawn() {
             Ok(child) => Ok(Self::Direct(child)),
@@ -175,14 +198,19 @@ impl Process {
                 if e.raw_os_error()
                     == Some(windows_sys::Win32::Foundation::ERROR_ELEVATION_REQUIRED as i32) =>
             {
-                Self::shell_open(path, dir, auth)
+                Self::shell_open(path, dir, auth, args)
             }
             Err(e) => Err(e.into()),
         }
     }
 
     #[cfg(windows)]
-    fn shell_open(path: &Path, dir: &Path, auth: Option<&Authorization>) -> Result<Self> {
+    fn shell_open(
+        path: &Path,
+        dir: &Path,
+        auth: Option<&Authorization>,
+        args: &str,
+    ) -> Result<Self> {
         use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
         use windows::Win32::System::Com::{
             COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
@@ -190,11 +218,14 @@ impl Process {
         use windows_sys::Win32::UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL};
         let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
         let (file, directory) = (wide(path), wide(dir));
-        // 只允许传入一个已验证的登录票据参数，且不得含引号或空格。
-        let parameter = auth
-            .map(Authorization::argument)
-            .transpose()?
-            .map(|arg| arg.encode_utf16().chain([0]).collect::<Vec<_>>());
+        let mut parameters = String::new();
+        if let Some(login) = auth {
+            parameters.push_str(login.argument()?);
+            parameters.push(' ');
+        }
+        parameters.push_str(args);
+        let parameter = (!parameters.is_empty())
+            .then(|| parameters.encode_utf16().chain([0]).collect::<Vec<_>>());
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -282,6 +313,16 @@ struct Save {
     done: async_channel::Sender<Result<()>>,
 }
 
+enum LibraryWrite {
+    Save(Save),
+    Relocate {
+        old: PathBuf,
+        new: PathBuf,
+        cover: Option<PathBuf>,
+        done: async_channel::Sender<Result<()>>,
+    },
+}
+
 pub struct Library {
     pub db: Database,
     pub restored: bool,
@@ -291,7 +332,7 @@ pub struct Library {
     starting: std::collections::HashSet<PathBuf>,
     sessions: Vec<Session>,
     last_save: Cell<Instant>,
-    writes: mpsc::Sender<Save>,
+    writes: mpsc::Sender<LibraryWrite>,
 }
 
 pub struct PendingSave(async_channel::Receiver<Result<()>>);
@@ -310,6 +351,7 @@ impl Library {
     pub fn open(dir: PathBuf) -> Result<Self> {
         let db = Database::open(&dir)?;
         let mut saved = db.library()?;
+        relocate::recover(&dir, &saved.games)?;
         let data = Data {
             games: saved.games.clone(),
             selected: saved.selected,
@@ -318,18 +360,40 @@ impl Library {
             preview: None,
         };
         data.validate()?;
-        let (writes, queued) = mpsc::channel::<Save>();
+        let (writes, queued) = mpsc::channel::<LibraryWrite>();
         let writer = db.clone();
         std::thread::Builder::new()
             .name("ninix-library".into())
             .spawn(move || {
                 let mut pending = Vec::new();
-                for Save {
-                    state,
-                    sessions,
-                    done,
-                } in queued
-                {
+                for write in queued {
+                    let Save {
+                        state,
+                        sessions,
+                        done,
+                    } = match write {
+                        LibraryWrite::Save(save) => save,
+                        LibraryWrite::Relocate {
+                            old,
+                            new,
+                            cover,
+                            done,
+                        } => {
+                            let result = (|| {
+                                let game = saved
+                                    .games
+                                    .iter_mut()
+                                    .find(|g| g.path == old)
+                                    .context("游戏已移除")?;
+                                writer.relocate_game(&old, &new, cover.as_deref())?;
+                                game.path = new;
+                                game.cover = cover;
+                                Ok(())
+                            })();
+                            let _ = done.try_send(result);
+                            continue;
+                        }
+                    };
                     pending.extend(sessions);
                     pending.retain(|row| state.games.iter().any(|g| g.path == row.path));
                     let result = writer.save_library(&saved, &state, &pending);
@@ -360,7 +424,7 @@ impl Library {
         self.checkpoint()?.wait_blocking()
     }
 
-    fn checkpoint(&self) -> Result<PendingSave> {
+    pub(crate) fn checkpoint(&self) -> Result<PendingSave> {
         self.save_sessions(Vec::new())
     }
 
@@ -381,11 +445,11 @@ impl Library {
         }
         let (done, pending) = async_channel::bounded(1);
         self.writes
-            .send(Save {
+            .send(LibraryWrite::Save(Save {
                 state,
                 sessions,
                 done,
-            })
+            }))
             .map_err(|_| anyhow::anyhow!("游戏库保存线程已停止"))?;
         self.last_save.set(Instant::now());
         Ok(PendingSave(pending))
@@ -474,6 +538,34 @@ impl Library {
         (index, found.is_none())
     }
 
+    pub fn reorder(&mut self, index: usize, up: bool) -> Result<()> {
+        let other = if up {
+            index.checked_sub(1)
+        } else {
+            index.checked_add(1)
+        }
+        .context("无法继续移动")?;
+        ensure!(
+            index < self.data.games.len() && other < self.data.games.len(),
+            "无法继续移动"
+        );
+        let previous = self.data.selected;
+        self.data.games.swap(index, other);
+        self.data.selected = if previous == index {
+            other
+        } else if previous == other {
+            index
+        } else {
+            previous
+        };
+        if let Err(e) = self.save() {
+            self.data.games.swap(index, other);
+            self.data.selected = previous;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, index: usize) -> Result<()> {
         ensure!(index < self.data.games.len(), "游戏不存在");
         ensure!(!self.starting(index), "请等待游戏启动完成");
@@ -493,12 +585,23 @@ impl Library {
         Ok(())
     }
 
+    pub fn launch_configured(
+        &mut self,
+        index: usize,
+        shortcut: Option<String>,
+        login: impl FnOnce(Option<&str>) -> Result<Option<Login>> + Send + 'static,
+    ) -> Result<Launch> {
+        self.start(index, Stdio::inherit(), shortcut, login)
+    }
+
+    #[cfg(test)]
     pub fn launch(&mut self, index: usize) -> Result<Launch> {
         self.launch_with_stdin(index, Stdio::inherit())
     }
 
+    #[cfg(test)]
     pub fn launch_with_login(&mut self, index: usize, login: Login) -> Result<Launch> {
-        self.start(index, Stdio::inherit(), Some(login))
+        self.launch_configured(index, None, move |_| Ok(Some(login)))
     }
 
     pub fn starting(&self, index: usize) -> bool {
@@ -508,11 +611,18 @@ impl Library {
             .is_some_and(|game| self.starting.contains(&game.path))
     }
 
+    #[cfg(test)]
     fn launch_with_stdin(&mut self, index: usize, stdin: Stdio) -> Result<Launch> {
-        self.start(index, stdin, None)
+        self.start(index, stdin, None, |_| Ok(None))
     }
 
-    fn start(&mut self, index: usize, stdin: Stdio, login: Option<Login>) -> Result<Launch> {
+    fn start(
+        &mut self,
+        index: usize,
+        stdin: Stdio,
+        shortcut: Option<String>,
+        login: impl FnOnce(Option<&str>) -> Result<Option<Login>> + Send + 'static,
+    ) -> Result<Launch> {
         ensure!(!self.starting(index), "游戏正在启动");
         ensure!(!self.running(index), "游戏已在运行");
         let path = self
@@ -523,6 +633,7 @@ impl Library {
             .path
             .clone();
         let original = path.clone();
+        let dir = self.dir.clone();
         let (tx, ready) = async_channel::bounded(1);
         // 在独立线程启动游戏，避免在 GPUI 监听器内运行 Win32 消息循环。
         // 等待 UAC 确认时，界面仍需处理排队的视频帧和窗口事件。
@@ -530,17 +641,49 @@ impl Library {
             .name("ninix-launch".into())
             .spawn(move || {
                 let result = executable(&original).and_then(|exe| {
-                    let auth = login
-                        .map(|login| login.authorize(&original, &exe))
-                        .transpose()?;
-                    let child = Process::spawn(&exe, stdin, auth.as_ref())
-                        .with_context(|| format!("无法启动 {}", exe.display()))?;
+                    let options = Options::load(&dir, &original)
+                        .context("启动设置不可用，请在游戏设置中重置")?;
+                    if let Some(id) = shortcut {
+                        ensure!(
+                            options.shortcut_id.as_ref() == Some(&id),
+                            "快捷方式已失效，请重新创建"
+                        );
+                        ensure!(!process::running_at(&exe, &exe)?, "游戏已在运行");
+                        if let Some(program) = &options.program {
+                            ensure!(
+                                !process::running_at(program, program)?,
+                                "自定义程序已在运行"
+                            );
+                        }
+                    }
+                    let (target, auth) = if let Some(program) = &options.program {
+                        (executable(program)?, None)
+                    } else {
+                        let auth = login(options.account.as_deref())?
+                            .map(|login| login.authorize(&original, &exe))
+                            .transpose();
+                        let auth = if options.account.is_some() {
+                            auth.context("默认账号登录失败，请重新登录或在「启动设置」重选账号")?
+                        } else {
+                            auth?
+                        };
+                        (exe.clone(), auth)
+                    };
+                    let args = options.prepare(&exe)?;
+                    let changes = crate::launch_options::graphics::apply(&exe, &options)?;
+                    let child = Process::spawn(&target, stdin, auth.as_ref(), &args)
+                        .with_context(|| format!("无法启动 {}", target.display()))?;
+                    if let Some(changes) = changes {
+                        changes.commit();
+                    }
                     Ok(Session {
                         id: format!("{:032x}", rand::random::<u128>()),
                         started_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         path: original,
                         started: Instant::now(),
-                        executable: exe
+                        after: options.after,
+                        free_cursor: options.free_cursor && options.program.is_none(),
+                        executable: target
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
@@ -601,6 +744,18 @@ impl Library {
         let mut exited = Vec::new();
         for index in (0..self.sessions.len()).rev() {
             let session = &mut self.sessions[index];
+            if session.free_cursor
+                && let Some(pid) = session.pid
+            {
+                use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                unsafe {
+                    let mut foreground = 0;
+                    GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
+                    if foreground == pid {
+                        ClipCursor(std::ptr::null());
+                    }
+                }
+            }
             if session.child.exited().context("无法检查游戏进程")? {
                 let record = session.record(true);
                 if let Some(game) = self.data.games.iter_mut().find(|g| g.path == session.path) {
@@ -657,7 +812,7 @@ pub(crate) fn replace_file(target: &Path, bytes: &[u8]) -> Result<()> {
     Ok(result?)
 }
 
-fn is_exe(path: &Path) -> bool {
+pub(crate) fn is_exe(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
@@ -686,7 +841,7 @@ pub(crate) fn game_name(path: &Path) -> String {
     recognized(path).unwrap_or(&stem).to_owned()
 }
 
-fn launcher_exe(path: &Path) -> Option<LauncherGame> {
+pub(crate) fn launcher_exe(path: &Path) -> Option<LauncherGame> {
     let stem = path.file_stem()?.to_str()?;
     let names: &[(&str, LauncherGame)] = &[
         ("YuanShen", LauncherGame::Genshin),
@@ -969,6 +1124,7 @@ mod tests {
         library.add(dir.reader()?)?;
         let launch = library.launch_with_stdin(1, Stdio::piped())?;
         assert!(library.starting(1) && !library.active());
+        assert!(library.check_location(&launch.path, None).is_err());
         assert!(library.session(1).is_none());
         assert!(library.launch(1).is_err() && library.remove(1).is_err());
         library.remove(0)?;
@@ -977,6 +1133,16 @@ mod tests {
         assert!(dir.saved()?.games[0].last_played.is_none());
         finish(&mut library, launch)?;
         assert!(library.running(0) && !library.starting(0) && !library.running(1));
+        assert!(
+            library
+                .check_location(&library.data.games[0].path, None)
+                .is_err()
+        );
+        assert!(
+            library
+                .check_location(&library.data.games[1].path, None)
+                .is_ok()
+        );
         let current = library.session(0).unwrap();
         if let Process::Direct(child) = &current.child {
             assert_eq!(current.pid, Some(child.id()));
@@ -1159,7 +1325,7 @@ mod tests {
     #[test]
     fn shell_process_handle_reports_exit_without_elevation() -> Result<()> {
         let program = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe");
-        let mut process = Process::shell_open(&program, program.parent().unwrap(), None)?;
+        let mut process = Process::shell_open(&program, program.parent().unwrap(), None, "")?;
         let limit = Instant::now() + Duration::from_secs(10);
         while !process.exited()? {
             assert!(Instant::now() < limit);
