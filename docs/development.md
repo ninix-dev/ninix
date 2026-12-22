@@ -14,15 +14,27 @@ ninix-dev/
    ├─ crates/
    │  ├─ app/src/
    │  │  ├─ main.rs               启动、本地目录锁、窗口和页面生命周期
+   │  │  ├─ instance.rs           按数据目录查找主窗口，转交显示窗口或启动请求
+   │  │  ├─ shortcut.rs           生成 Windows 桌面链接，按本机安装标识启动
+   │  │  ├─ ui/updates.rs         GitHub 正式版查询、版本比较与发行说明
    │  │  ├─ actions.rs            动作分派与跨页面操作
    │  │  ├─ files.rs              文件选择、拖放和导入队列
+   │  │  ├─ tray.rs               通知区域图标、关闭行为与窗口恢复
+   │  │  ├─ launch_options.rs     按安装加密保存启动偏好与默认账号 ID，graphics.rs 处理游戏专属画面配置
+   │  │  ├─ ui/game_settings/     安装概览、启动设置、画面与语音、过往动画
    │  │  ├─ play.rs               启动游戏、跟踪进程、保存时长
+   │  │  ├─ play/history.rs       拆分跨日会话，汇总日、周和月时长
+   │  │  ├─ ui/playtime.rs        首页游玩统计和每日起点
+   │  │  ├─ download/bandwidth.rs 多进程共享下载额度
+   │  │  ├─ ui/downloads/tuning.rs 下载限速和线程设置
    │  │  ├─ ui/components/        按钮、标签、指针提示
    │  │  ├─ ui/components.rs      布局、文字、图标、毛玻璃、进度条
    │  │  ├─ ui/layout.rs          页面路由、窗口尺寸、背景与浮层
    │  │  ├─ ui/welcome.rs         首次启动、组件检查与主窗口交接
    │  │  ├─ ui/welcome/view.rs    欢迎页布局、目录选择和键盘操作
    │  │  ├─ store/discovery/      Windows 启动器安装记录与常用目录
+   │  │  ├─ store/relocate.rs     区服识别、路径改绑、偏好迁移与中断恢复
+   │  │  ├─ ui/library/           游戏库路径选择和二次确认
    │  │  ├─ ui/discovery/         本机游戏选择器视图
    │  │  ├─ ui/home/              公告与轮播
    │  │  └─ ui/battle/            米游社账号、战绩窗口与便笺卡片
@@ -67,11 +79,35 @@ flowchart LR
 | 界面动效 | `ui/motion.rs` 定义入场和弹簧动画，`ui/components/controls.rs` 提供按钮悬停效果。动画 ID 随内容稳定，系统关闭动画时直接显示终态 |
 | 背景与视频 | `feed.rs` 缓存官方分组，`media.rs` 管理选择和播放，`media/transition.rs` 在切换游戏时保留上一帧并负责释放纹理，`video.rs` 负责解码，`ui/backgrounds.rs` 展示预览 |
 | 读写记录 | `files.rs` 处理本地导入，`ui/wish/` 处理同步，`core` 负责合并，`storage` 负责事务。用不同游戏、UID 和卡池验证隔离 |
+| 游戏库排序与定位 | `ui/library.rs` 和 `ui/library/location.rs` 负责排序、后台核对与预览，`store.rs` 排队保存。`store/relocate.rs` 在数据库提交前暂存新旧路径的设置，启动时依据数据库状态恢复。`storage/src/library.rs` 在同一事务中迁移游玩明细，避免删除旧路径触发级联丢失。定位前用 `store/process.rs` 核对同名进程的实际路径。`game-channels.json` 记录最近一次识别的区服，随数据目录迁移 |
 | 数据目录或表结构 | `crates/storage/src/schema.sql`、数据库版本识别、恢复校验、`scripts/storage_fixture.py` 和 `crates/app/src/profile.rs` |
-| 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
+| 游玩统计 | `storage/src/library.rs` 以路径键读取 `play_sessions`。`ui/playtime.rs` 等待保存完成后在后台汇总，回写前核对弹窗、请求和安装路径。实时会话按 ID 排除已有快照，再叠加本次时长。`play/history.rs` 用本地日期和整点起始时间分日，周一换周 |
+| 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
 | SDK | 分别检查两个仓库，在 SDK 目录跑 `cargo test --locked` 和 `cargo test --locked --no-default-features --features uigf`。发布时先提供匹配的 SDK 版本 |
 
-数据库版本 2 以安装目录为下载任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql` 只用于识别原有表结构，修改当前表时保留此文件。
+`info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
+
+首页的 `info.plugin_update` 仅在本地与正式版相同时检查，插件接口异常不影响本体版本。`plugininfo` 只读检查，返回待更新列表、总量和 `plugin_target`。`plugin` 启动和续传时重算游戏版本与插件清单摘要，不依赖游戏补丁、语音和预下载接口。`crates/installer/src/packages/plugins.rs` 复用官方附加包下载、解压和文件校验，暂存目录通过验证后才替换文件。独立更新遇到写入失败或暂停时撤回已替换的文件，无法还原时保留原件并提示路径。安装器忽略插件命令和 DXSETUP。新增下载操作时要同时核对两端的查询判断、任务恢复、备份校验与首页入口。
+
+账号选择在 `ui/game_settings/options.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。游戏登录仍须校验主程序和渠道。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
+
+数据库版本 4 增加 `plugin` 操作，保留版本 3 的 `repair` 操作和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql`、`v2_downloads.sql` 和 `v3_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
+
+### 桌面入口和程序更新
+
+- `--launch` 只接受一个非零的 32 个十六进制字符组成的安装标识。它保存在每份安装的加密启动设置中，重置偏好时保留，移除安装时清除。后台匹配游戏库后，启动线程再次核对标识及正在运行的程序路径。路径导入与启动请求分开处理。
+- `session.lock` 仍是独占依据。已占用时，根据规范化数据目录的摘要查找同一桌面的主窗口。`WM_COPYDATA` 只传固定长度的标识，零值用于唤醒。接收端通过异步队列交给 GPUI，发送超时不重试。
+- 启动器检查复用 WinHTTP，请求 GitHub Releases 的 `latest` 接口。`semver` 比较正式版优先级，忽略构建元数据，发行页地址只使用项目固定前缀和已解析标签。`settings.json` 的 `skip_update_check` 控制启动时自动检查，手动检查同样受离线设置限制。
+
+### 多任务共享下载额度
+
+下载设置保存在 `settings.json` 的 `downloads` 下。`limit_kib` 表示所有任务合计的 KiB/s，0 表示不限速。`threads` 为每个任务的工作线程数，0 表示自动，手动设置优先于环境变量。`day_start` 单独存储本地日界线小时。
+
+首行任务增加 `threads` 和 `metered`，默认分别为 0 和 false。由主程序启动的实际传输开启 `metered`，后台探测与清单查询不申请额度。安装器仍接受独立发出的旧格式请求。两端应配套发布。
+
+- `installer/src/bandwidth.rs` 让每个进程的所有线程共用余额，余额用完后通过标准输出发送 `{"kind":"budget"}`。每个进程最多有一个未决请求。
+- `app/src/download/bandwidth.rs` 让各任务按申请顺序共用同一时间表，通过标准输入返回字节额度，例如 `{"grant":65536}`，单次最多 512 KiB。限速时每次以约 20 毫秒的传输量为上限。校验、解压或暂停时停止申请，其他任务可使用空出的额度。修改限速会唤醒等待中的线程，已经发出的余额仍可使用。
+- `installer/src/network.rs` 按实际接收的数据消耗额度，续传偏移不重复计费。`pause` 或控制管道断开会中断传输。任务记录保留原有格式，恢复时使用最新的线程设置。
 
 ## 本地验证
 
@@ -95,12 +131,18 @@ cargo build --workspace --release --locked
 | 目的 | 命令或脚本 |
 | --- | --- |
 | 模拟登录、历史页倒计时、增量同步、换号、续期和取消 | `python scripts/sync_test.py`，会在 `target` 中编译独立副本，用模拟响应替换在线请求 |
+| 快捷方式与版本检查 | `python scripts/launcher_test.py` 用隔离的模拟安装验证启动、转交、唤醒、下载冲突、失效链接和防重复。加 `--probe` 编译临时副本，在临时桌面生成真实链接，模拟发行页查询和跳转，验证离线与自动检查开关 |
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入和备份。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
-| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传和完成入库 |
+| 游玩统计 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、同名安装隔离、下载设置输入和保存 |
+| 多任务限速 | `python scripts/download_limit_test.py` 用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。不会获取真实游戏资源 |
+| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传 |
 | 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传 |
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
-| 过往游戏资源 | `python scripts/resources_test.py`，离线操作临时目录内的模拟动画。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
+| 过往游戏资源 | `python scripts/resources_test.py`，离线操作临时目录内的模拟动画。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
+| 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
+| 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时、托盘恢复和菜单退出，不改真实游戏设置 |
 | 启动与计时 | `python scripts/launch_test.py`，使用临时编译的测试进程。加 `--pulls 50000` 可测量大记录库下点击启动后 600 毫秒内的最大窗口消息延迟 |
+| 按安装选择账号 | `python scripts/install_account_test.py` 用两份同名游戏和两个模拟账号核对独立绑定、重启恢复、取消绑定和账号文件隔离 |
 | 账号与记录隔离 | `scripts/profile_test.py`、`scripts/gacha_scope_test.py` |
 | 战绩窗口 | `cargo test --locked -p ninix -- --ignored login::tests::empty_webview login::records::tests::inprivate_records login::bridge::tests::login_click --test-threads=1`，联网检查三款游戏访客页是否显示登录或绑定提示，并用独立的本地会话检查登录、角色信息和授权范围 |
 | 战绩设备注册 | 运行 `cargo test --locked -p ninix -- --ignored login::device::tests::profile_registers_with_official_service`，用临时配置向米游社注册，不读取本机账号 |
