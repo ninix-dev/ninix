@@ -8,6 +8,7 @@ use ninix_records::*;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 mod api;
+mod checkin;
 mod chronicle;
 mod portraits;
 mod profile;
@@ -22,6 +23,10 @@ pub(crate) use profile::ProfileEvent;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
+    CheckIn,
+    RefreshCheckIn,
+    SignToday,
+    OfficialCheckIn,
     Chronicle,
     TogglePane,
     Daily,
@@ -72,6 +77,7 @@ pub(crate) struct Battle {
     official: Option<Arc<crate::login::WindowSignal>>,
     warm: Option<crate::login::WarmWindow>,
     panel: bool,
+    checkin: Option<checkin::Panel>,
     daily: bool,
     more_role: Option<usize>,
     game: Option<GameId>,
@@ -114,6 +120,7 @@ impl Battle {
     pub(crate) fn clear_panel(&mut self) {
         self.dismiss_flyouts();
         self.panel = false;
+        self.checkin = None;
         self.error = None;
         self.recovery = Recovery::None;
     }
@@ -185,6 +192,7 @@ impl Battle {
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        self.checkin = None;
         self.recovery = Recovery::None;
         self.multi = false;
         self.detail = false;
@@ -300,6 +308,10 @@ impl Ninix {
     pub(crate) fn battle_event(&mut self, event: Event, cx: &mut Cx) -> Result<()> {
         let b = &mut self.battle;
         match event {
+            Event::CheckIn | Event::RefreshCheckIn | Event::SignToday | Event::OfficialCheckIn => {
+                self.checkin_event(event, cx);
+                return Ok(());
+            }
             Event::TogglePane => {
                 b.dismiss_flyouts();
                 return self.media.toggle_records_pane(&self.lib.dir);
@@ -375,7 +387,12 @@ impl Ninix {
             }
             Event::Role(i) => {
                 b.remember_role(&self.lib.dir, i)?;
+                let checkin = b.checkin.is_some();
                 b.select_role(i);
+                if checkin {
+                    self.checkin_event(Event::CheckIn, cx);
+                    return Ok(());
+                }
             }
             Event::SelectTab(tab) => {
                 if b.panel && b.query.tab == tab && !b.picking {
@@ -591,6 +608,10 @@ impl Ninix {
                             Some(Ok(roles)) => {
                                 if let Err(e) = b.replace_roles(&app.lib.dir, game, roles, cx) {
                                     b.error = Some(e.to_string());
+                                } else if b.checkin.take().is_some() {
+                                    app.checkin_event(Event::CheckIn, cx);
+                                    cx.notify();
+                                    return;
                                 }
                             }
                             Some(Err(e)) => b.record_error(&e),

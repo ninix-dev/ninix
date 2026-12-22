@@ -1,4 +1,4 @@
-//! 战绩中的公开角色缩略图。窗口按 URL 共用纹理，后台只缓存解码成功的图片。
+//! 战绩角色和签到奖励的公开缩略图。窗口按 URL 共用纹理，后台只缓存解码成功的图片。
 use super::super::*;
 use crate::art;
 use gpui::{App, Asset, RenderImage, canvas};
@@ -132,7 +132,21 @@ pub(super) fn face(
     url: Option<String>,
     online: bool,
 ) -> impl IntoElement {
+    thumbnail(root, Some((game, name)), url, online)
+}
+
+pub(super) fn reward(root: Arc<Path>, url: String) -> impl IntoElement {
+    thumbnail(root, None, Some(url), true)
+}
+
+fn thumbnail(
+    root: Arc<Path>,
+    character: Option<(GameId, String)>,
+    url: Option<String>,
+    online: bool,
+) -> impl IntoElement {
     let direct = url.map(|url| (root.clone(), url, online));
+    let reward = character.is_none();
     canvas(
         move |bounds, window, cx| {
             if !bounds.intersects(&window.content_mask().bounds) {
@@ -144,21 +158,33 @@ pub(super) fn face(
                     state => return state,
                 }
             }
-            if !online || game == GameId::Zenless || name.starts_with('#') {
-                return Poll::Ready(None);
-            }
-            let Some(catalog) = std::task::ready!(asset::<Catalog, _>(&game, window, cx)) else {
+            let Some((game, name)) = &character else {
                 return Poll::Ready(None);
             };
-            let Some(url) = catalog.get(&name) else {
+            if !online || *game == GameId::Zenless || name.starts_with('#') {
+                return Poll::Ready(None);
+            }
+            let Some(catalog) = std::task::ready!(asset::<Catalog, _>(game, window, cx)) else {
+                return Poll::Ready(None);
+            };
+            let Some(url) = catalog.get(name) else {
                 return Poll::Ready(None);
             };
             asset::<Face, _>(&(root.clone(), url.clone(), online), window, cx)
         },
-        |bounds, state, window, cx| match state {
+        move |bounds, state, window, cx| match state {
             Poll::Ready(Some(image)) => {
-                let rect = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-                window.paint_quad(gpui::fill(bounds, rgb(colors().selection)).corner_radii(px(6.)));
+                let fit = if reward {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                };
+                let rect = fit.get_bounds(bounds, image.size(0));
+                if !reward {
+                    window.paint_quad(
+                        gpui::fill(bounds, rgb(colors().selection)).corner_radii(px(6.)),
+                    );
+                }
                 let _ = window.paint_image(bounds, rect, px(6.).into(), image, 0, false);
             }
             Poll::Pending => {

@@ -373,6 +373,15 @@ impl Ninix {
                 narrow,
             ));
         }
+        items = items.child(nav(
+            cx,
+            Event::CheckIn,
+            "签到福利",
+            "check",
+            colors().success,
+            b.checkin.is_some(),
+            narrow,
+        ));
         let sidebar = glass()
             .w(px(side))
             .h_full()
@@ -387,7 +396,9 @@ impl Ninix {
             .h(px(height))
             .items_start()
             .child(sidebar);
-        if b.panel {
+        if let Some(panel) = &b.checkin {
+            area = area.child(panel.view(self, cx, height));
+        } else if b.panel {
             area = area.child(b.record_content(
                 cx,
                 width - side,
@@ -413,7 +424,7 @@ impl Ninix {
             } else {
                 (
                     format!("{} · 米游社", game.title()),
-                    "登录后可查看角色战绩、月报和挑战记录。",
+                    "登录后可签到，查看角色战绩、月报和挑战记录。",
                     Event::ToggleRoles,
                     "登录米游社",
                 )

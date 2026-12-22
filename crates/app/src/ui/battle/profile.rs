@@ -240,6 +240,9 @@ impl Battle {
     }
 
     pub(crate) fn cancel_pending(&mut self) {
+        if let Some(panel) = &mut self.checkin {
+            panel.cancel();
+        }
         self.warm = None;
         self.close_records();
         self.generation = self.generation.wrapping_add(1);
@@ -562,6 +565,7 @@ impl Ninix {
         }
         let active = (self.page == Page::Battle && self.battle.panel && !self.battle.is_backup())
             .then_some(self.battle.query.tab);
+        let checkin = self.page == Page::Battle && self.battle.checkin.is_some();
         self.battle.reset(cx);
         self.battle.resume_account();
         if let Some(tab) = active {
@@ -573,6 +577,9 @@ impl Ninix {
         self.battle.close_profile();
         self.ledger = Default::default();
         self.profile_avatar(cx);
+        if checkin && self.battle.session.is_some() {
+            self.checkin_event(super::Event::CheckIn, cx);
+        }
         if self.page == Page::Home {
             self.battle_enter(cx);
         }

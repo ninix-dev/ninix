@@ -69,6 +69,11 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
         json!({"retcode":0,"data":{"data":[{"has_data":true,
             "stat":{"difficulty_id":4,"max_round_id":8,"medal_num":8,"coin_num":1335},
             "detail":{"rounds_data":[{"round_id":1,"avatars":team},{"round_id":2,"avatars":team}]}}]}})
+    } else if url.as_str() == "https://webstatic.mihoyo.com/upload/event/reward.png" {
+        anyhow::ensure!(headers.is_empty());
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(64,64,image::Rgba([250,207,77,255])).write_to(&mut out,image::ImageFormat::Png)?;
+        return Ok(out.into_inner());
     } else if url.as_str() == "https://act-webstatic.mihoyo.com/test.png" {
         anyhow::ensure!(headers.is_empty());
         if std::fs::File::create_new(base.join("avatar-fetched")).is_err() {
@@ -121,6 +126,40 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
 '''
 
 
+CHECKIN = r'''
+fn send(req: Request<'_>) -> io::Result<Vec<u8>> {
+    use serde_json::json;
+    let base = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
+    let log = base.join("checkin-requests");
+    let mut trace = std::fs::read_to_string(&log).unwrap_or_default();
+    let auth = req.headers.iter().find(|(k,_)| k.eq_ignore_ascii_case("cookie"));
+    let data = if req.path.starts_with("/event/luna/home?") {
+        assert!(auth.is_none() && req.body.is_none());
+        trace.push('C');
+        let awards = (1..=31).map(|day| json!({"name":"模拟物品","cnt":day*10,
+            "icon":"https://webstatic.mihoyo.com/upload/event/reward.png"})).collect::<Vec<_>>();
+        json!({"month":today().month(),"awards":awards})
+    } else {
+        assert!(auth.unwrap().1.contains("cookie_token_v2=fixture"));
+        if let Some(body) = req.body {
+            assert_eq!(req.path,"/event/luna/sign");
+            let payload:serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert!(payload["uid"]=="100000001" && payload["region"]=="cn_gf01");
+            trace.push('S');
+            json!({"is_risk":trace.matches('S').count()==1})
+        } else {
+            assert!(req.path.starts_with("/event/luna/info?") && req.path.ends_with("region=cn_gf01&uid=100000001"));
+            trace.push('I');
+            let signed = trace.matches('S').count() >= 2;
+            json!({"today":today().to_string(),"total_sign_day":if signed {6} else {5},"is_sign":signed})
+        }
+    };
+    std::fs::write(log, trace)?;
+    Ok(json!({"retcode":0,"data":data}).to_string().into_bytes())
+}
+'''
+
+
 def prepare(root):
     probe = copy_probe(Path.cwd(), root)
     src = probe / 'crates/app/src'
@@ -130,6 +169,7 @@ def prepare(root):
         assert text.count(old) == 1, (path, old)
         path.write_text(text.replace(old, new), encoding='utf8')
     patch(src/'net.rs', 'pub(crate) fn get(raw:', REPLY+'\n#[allow(dead_code)]\nfn disabled_get(raw:')
+    patch(src/'ui/battle/checkin.rs', 'fn send(req:', CHECKIN+'\n#[allow(dead_code)]\nfn disabled_send(req:')
     patch(src/'media.rs', 'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) {',
           'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) { if std::env::var_os("NINIX_DATA_DIR").is_some() {return;}')
     patch(src/'login.rs', 'std::fs::create_dir_all(dir)?;',
@@ -356,6 +396,9 @@ def exercise(root):
         capture(hwnd).save(profile/'screens'/(name+'.png'))
     print('Testing isolated responses at',profile,flush=True)
     a,b = '100000001','200000002'
+    thumbnails = profile/'cache/record-avatars'
+    rewards = set()
+
     def check_team(hwnd, name):
         # 两幕中的四个位置共用一张测试图，不应重复下载或只显示首字。
         team = capture(hwnd)
@@ -365,7 +408,9 @@ def exercise(root):
                 r,g,b = team.getpixel((x,y))
                 assert r < 45 and g > 205 and 175 < b < 205, (name,x,y,r,g,b)
         assert (profile/'avatar-fetched').exists() and not (profile/'avatar-refetched').exists()
-        assert len(list((profile/'cache/record-avatars').glob('*.png'))) == 1
+        # 战绩缩略图和签到图标共用目录。保留奖励缓存，只应新增一张角色图。
+        cached = set(thumbnails.glob('*.png'))
+        assert rewards.issubset(cached) and len(cached - rewards) == 1
 
     def initial(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'profile'),'login')
@@ -432,6 +477,23 @@ def exercise(root):
         # 登录和重新启动时各取一次便笺，手动刷新一次，切回首页沿用缓存。
         assert (profile/'device-registered').exists() and notes.read_text() == '3'
         assert not (profile/'abyss-restricted').exists()
+        # I 为状态查询，C 为公开日历，S 为模拟提交。首次遇到验证，刷新后由用户再次点击。
+        trace = profile / 'checkin-requests'
+        assert not trace.exists()
+        step(hwnd,220,369,'checkin-calendar',.7)
+        assert trace.read_text() == 'IC'
+        rewards.update(thumbnails.glob('*.png'))
+        assert len(rewards) == 1
+        assert capture(hwnd).getpixel((427,270))[:3] == (250,207,77)
+        step(hwnd,1190,153,'checkin-verify')
+        step(hwnd,1190,153,'checkin-blocked')
+        assert trace.read_text() == 'ICIS'
+        step(hwnd,1228,102,'checkin-refresh')
+        assert trace.read_text() == 'ICISIC'
+        step(hwnd,1190,153,'checkin-signed')
+        step(hwnd,1190,153,'checkin-no-repeat')
+        assert trace.read_text() == 'ICISICISI' and session.read_bytes() == before
+        assert not (profile/'records-opened').exists()
         step(hwnd,220,241,'abyss-restricted',.6)
         assert (profile/'device-on-record').exists() and (profile/'device-registered').exists()
         assert (profile/'abyss-restricted').exists() and not (profile/'records-opened').exists()

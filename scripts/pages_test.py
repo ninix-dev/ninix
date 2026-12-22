@@ -124,7 +124,8 @@ def main():
 
     session('demo', ['@album','delay=0.9','album','148,182','delay=0.8','preview',
                      '@gacha','wishes','1190,82','detail','@battle','welcome',
-                     '126,96','collapsed','114,96','expanded','212,242','native-abyss','@ledger','ledger',
+                     '126,96','collapsed','114,96','expanded','212,369','offline-checkin',
+                     '212,242','native-abyss','@ledger','ledger',
                      '@odes','odes-empty','@menu','menu','114,122','tools','@menu','114,84','library',
                      '@menu','114,160','media',
                      '@settings','delay=.4','settings'])
@@ -132,6 +133,9 @@ def main():
     assert not (profile/'cache/webview2/records').exists()
     assert json.loads((storage.data(profile) / 'settings.json').read_text('utf8'))['records_collapsed'] is False
     changed('welcome','collapsed',box=(100,68,332,480))
+    changed('expanded','offline-checkin',box=(93,350,332,387))
+    changed('expanded','offline-checkin',box=(650,260,980,460))
+    assert not (profile/'cache/record-avatars').exists()
     # 离线时右侧只有离线标记和空状态，分别检查选中项与内容区。
     changed('expanded','native-abyss',box=(93,222,332,260))
     changed('expanded','native-abyss',box=(780,260,942,400))
