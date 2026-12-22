@@ -38,6 +38,24 @@ pub fn path_key(path: &Path) -> PathBuf {
 }
 
 impl Database {
+    /// 返回这份安装的游玩明细。未正常结束的会话只使用最后保存的秒数。
+    pub fn play_sessions(&self, path: &Path) -> Result<Vec<PlaySession>> {
+        let db = self.lock()?;
+        let mut query = db.prepare(
+            "SELECT id,started_at,seconds,finished FROM play_sessions WHERE path_key=?1 ORDER BY started_at",
+        )?;
+        let rows = query.query_map([text(&path_key(path))?], |r| {
+            Ok(PlaySession {
+                id: r.get(0)?,
+                path: path.to_owned(),
+                started_at: r.get(1)?,
+                seconds: r.get::<_, i64>(2)?.max(0) as u64,
+                finished: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn library(&self) -> Result<LibraryState> {
         let db = self.lock()?;
         let (selected, wallpaper) = db.query_row(
@@ -67,6 +85,45 @@ impl Database {
             selected: selected.try_into()?,
             wallpaper,
         })
+    }
+
+    /// 只更换一份安装的路径，在同一事务内保留排序、时长和每次游玩明细。
+    pub fn relocate_game(&self, old: &Path, new: &Path, cover: Option<&Path>) -> Result<()> {
+        let from = path_key(old);
+        let to = path_key(new);
+        ensure!(
+            old.is_absolute() && new.is_absolute() && from != to,
+            "请选择不同的游戏路径"
+        );
+        let mut db = self.lock()?;
+        let tx = db.transaction()?;
+        for row in tx
+            .prepare("SELECT path FROM download_tasks")?
+            .query_map([], |r| r.get::<_, String>(0))?
+        {
+            let root = path_key(Path::new(&row?));
+            for dir in [from.parent(), to.parent()].into_iter().flatten() {
+                ensure!(
+                    !dir.starts_with(&root) && !root.starts_with(dir),
+                    "安装目录有未完成的下载任务，请先完成或移除任务"
+                );
+            }
+        }
+        let (from, to) = (text(&from)?, text(&to)?);
+        // 先创建新父行，避免删除旧父行时级联清除会话。
+        let inserted = tx.execute(
+            "INSERT INTO games(path_key,path,name,position,cover,seconds,last_played)
+             SELECT ?1,?2,name,position,?3,seconds,last_played FROM games WHERE path_key=?4 AND path=?5",
+            params![to,text(new)?,cover.map(text).transpose()?,from,text(old)?],
+        )?;
+        ensure!(inserted == 1, "游戏路径已变化，请重新选择");
+        tx.execute(
+            "UPDATE play_sessions SET path_key=?1 WHERE path_key=?2",
+            params![to, from],
+        )?;
+        tx.execute("DELETE FROM games WHERE path_key=?1", [from])?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_library(

@@ -25,7 +25,7 @@ pub struct Progress {
 }
 
 // 从新库的建表语句创建任务表，避免迁移后的结构与备份校验的参考结构不一致。
-pub(super) fn migrate_v1(conn: &mut Connection) -> Result<()> {
+pub(super) fn migrate_downloads(conn: &mut Connection) -> Result<()> {
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(super::SCHEMA)?;
     let ddl: String = reference.query_row(
@@ -36,17 +36,23 @@ pub(super) fn migrate_v1(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute_batch("ALTER TABLE download_tasks RENAME TO legacy_download;")?;
     tx.execute_batch(&ddl)?;
-    let path: Option<String> = tx
-        .query_row("SELECT path FROM legacy_download", [], |r| r.get(0))
-        .optional()?;
-    if let Some(path) = path {
-        tx.execute(
+    if super::identity(&tx)?.1 >= 2 {
+        tx.execute_batch("INSERT INTO download_tasks SELECT * FROM legacy_download;")?;
+    } else {
+        let path: Option<String> = tx
+            .query_row("SELECT path FROM legacy_download", [], |r| r.get(0))
+            .optional()?;
+        if let Some(path) = path {
+            tx.execute(
             "INSERT INTO download_tasks
              SELECT ?1,game,global,audio,path,fresh,op,target,step,percent,finished,total FROM legacy_download",
             [key(Path::new(&path))?],
         )?;
+        }
     }
-    tx.execute_batch("DROP TABLE legacy_download; PRAGMA user_version=2;")?;
+    tx.execute_batch("DROP TABLE legacy_download;")?;
+    tx.pragma_update(None, "user_version", super::VERSION)?;
+
     tx.commit()?;
     Ok(())
 }

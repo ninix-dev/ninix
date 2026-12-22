@@ -21,7 +21,7 @@ pub use tasks::{Download, Progress};
 
 pub const FILE_NAME: &str = "ninix.db";
 const SCHEMA: &str = include_str!("schema.sql");
-const VERSION: i32 = 2;
+const VERSION: i32 = 4;
 const APP_ID: i32 = 0x4e494e58;
 
 #[derive(Clone)]
@@ -46,13 +46,13 @@ impl Database {
             tx.commit()?;
         } else {
             check_version(id, version)?;
-            if version == 1 {
+            if version < VERSION {
                 validate_backup(&conn)?;
                 // 先独立保存包含 WAL 提交的旧库，备份成功后才开始结构迁移。
                 let backups = dir.join("backups");
                 fs::create_dir_all(&backups)?;
                 let copy = tempfile::Builder::new()
-                    .prefix("before-v2-")
+                    .prefix("before-v4-")
                     .suffix(".db")
                     .tempfile_in(backups)?;
                 {
@@ -62,7 +62,7 @@ impl Database {
                     validate_backup(&dest)?;
                 }
                 copy.keep()?;
-                tasks::migrate_v1(&mut conn)?;
+                tasks::migrate_downloads(&mut conn)?;
             }
         }
         check(&conn, "quick_check")
@@ -102,10 +102,10 @@ impl Database {
         source.execute_batch("PRAGMA trusted_schema=OFF; BEGIN;")?;
         validate_backup(&source)?;
         // 旧备份先在临时库升级，既不修改源文件，也不拿未升级的数据覆盖当前库。
-        let upgraded = if identity(&source)?.1 == 1 {
+        let upgraded = if identity(&source)?.1 < VERSION {
             let mut temp = Connection::open("")?;
             copy_database(&source, &mut temp)?;
-            tasks::migrate_v1(&mut temp)?;
+            tasks::migrate_downloads(&mut temp)?;
             validate_backup(&temp)?;
             Some(temp)
         } else {
@@ -127,7 +127,7 @@ fn identity(conn: &Connection) -> Result<(i32, i32)> {
 fn check_version(id: i32, version: i32) -> Result<()> {
     ensure!(id == APP_ID, "不是 Ninix 数据库，已保留原文件");
     ensure!(
-        matches!(version, 1 | VERSION),
+        (1..=VERSION).contains(&version),
         "不支持数据库版本 {version}，当前支持版本 1 至 {VERSION}。已保留原文件"
     );
     Ok(())
@@ -144,9 +144,14 @@ fn validate_backup(conn: &Connection) -> Result<()> {
     check_version(id, version)?;
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(SCHEMA)?;
-    if version == 1 {
+    if version < VERSION {
         reference.execute_batch("DROP TABLE download_tasks;")?;
-        reference.execute_batch(include_str!("v1_downloads.sql"))?;
+        reference.execute_batch(match version {
+            1 => include_str!("v1_downloads.sql"),
+            2 => include_str!("v2_downloads.sql"),
+            3 => include_str!("v3_downloads.sql"),
+            _ => anyhow::bail!("无法识别下载任务表"),
+        })?;
     }
     let schema = |db: &Connection| -> rusqlite::Result<Vec<String>> {
         db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")?

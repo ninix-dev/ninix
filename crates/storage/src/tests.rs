@@ -142,6 +142,11 @@ fn timing_only_updates_one_game_and_session() -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     assert_eq!((count, elapsed), (1, 20));
+    assert!(db.play_sessions(&state.games[0].path)?.is_empty());
+    let history = db.play_sessions(&row.path)?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].seconds, 20);
+    assert!(history[0].finished);
     Ok(())
 }
 
@@ -216,5 +221,124 @@ fn upgrade_and_restore_v1_preserve_the_paused_task() -> Result<()> {
     db.restore(&copy, &root.join("safe.db"))?;
     assert_eq!(db.downloads()?, before);
     db.backup(&root.join("v2.db"))?;
+    Ok(())
+}
+
+#[test]
+fn v2_restore_keeps_multiple_tasks_and_adds_repair() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let old = Connection::open(root.join(FILE_NAME))?;
+    old.execute_batch(SCHEMA)?;
+    old.execute_batch("DROP TABLE download_tasks; PRAGMA user_version=2;")?;
+    old.execute_batch(include_str!("v2_downloads.sql"))?;
+    for name in ["cn", "global"] {
+        let path = root.join(name);
+        old.execute("INSERT INTO download_tasks VALUES(?1,'star_rail',?2,1,?3,0,'pre','4.8.0','Downloading',0.5,12,24)", rusqlite::params![text(&path_key(&path))?, name=="global",text(&path)?])?;
+    }
+    drop(old);
+    let db = Database::open(root)?;
+    let copy = root.join("backups").read_dir()?.next().unwrap()?.path();
+    let before = db.downloads()?;
+    assert_eq!(before.len(), 2);
+    let mut repair = db.downloads()?.remove(0).0;
+    repair.op = "repair".into();
+    db.save_download(&repair)?;
+    assert_eq!(db.downloads()?[0], (repair, None));
+    let backup = root.join("with-repair.db");
+    db.restore(&copy, &backup)?;
+    assert_eq!(db.downloads()?, before);
+    db.restore(&backup, &root.join("safe.db"))?;
+    assert_eq!(db.downloads()?[0].0.op, "repair");
+    Ok(())
+}
+
+#[test]
+fn relocate_is_atomic_and_preserves_sessions_and_selection() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let db = Database::open(root)?;
+    let state = LibraryState {
+        games: ["A", "B"]
+            .into_iter()
+            .map(|name| Game {
+                name: "原神".into(),
+                path: root.join(name).join("YuanShen.exe"),
+                seconds: 32,
+                last_played: Some("2026-11-01 12:10".into()),
+                ..Default::default()
+            })
+            .collect(),
+        selected: 1,
+        wallpaper: None,
+    };
+    let old = &state.games[1].path;
+    let new = root.join("C").join("YuanShen.exe");
+    let sessions = [("a", 0), ("b", 1), ("c", 1)].map(|(id, index)| PlaySession {
+        id: id.into(),
+        path: state.games[index].path.clone(),
+        started_at: "2026-11-01 12:10".into(),
+        seconds: 16,
+        finished: true,
+    });
+    db.save_library(&LibraryState::default(), &state, &sessions)?;
+    assert!(db.relocate_game(old, &state.games[0].path, None).is_err());
+    db.lock()?.execute_batch(
+        "CREATE TRIGGER reject_change BEFORE DELETE ON games BEGIN SELECT RAISE(ABORT,'test'); END",
+    )?;
+    assert!(db.relocate_game(old, &new, None).is_err());
+    assert_eq!(db.library()?.games, state.games);
+    let times = |p: &Path| -> Result<i64> {
+        Ok(db.lock()?.query_row(
+            "SELECT coalesce(sum(seconds),0) FROM play_sessions WHERE path_key=?1",
+            [text(&path_key(p))?],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(times(old)?, 32);
+    db.lock()?.execute_batch("DROP TRIGGER reject_change")?;
+    let cover = root.join("art.png");
+    db.relocate_game(old, &new, Some(&cover))?;
+    let now = db.library()?;
+    assert_eq!(now.selected, 1);
+    assert_eq!(now.games[1].path, new);
+    assert_eq!(now.games[1].seconds, 32);
+    assert_eq!(now.games[1].last_played, state.games[1].last_played);
+    assert_eq!(now.games[1].cover.as_ref(), Some(&cover));
+    assert_eq!(times(old)?, 0);
+    assert_eq!(times(&new)?, 32);
+    assert_eq!(times(&state.games[0].path)?, 16);
+    Ok(())
+}
+
+#[test]
+fn v3_repair_and_preload_survive_plugin_upgrade_and_restore() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let old = Connection::open(root.join(FILE_NAME))?;
+    old.execute_batch(SCHEMA)?;
+    old.execute_batch("DROP TABLE download_tasks; PRAGMA user_version=3;")?;
+    old.execute_batch(include_str!("v3_downloads.sql"))?;
+    for op in ["pre", "repair"] {
+        let path = root.join(op);
+        old.execute("INSERT INTO download_tasks VALUES(?1,'star_rail',0,1,?2,0,?3,'4.8.0','Downloading',0.5,12,24)", rusqlite::params![text(&path_key(&path))?,text(&path)?,op])?;
+    }
+    drop(old);
+    let db = Database::open(root)?;
+    let copy = root.join("backups").read_dir()?.next().unwrap()?.path();
+    let before = db.downloads()?;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[1].0.op, "repair");
+    assert_eq!(before[1].1.as_ref().unwrap().finished, 12);
+    let mut job = db.downloads()?.remove(0).0;
+    job.op = "plugin".into();
+    job.target = "1.0@fixture".into();
+    db.save_download(&job)?;
+    db.save_progress(&job.path, before[0].1.as_ref().unwrap())?;
+    db.restore(&copy, &root.join("plugins.db"))?;
+    assert_eq!(db.downloads()?, before);
+    db.restore(&root.join("plugins.db"), &root.join("safe.db"))?;
+    assert_eq!(db.downloads()?[0].0, job);
+    assert_eq!(db.downloads()?[0].1, before[0].1);
     Ok(())
 }

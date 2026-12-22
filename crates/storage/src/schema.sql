@@ -1,5 +1,5 @@
 PRAGMA application_id = 0x4e494e58;
-PRAGMA user_version = 2;
+PRAGMA user_version = 4;
 
 CREATE TABLE games (
     path_key TEXT PRIMARY KEY,
@@ -85,7 +85,7 @@ CREATE TABLE download_tasks (
     audio INTEGER NOT NULL,
     path TEXT NOT NULL,
     fresh INTEGER NOT NULL,
-    op TEXT NOT NULL CHECK (op IN ('install','update','pre','hot')),
+    op TEXT NOT NULL CHECK (op IN ('install','update','pre','hot','repair','plugin')),
     target TEXT NOT NULL,
     step TEXT,
     percent REAL,
