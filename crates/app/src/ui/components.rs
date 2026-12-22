@@ -116,12 +116,13 @@ pub(super) fn meter(id: impl Into<gpui::ElementId>, part: usize, total: usize, c
         ))
 }
 
-pub(super) fn block(label: &str, value: impl Into<String>, color: u32) -> Div {
+pub(super) fn block(label: &str, value: String, color: u32, size: f32) -> Div {
     col()
         .flex_1()
-        .gap(px(3.))
-        .child(text(label, 13., colors().subtle_text()))
-        .child(num(value, 29., color))
+        .min_w_0()
+        .gap(px(2.))
+        .child(text(label, 12., colors().subtle_text()).whitespace_nowrap())
+        .child(num(value, size, color).truncate())
 }
 
 pub(super) fn title(name: &str, desc: impl Into<String>) -> Div {

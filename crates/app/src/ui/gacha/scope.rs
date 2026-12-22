@@ -103,7 +103,7 @@ impl Ninix {
 
     pub(crate) fn gacha_analysis(&self) -> Option<&AccountAnalysis> {
         let account = self.gacha_account()?;
-        if !self.gacha_view.loaded.contains(&account.id) {
+        if !self.gacha_view.histories.contains_key(&account.id) {
             return None;
         }
         self.stats
@@ -125,19 +125,19 @@ impl Ninix {
             }
             self.gacha_view.loading = None;
             self.gacha_view.game = Some(game);
-            self.gacha_view.details = false;
+            self.gacha_view.comparing = false;
             self.gacha_view.accounts_open = false;
             self.gacha_view.columns.set_offset(Default::default());
+            self.gacha_view.pools.set_offset(Default::default());
             self.account = index;
             self.pool = 0;
-            self.history = 0;
         }
     }
 
     fn load_selected_pulls(&mut self, refresh: bool, cx: &mut Cx) {
         self.gacha_view.loading = None;
         if let Some(a) = self.lib.data.accounts.get(self.account)
-            && !self.gacha_view.loaded.contains(&a.id)
+            && !self.gacha_view.histories.contains_key(&a.id)
         {
             let mut account = a.clone();
             let db = self.lib.db.clone();
@@ -146,7 +146,8 @@ impl Ninix {
             let work = cx.background_spawn(async move {
                 account.records = db.pulls(&account.id)?;
                 let stats = analysis::analyze_account(&account);
-                Ok::<_, anyhow::Error>((account, stats))
+                let histories = super::timeline::timelines(&account, &stats.pools);
+                Ok::<_, anyhow::Error>((account, stats, histories))
             });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
@@ -156,8 +157,10 @@ impl Ninix {
                     }
                     app.gacha_view.loading = None;
                     match result {
-                        Ok((account, stats)) => {
-                            app.gacha_view.loaded.insert(account.id.clone());
+                        Ok((account, stats, histories)) => {
+                            app.gacha_view
+                                .histories
+                                .insert(account.id.clone(), histories);
                             app.lib.data.accounts[app.account] = account;
                             app.stats[app.account] = stats;
                             app.gacha_art(cx);

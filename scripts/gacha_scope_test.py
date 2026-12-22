@@ -68,8 +68,7 @@ def main():
     assert selected['uids']['star_rail'] == '100000001', selected
     assert 'zenless' not in selected['uids']
     run(SimpleNamespace(**opts, open=[], steps=['@gacha', lambda _,hwnd: shot(hwnd,'restart')]))
-    def difference(a, b):
-        box = (84,58,1232,558)
+    def difference(a, b, box=(84,58,1232,558)):
         return max(ImageStat.Stat(ImageChops.difference(frames[a].crop(box),frames[b].crop(box))).mean)
     assert difference('first', 'second') > .35
     assert difference('rail', 'empty') > 1
@@ -93,6 +92,29 @@ def main():
                                                 '220,136',lambda _,h: shot(h,'manual-rail')]))
     state = json.loads((storage.data(root) / 'gacha-selection.json').read_text('utf8'))
     assert state['manual_game'] == 'star_rail' and state['uids'] == selected['uids'], state
+
+    # 当前星铁账号补齐六个卡池。首池缺少一条稀有度，小窗口应能筛出这条记录并翻到后续卡池。
+    extra = draws('100000001', '11', 6, '测试物品')
+    for i, (record, pool) in enumerate(zip(extra['list'], ('11', '12', '1', '2', '21', '22'))):
+        record.update(id=str(30 + i), gacha_type=pool, name=f'测试物品 {i + 1}')
+    del extra['list'][0]['rank_type']
+    pools = root / 'pools.json'
+    pools.write_text(json.dumps(dict(hkrpg=[extra])))
+
+    def compare(_, hwnd):
+        shot(hwnd, 'six-pools')
+        for x, y, name in [(882, 243, 'unknown'), (875, 90, 'compare'),
+                           (251, 90, 'next'), (215, 90, 'previous'), (180, 190, 'returned')]:
+            click(hwnd, x, y)
+            shot(hwnd, name)
+
+    run(SimpleNamespace(**opts, open=[str(pools)], steps=[compare]))
+    records = (627, 221, 922, 482)
+    assert difference('six-pools', 'unknown', records) > 1
+    assert difference('compare', 'next', (110, 170, 368, 485)) > 1
+    assert difference('compare', 'previous', (110, 170, 920, 485)) < .35
+    assert difference('unknown', 'returned', records) < .35
+    assert json.loads((storage.data(root) / 'gacha-selection.json').read_text('utf8')) == state
     print('Three games, two UIDs, overlapping record IDs, empty game and independent restoration passed')
 
 

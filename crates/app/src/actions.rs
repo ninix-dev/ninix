@@ -74,9 +74,6 @@ pub(super) enum Action {
     DataDir,
     Storage(ui::storage::Event),
     Standard,
-    Account(usize),
-    Pool(usize),
-    History(usize),
     Export,
     PlanFromPool,
     Game(GameId),
@@ -259,12 +256,6 @@ impl Ninix {
             Action::Storage(event) => self.storage_event(event, cx)?,
             Action::DataDir => cx.open_with_system(&self.lib.dir),
             Action::Standard => cx.open_url("https://uigf.org"),
-            Action::Account(i) => self.gacha_select(i, cx)?,
-            Action::Pool(i) => {
-                self.pool = i;
-                self.history = 0;
-            }
-            Action::History(i) => self.history = i,
             Action::Export => self.export(cx)?,
             Action::PlanFromPool => {
                 let account = self.gacha_analysis().context("请先选择账号")?;

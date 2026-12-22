@@ -1,36 +1,34 @@
+//! 抽卡页的游戏、账号与视图切换。单池分析和卡池对比共用记录筛选与时间线。
 use super::*;
 use crate::hoyo::{self, HistoryView};
 use gpui::{ScrollHandle, Transformation, deferred, radians};
 use ninix_core::{AccountAnalysis, PoolAnalysis};
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::collections::{HashMap, HashSet};
+use timeline::{Rank, Timeline};
 
 mod cards;
+mod dashboard;
 mod icons;
 mod scope;
 mod timeline;
 pub(super) use icons::fetch_catalog;
 
-const PAGE_SIZE: usize = 8;
 const MARGIN: f32 = 24.;
 const COLUMN_GAP: f32 = 12.;
 
 #[derive(Default)]
 pub(crate) struct GachaView {
     selection: scope::Selection,
-    loaded: HashSet<String>,
     loading: Option<u64>,
     game: Option<GameId>,
-    details: bool,
+    comparing: bool,
+    pools: ScrollHandle,
     accounts_open: bool,
     columns: ScrollHandle,
-    four_star: HashSet<(usize, usize)>,
+    ranks: HashMap<(usize, usize), Rank>,
     art: icons::Artwork,
     // 合并记录会更新分析结果和记录索引，届时需一并清空时间线缓存。
-    histories: RefCell<HashMap<usize, Vec<Rc<timeline::Timeline>>>>,
+    histories: HashMap<String, Vec<Timeline>>,
 }
 
 impl GachaView {
@@ -55,18 +53,14 @@ pub(crate) enum Event {
     Authorize(bool),
     Revoke,
     Shift(f32),
-    Rank(usize, bool),
+    Rank(usize, Rank),
     Details(usize),
-    Overview,
+    Compare,
 }
 
 fn chevron(angle: f32) -> Svg {
     icon("chevron-right", 16., colors().subtle_text())
         .with_transformation(Transformation::rotate(radians(angle)))
-}
-
-fn compact(control: Stateful<Div>) -> Stateful<Div> {
-    control.h(px(32.)).px(px(11.)).rounded(px(9.))
 }
 
 fn column_width(width: f32, pools: usize) -> f32 {
@@ -75,74 +69,15 @@ fn column_width(width: f32, pools: usize) -> f32 {
     (width + COLUMN_GAP) / visible as f32 - COLUMN_GAP
 }
 
-fn average(n: Option<f64>) -> String {
-    n.map(|value| format!("{value:.1}"))
-        .unwrap_or_else(|| "—".into())
+fn average(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".into(), |n| format!("{n:.2}"))
 }
 
-fn distribution(pool: &PoolAnalysis, high: &str) -> Div {
-    let max = pool
-        .buckets
-        .iter()
-        .map(|b| b.count)
-        .max()
-        .unwrap_or(0)
-        .max(1) as f32;
-    let mut chart = row().gap(px(7.)).w_full().items_end();
-    for bucket in &pool.buckets {
-        let value = bucket.count;
-        chart = chart.child(
-            col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(5.))
-                .items_center()
-                .child(num(
-                    value.to_string(),
-                    13.,
-                    if value > 0 {
-                        colors().text
-                    } else {
-                        colors().muted
-                    },
-                ))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(3. + (value as f32 / max) * 72.))
-                        .rounded(px(9.))
-                        .bg(if value > 0 {
-                            fade(
-                                180.,
-                                tint(colors().secondary, 0xff),
-                                tint(colors().primary, 0xff),
-                            )
-                        } else {
-                            fade(
-                                180.,
-                                tint(colors().accent, 0x40),
-                                tint(colors().accent, 0x26),
-                            )
-                        }),
-                )
-                .child(text(&bucket.label, 11., colors().subtle_text()).whitespace_nowrap()),
-        );
-    }
-    panel()
-        .flex_1()
-        .min_w_0()
-        .justify_between()
-        .child(
-            row()
-                .justify_between()
-                .child(heading(
-                    "chart-column",
-                    &format!("{high}出货分布"),
-                    colors().primary,
-                ))
-                .child(subtitle(&format!("共 {} 次", pool.five_stars))),
-        )
-        .child(chart)
+fn remaining(pool: &PoolAnalysis) -> Option<usize> {
+    (pool.unknown_ranks == 0)
+        .then_some(pool.hard_pity as usize)?
+        .checked_sub(pool.current_pity)
+        .filter(|&left| left > 0)
 }
 
 impl Ninix {
@@ -165,8 +100,7 @@ impl Ninix {
             Event::Select(index) => {
                 self.gacha_view.accounts_open = false;
                 if self.account != index && index < self.stats.len() {
-                    self.act(Action::Account(index), cx)?;
-                    self.gacha_view.columns.set_offset(Default::default());
+                    self.gacha_select(index, cx)?;
                 }
             }
             Event::Shift(step) => {
@@ -175,20 +109,19 @@ impl Ninix {
                 offset.x = (offset.x - px(step)).clamp(-handle.max_offset().x, px(0.));
                 handle.set_offset(offset);
             }
-            Event::Rank(pool, four) => {
-                let key = (self.account, pool);
-                if four {
-                    self.gacha_view.four_star.insert(key);
-                } else {
-                    self.gacha_view.four_star.remove(&key);
-                }
+            Event::Rank(pool, rank) => {
+                self.gacha_view.ranks.insert((self.account, pool), rank);
             }
             Event::Details(index) => {
-                self.act(Action::Pool(index), cx)?;
-                self.gacha_view.details = true;
+                self.pool = index;
+                self.gacha_view.comparing = false;
+                self.gacha_view.pools.scroll_to_item(index);
             }
-            Event::Overview => {
-                self.gacha_view.details = false;
+            Event::Compare => {
+                if !self.gacha_analysis().is_some_and(|a| a.pools.len() > 1) {
+                    return Ok(());
+                }
+                self.gacha_view.comparing = true;
                 self.gacha_view.columns.scroll_to_item(self.pool);
             }
         }
@@ -288,12 +221,12 @@ impl Ninix {
             GameId::Zenless => "调频记录",
         };
         let mut head = row().h(px(44.)).w_full().flex_none().gap(px(8.)).child(
-            strong(name, 20., colors().text)
+            strong(name, 23., colors().text)
                 .whitespace_nowrap()
                 .flex_none(),
         );
         let step = column_width(width, pools) + COLUMN_GAP;
-        if !self.gacha_view.details && step * pools as f32 > width + COLUMN_GAP + 0.5 {
+        if self.gacha_view.comparing && step * pools as f32 > width + COLUMN_GAP + 0.5 {
             for direction in [-1., 1.] {
                 let angle = if direction < 0. {
                     std::f32::consts::PI
@@ -327,22 +260,22 @@ impl Ninix {
                         .max_w(px(255.))
                         .truncate(),
                 )
-                .child(compact(button(
+                .child(button(
                     cx,
                     Action::Wish(super::wish::Event::Cancel),
                     "x",
                     "取消",
                     false,
-                )));
+                ));
         } else {
             head = head.child(
-                compact(button(
+                button(
                     cx,
                     Action::Gacha(Event::Refresh),
                     "refresh-cw",
                     "更新记录",
-                    false,
-                ))
+                    true,
+                )
                 .tooltip(hint(
                     if hoyo::draws(game).install(&self.lib.data).is_ok() {
                         "打开游戏里的历史记录，按游戏返回的 UID 自动同步。换号后也可以在这里更新。"
@@ -352,39 +285,39 @@ impl Ninix {
                 )),
             );
         }
-        head = head.child(compact(button(
+        head = head.child(button(
             cx,
             Action::Pick(Pick::Import),
             "upload",
             "导入",
             false,
-        )));
+        ));
         if self.gacha_analysis().is_some() {
-            head = head.child(compact(button(
-                cx,
-                Action::Export,
-                "folder-open",
-                "导出",
-                false,
-            )));
+            head = head.child(button(cx, Action::Export, "download", "导出", false));
         }
         if pools > 0 {
-            let (event, glyph, label) = if self.gacha_view.details {
-                (Event::Overview, "layout-grid", "分池记录")
-            } else {
-                (
-                    Event::Details(self.pool.min(pools - 1)),
+            let switch = if self.gacha_view.comparing {
+                button(
+                    cx,
+                    Action::Gacha(Event::Details(self.pool)),
                     "chart-column",
-                    "分析详情",
+                    "单池分析",
+                    false,
+                )
+            } else {
+                button(
+                    cx,
+                    Action::Gacha(Event::Compare),
+                    "layout-grid",
+                    "卡池对比",
+                    false,
                 )
             };
-            head = head.child(compact(button(
-                cx,
-                Action::Gacha(event),
-                glyph,
-                label,
-                false,
-            )));
+            head = head.child(switch.when(pools == 1, |s| {
+                s.opacity(0.5)
+                    .cursor_default()
+                    .tooltip(hint("有多个卡池时可以并排对比"))
+            }));
         }
         head
     }
@@ -422,13 +355,13 @@ impl Ninix {
                 ));
             }
             if !installed && selected.is_some() {
-                games = games.child(space()).child(compact(button(
+                games = games.child(space()).child(button(
                     cx,
                     Action::Pick(Pick::History(history)),
                     "folder-open",
                     "选择游戏程序",
                     false,
-                )));
+                ));
             }
             body = body.child(games);
         }
@@ -446,36 +379,37 @@ impl Ninix {
                 )
             };
             return body.child(
-                col()
+                glass()
                     .flex_1()
+                    .w_full()
                     .items_center()
                     .justify_center()
                     .gap(px(14.))
                     .child(stars())
                     .child(strong(
                         format!("{}暂无抽卡记录", game.title()),
-                        18.,
+                        22.,
                         colors().text,
                     ))
                     .child(subtitle(if let Some(status) = progress {
                         status
                     } else if installed {
-                        "在游戏里打开抽卡历史，点「从游戏更新」。以后进入本页自动同步。"
+                        "打开游戏内的抽卡历史，授权后即可同步。也可以直接拖入 UIGF 文件。"
                     } else {
-                        "选择对应游戏的主程序并打开游戏内抽卡历史，即可自动同步。"
+                        "选择游戏主程序后，打开游戏内的抽卡历史。已有 UIGF 文件可直接拖入。"
                     }))
                     .child(
                         row()
                             .gap(px(10.))
-                            .child(compact(button(cx, action, glyph, label, true)))
-                            .child(compact(button(
+                            .child(button(cx, action, glyph, label, true))
+                            .child(button(
                                 cx,
                                 Action::Pick(Pick::Import),
                                 "folder-open",
                                 "导入备份",
                                 false,
-                            )))
-                            .child(compact(button(
+                            ))
+                            .child(button(
                                 cx,
                                 if installed {
                                     Action::Standard
@@ -489,205 +423,16 @@ impl Ninix {
                                     "使用已有链接"
                                 },
                                 false,
-                            ))),
+                            )),
                     ),
             );
         };
-        if self.gacha_view.details {
-            return body.child(
-                col()
-                    .id(format!("gacha-detail-{}-{}", self.account, self.pool))
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(motion::enter(
-                        self.gacha_details(cx, account, width),
-                        "analysis",
-                        9.,
-                        180,
-                    )),
-            );
-        }
-        body.child(self.gacha_cards(cx, account, column_width(width, pools)))
-    }
-
-    fn gacha_details(&self, cx: &Cx, account: &AccountAnalysis, width: f32) -> Div {
-        let (high, mid) = ranks(account.game);
-        let mut body = page().child(
-            panel().py(px(18.)).child(
-                row()
-                    .child(block(
-                        "账号总抽数",
-                        account.total_pulls.to_string(),
-                        colors().text,
-                    ))
-                    .child(block(
-                        high,
-                        account.five_stars.to_string(),
-                        colors().warning,
-                    ))
-                    .child(block(
-                        mid,
-                        account.four_stars.to_string(),
-                        colors().secondary,
-                    ))
-                    .child(block(
-                        &format!("平均每个{high}所需抽数"),
-                        average(account.average_five),
-                        colors().primary,
-                    )),
-            ),
-        );
-        if account.unknown_ranks > 0 {
-            body = body.child(text(
-                format!(
-                    "有 {} 条记录缺少稀有度。稀有度统计可能偏低，相关卡池无法带入规划。",
-                    account.unknown_ranks
-                ),
-                13.,
-                colors().warning,
-            ));
-        }
-        let Some(pool) = account.pools.get(self.pool) else {
-            return body.child(panel().child(subtitle("此账号还没有抽卡记录。")));
-        };
-        let mut tabs = row().gap(px(8.)).flex_wrap();
-        for (i, p) in account.pools.iter().enumerate() {
-            tabs = tabs.child(
-                chip(
-                    cx,
-                    Action::Pool(i),
-                    format!("{}   {} 抽", p.label, p.total_pulls),
-                    self.pool == i,
-                )
-                .max_w(px(width))
-                .overflow_hidden(),
-            );
-        }
-        let hard = pool.hard_pity as usize;
-        let valid = pool.unknown_ranks == 0 && pool.current_pity < hard;
-        let mut detail = panel()
-            .when(width >= 900., |s| s.w(px(354.)))
-            .gap(px(11.))
-            .justify_between()
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(icon("sparkles", 20., colors().warning))
-                    .child(
-                        strong(&pool.label, 18., colors().text)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    ),
-            );
-        if valid {
-            detail = detail
-                .child(
-                    row()
-                        .gap(px(9.))
-                        .child(num(pool.current_pity.to_string(), 30., colors().text))
-                        .child(subtitle(&format!("/ {hard} 抽")))
-                        .child(space())
-                        .child(text(
-                            format!("最多再 {} 抽", hard - pool.current_pity),
-                            13.,
-                            colors().primary,
-                        )),
-                )
-                .child(meter("pity", pool.current_pity, hard, colors().primary));
+        let histories = &self.gacha_view.histories[&account.account_id];
+        let content = if self.gacha_view.comparing {
+            self.gacha_cards(cx, account, histories, column_width(width, pools))
         } else {
-            detail = detail.child(text(
-                if hard == 0 {
-                    "没有适用的硬保底规则"
-                } else {
-                    "记录不完整，无法可靠推算保底"
-                },
-                13.,
-                colors().warning,
-            ));
-        }
-        let range = match (pool.best_five, pool.worst_five) {
-            (Some(a), Some(b)) => format!("最早 {a}  ·  最晚 {b}"),
-            _ => format!("还未抽到{high}"),
+            self.gacha_dashboard(cx, account, &histories[self.pool], width, height)
         };
-        detail = detail.child(
-            row()
-                .justify_between()
-                .child(subtitle(&range))
-                .child(subtitle(&format!("平均 {} 抽", average(pool.average_five)))),
-        );
-        if valid && rules::rule_for(account.game, &pool.pool).is_some_and(|r| r.targetable) {
-            detail = detail.child(button(
-                cx,
-                Action::PlanFromPool,
-                "arrow-right",
-                "带入保底规划",
-                false,
-            ));
-        }
-        body = body.child(tabs).child(
-            div()
-                .flex()
-                .when(width < 900., |s| s.flex_col())
-                .gap(px(18.))
-                .child(detail)
-                .child(distribution(pool, high).when(width < 900., |s| s.flex_none().h(px(216.)))),
-        );
-        let history = &pool.five_history;
-        let mut header = row()
-            .gap(px(12.))
-            .child(heading("star", &format!("{high}记录"), colors().warning))
-            .child(space());
-        let pages = history.len().div_ceil(PAGE_SIZE);
-        if pages > 1 {
-            if self.history > 0 {
-                header = header.child(button(
-                    cx,
-                    Action::History(self.history - 1),
-                    "",
-                    "上一页",
-                    false,
-                ));
-            }
-            header = header.child(subtitle(&format!("{} / {pages}", self.history + 1)));
-            if self.history + 1 < pages {
-                header = header.child(button(
-                    cx,
-                    Action::History(self.history + 1),
-                    "",
-                    "下一页",
-                    false,
-                ));
-            }
-        }
-        let mut entries = panel().gap(px(12.)).child(header).child(text(
-            "按导入记录计算。首个间隔从最早记录起算，末尾未出货部分不计入平均值。",
-            12.,
-            colors().subtle_text(),
-        ));
-        for pull in history
-            .iter()
-            .skip(self.history * PAGE_SIZE)
-            .take(PAGE_SIZE)
-        {
-            entries = entries.child(divider()).child(
-                row()
-                    .gap(px(16.))
-                    .child(icon("sparkle", 16., colors().warning))
-                    .child(strong(&pull.name, 15., colors().text).flex_1().truncate())
-                    .child(text(&pull.time, 13., colors().subtle_text()))
-                    .child(
-                        strong(format!("{} 抽", pull.pity_used), 15., colors().warning)
-                            .w(px(75.))
-                            .text_right(),
-                    ),
-            );
-        }
-        if history.is_empty() {
-            entries = entries.child(subtitle("该卡池暂无出货记录。"));
-        }
-        body.child(entries)
+        body.child(content)
     }
 }

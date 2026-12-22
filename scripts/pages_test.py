@@ -123,13 +123,26 @@ def main():
             assert delta > threshold, f'Expected a different view in {b}'
 
     session('demo', ['@album','delay=0.9','album','148,182','delay=0.8','preview',
-                     '@gacha','wishes','1190,82','detail','@battle','welcome',
+                     '@gacha','wishes','1020,205','four-star','1160,205','three-star',
+                     '210,455','weapon','1190,82','compare','185,146','from-compare',
+                     '870,205','five-star','640,270','pity-plan','@battle','welcome',
                      '126,96','collapsed','114,96','expanded','212,369','offline-checkin',
                      '212,242','native-abyss','@ledger','ledger',
                      '@odes','odes-empty','@menu','menu','114,122','tools','@menu','114,84','library',
                      '@menu','114,160','media',
                      '@settings','delay=.4','settings'])
     check_picker(shots / 'settings.png', args.theme)
+    # 切换稀有度只替换右侧明细。对比页点击首列后应回到角色池，保留三星筛选。
+    records = (805, 277, 1232, 590)
+    changed('wishes', 'four-star', box=records)
+    changed('four-star', 'three-star', box=records)
+    changed('three-star', 'weapon', box=(380, 134, 764, 594))
+    changed('weapon', 'compare')
+    changed('compare', 'from-compare')
+    with Image.open(shots / 'three-star.png') as a, Image.open(shots / 'from-compare.png') as b:
+        assert max(ImageStat.Stat(ImageChops.difference(a.crop(records), b.crop(records))).mean) < .35
+    changed('from-compare', 'five-star', box=records)
+    changed('five-star', 'pity-plan', box=(103, 130, 765, 597))
     assert not (profile/'cache/webview2/records').exists()
     assert json.loads((storage.data(profile) / 'settings.json').read_text('utf8'))['records_collapsed'] is False
     changed('welcome','collapsed',box=(100,68,332,480))
@@ -145,7 +158,7 @@ def main():
                        '152,356','theater','152,397','challenge','@game2','delay=.6','other',
                        '@game1','delay=.6','back'])
     session('demo', ['compact-wishes','@battle','compact-battle','@odes','compact-odes'],client=(960,620))
-    for a,b in [('album','preview'), ('wishes','detail'), ('wishes-back','rail'), ('rail','zzz'),
+    for a,b in [('album','preview'), ('wishes-back','rail'), ('rail','zzz'),
                 ('welcome','ledger'), ('ledger','odes-empty'),('odes-empty','odes'),('tools','library'),
                 ('library','media'),('media','settings'),('welcome','overview'),('overview','note'),
                 ('note','diary'),('diary','abyss'),('abyss','theater'),('theater','challenge'),('other','back')]:

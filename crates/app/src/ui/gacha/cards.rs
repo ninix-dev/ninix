@@ -1,139 +1,321 @@
-use super::timeline::{Timeline, third_count, timelines};
+//! 单池和对比视图共用稀有度筛选、间隔条和虚拟列表。
 use super::*;
 
-fn rarity(label: &str, count: usize, total: usize, color: u32) -> Div {
-    let percent = count as f64 * 100. / total.max(1) as f64;
-    col()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(px(1.))
-        .child(text(label, 12., color))
-        .child(
-            num(count.to_string(), 20., colors().text)
-                .max_w_full()
-                .truncate(),
-        )
-        .child(text(format!("{percent:.2}%"), 12., colors().subtle_text()).font_family("Segoe UI"))
+impl Rank {
+    fn label(self, game: GameId) -> &'static str {
+        match self {
+            Self::High => ranks(game).0,
+            Self::Mid => ranks(game).1,
+            Self::Low if game == GameId::Zenless => "B 级",
+            Self::Low => "三星",
+            Self::Unknown => "未知",
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            Self::High => colors().warning,
+            Self::Mid => colors().primary,
+            Self::Low => colors().secondary,
+            Self::Unknown => colors().subtle_text(),
+        }
+    }
+
+    fn interval(self) -> bool {
+        matches!(self, Self::High | Self::Mid)
+    }
 }
 
-fn selector(cx: &Cx, index: usize, labels: [&str; 2], four: bool) -> Div {
-    let mut tabs = row()
-        .w_full()
+fn card_heading(cx: &Cx, index: usize, pool: &PoolAnalysis, history: &Timeline) -> Div {
+    let known = pool.unknown_ranks == 0;
+    let average = average(pool.average_five.filter(|_| known));
+    col()
+        .gap(px(5.))
         .flex_none()
-        .h(px(34.))
-        .my(px(10.))
-        .p(px(3.))
-        .rounded(px(10.))
-        .bg(rgba(tint(colors().background, 0x9e)));
-    for (label, color, is_four) in [
-        (labels[0], colors().warning, false),
-        (labels[1], colors().primary, true),
-    ] {
-        let active = is_four == four;
-        tabs = tabs.child(
-            press(cx, Action::Gacha(Event::Rank(index, is_four)))
-                .relative()
-                .flex_1()
-                .h_full()
-                .rounded(px(8.))
-                .when(active, |s| s.bg(rgba(tint(color, 0x27))))
-                .hover(move |s| s.bg(rgba(tint(color, 0x38))))
-                .child(strong(
-                    format!("{label}记录"),
-                    13.,
-                    if active {
-                        color
+        .child(
+            press_named(cx, Action::Gacha(Event::Details(index)), "pool-heading")
+                .w_full()
+                .h(px(28.))
+                .gap(px(6.))
+                .rounded(px(7.))
+                .tooltip(hint(format!("{} · 查看单池分析", pool.label)))
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .child(
+                    strong(&pool.label, 16., colors().text)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(num(pool.total_pulls.to_string(), 17., colors().text))
+                .child(subtitle("抽"))
+                .child(icon("chevron-right", 15., colors().subtle_text())),
+        )
+        .child(
+            text(&history.period, 12., colors().subtle_text())
+                .font_family("Segoe UI")
+                .truncate(),
+        )
+        .child(
+            row()
+                .mt(px(4.))
+                .gap(px(6.))
+                .child(subtitle("已垫"))
+                .child(num(
+                    if known {
+                        pool.current_pity.to_string()
                     } else {
-                        colors().subtle_text()
+                        "—".into()
                     },
-                )),
+                    21.,
+                    colors().text,
+                ))
+                .when_some(remaining(pool), |s, _| {
+                    s.child(subtitle(&format!("/ {}", pool.hard_pity)))
+                })
+                .child(space())
+                .child(subtitle("平均"))
+                .child(num(average, 21., colors().primary)),
+        )
+}
+
+fn portrait(rank: Rank, image: Option<std::sync::Arc<gpui::RenderImage>>) -> Div {
+    let color = rank.color();
+    let glyph = match rank {
+        Rank::High => "star",
+        Rank::Mid => "sparkles",
+        Rank::Low => "sparkle",
+        Rank::Unknown => "info",
+    };
+    row()
+        .size(px(28.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(9.))
+        .bg(rgba(tint(color, 0x1f)))
+        .child(match image {
+            Some(image) => img(image)
+                .size(px(28.))
+                .rounded(px(9.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => icon(glyph, 16., color).into_any_element(),
+        })
+}
+
+fn rank_picker(
+    cx: &Cx,
+    account: &AccountAnalysis,
+    index: usize,
+    history: &Timeline,
+    rank: Rank,
+    width: f32,
+) -> Div {
+    let pool = &account.pools[index];
+    let known = pool.unknown_ranks == 0;
+    let mut tabs = row().w_full().flex_none().gap(px(5.));
+    for option in Rank::ALL {
+        let count = history.count(pool, option);
+        if count == 0 && option == Rank::Unknown {
+            continue;
+        }
+        let percent = count as f64 * 100. / pool.total_pulls.max(1) as f64;
+        let active = option == rank;
+        let color = option.color();
+        let label = option.label(account.game);
+        let narrow = width < if known { 276. } else { 380. };
+        let value = row()
+            .max_w_full()
+            .gap(px(6.))
+            .when(narrow, |s| s.flex_col().gap_0())
+            .child(strong(label, 13., color))
+            .child(
+                num(
+                    count.to_string(),
+                    if narrow { 15. } else { 18. },
+                    colors().text,
+                )
+                .min_w_0()
+                .truncate(),
+            );
+        tabs = tabs.child(
+            press(cx, Action::Gacha(Event::Rank(index, option)))
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .gap(px(2.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgba(tint(color, if active { 0xa0 } else { 0x00 })))
+                .bg(rgba(if active {
+                    tint(color, 0x20)
+                } else {
+                    tint(colors().background, 0x55)
+                }))
+                .hover(move |s| s.bg(rgba(tint(color, 0x32))))
+                .tooltip(hint(format!("{label} · {count} 抽 · {percent:.2}%")))
+                .child(value)
+                .child(
+                    text(format!("{percent:.2}%"), 12., colors().subtle_text())
+                        .font_family("Segoe UI"),
+                ),
         );
     }
     tabs
 }
 
-fn pull_bar(
-    name: &str,
-    pulls: Option<usize>,
-    scale: usize,
-    four: bool,
-    current: bool,
-    portrait: Option<std::sync::Arc<gpui::RenderImage>>,
-) -> Div {
-    let ratio = (pulls.unwrap_or_default() as f32 / scale.max(1) as f32).min(1.);
-    let fill = if four {
-        tint(colors().primary, 0x35)
-    } else if ratio >= 0.8 {
-        tint(colors().error, 0x33)
-    } else {
-        tint(colors().success, 0x31)
-    };
-    let (glyph, bar_color) = if current {
-        ("clock", colors().subtle_text())
-    } else if four {
-        ("sparkle", colors().primary)
-    } else {
-        ("star", colors().warning)
-    };
-    row()
-        .w_full()
-        .h(px(34.))
-        .gap(px(9.))
-        .flex_none()
-        .child(
-            row()
-                .size(px(24.))
-                .justify_center()
-                .rounded(px(8.))
-                .flex_none()
-                .bg(rgba((bar_color << 8) | 0x17))
-                .child(match portrait {
-                    Some(image) => img(image)
-                        .size(px(26.))
-                        .rounded(px(8.))
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    None => icon(glyph, 15., bar_color).into_any_element(),
-                }),
-        )
-        .child(
-            row()
-                .relative()
-                .h(px(26.))
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .when(ratio > 0., |s| {
-                    s.child(layer().rounded(px(7.)).w(relative(ratio)).bg(rgba(fill)))
-                })
-                .child(
-                    text(name, 13., colors().text)
-                        .relative()
-                        .pl(px(7.))
-                        .min_w_0()
-                        .flex_1()
-                        .truncate(),
-                ),
-        )
-        .child(
-            text(
-                pulls.map_or_else(|| "—".into(), |n| n.to_string()),
-                13.,
-                colors().text,
-            )
-            .font_family("Segoe UI")
+// 表头和虚拟列表共用列宽。空间不足时只显示日期，悬停可查看完整时间。
+struct Columns {
+    rank: Rank,
+    wide: bool,
+    show_date: bool,
+}
+
+impl Columns {
+    fn time(&self, label: &str) -> Div {
+        text(label, 12., colors().subtle_text())
             .flex_none()
-            .min_w(px(22.))
-            .text_right(),
+            .w(px(if self.wide { 123. } else { 72. }))
+            .truncate()
+    }
+
+    fn value_width(&self) -> gpui::Pixels {
+        px(if self.wide { 102. } else { 66. })
+    }
+
+    fn header(&self, history: &Timeline, known: bool) -> Div {
+        row()
+            .h(px(38.))
+            .flex_none()
+            .gap(px(10.))
+            .border_b_1()
+            .border_color(rgba(tint(colors().accent, 0x28)))
+            .child(text("物品名称", 12., colors().subtle_text()))
+            .when(known && self.rank == Rank::Mid, |s| {
+                s.child(
+                    text(
+                        format!("已垫 {} 抽", history.since_four),
+                        12.,
+                        self.rank.color(),
+                    )
+                    .whitespace_nowrap(),
+                )
+            })
+            .child(space())
+            .when(self.show_date, |s| s.child(self.time("抽取时间")))
+            .child(
+                text(
+                    if self.rank.interval() {
+                        "间隔抽数"
+                    } else {
+                        "池内序号"
+                    },
+                    12.,
+                    colors().subtle_text(),
+                )
+                .text_right()
+                .w(self.value_width()),
+            )
+    }
+
+    fn value(&self, value: usize, pool: &PoolAnalysis, history: &Timeline) -> Div {
+        let interval = self.rank.interval();
+        let visible = !interval || pool.unknown_ranks == 0;
+        let mut cell = row()
+            .w(self.value_width())
+            .gap(px(6.))
+            .justify_end()
+            .flex_none();
+        if interval && visible {
+            let hard = pool.hard_pity as usize;
+            let scale = if self.rank == Rank::Mid {
+                history.four_scale
+            } else if hard > 0 {
+                hard
+            } else {
+                pool.worst_five.unwrap_or_default().max(pool.current_pity)
+            };
+            let ratio = (value as f32 / scale.max(1) as f32).min(1.);
+            let color = if self.rank == Rank::High && hard > 0 {
+                if ratio >= 0.8 {
+                    colors().error
+                } else {
+                    colors().success
+                }
+            } else {
+                self.rank.color()
+            };
+            cell = cell.child(
+                div()
+                    .flex_1()
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(rgba(tint(colors().accent, 0x23)))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .min_w(px(2.))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    ),
+            );
+        }
+        let number = if visible {
+            value.to_string()
+        } else {
+            "—".into()
+        };
+        cell.child(num(number, 14., colors().text).min_w(px(25.)).text_right())
+    }
+
+    fn record(
+        &self,
+        app: &Ninix,
+        pool: &PoolAnalysis,
+        history: &Timeline,
+        source: &ninix_core::GachaAccount,
+        i: usize,
+    ) -> Option<Stateful<Div>> {
+        let (name, time, value) = history.entry(source, pool, self.rank, i)?;
+        let date = if self.wide {
+            time
+        } else {
+            time.split_whitespace().next().unwrap_or(time)
+        };
+        let image = if self.rank.interval() {
+            app.gacha_view.art.image(name)
+        } else {
+            None
+        };
+        Some(
+            row()
+                .id(i)
+                .w_full()
+                .h(px(if self.wide { 45. } else { 39. }))
+                .gap(px(10.))
+                .border_b_1()
+                .border_color(rgba(tint(colors().accent, 0x14)))
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .tooltip(hint(format!("{name}  ·  {time}")))
+                .child(portrait(self.rank, image))
+                .child(text(name, 13., colors().text).flex_1().min_w_0().truncate())
+                .when(self.show_date, |s| {
+                    s.child(self.time(date).font_family("Segoe UI"))
+                })
+                .child(self.value(value, pool, history)),
         )
+    }
 }
 
 impl Ninix {
-    pub(super) fn gacha_cards(&self, cx: &Cx, account: &AccountAnalysis, width: f32) -> Div {
-        let Some(source) = self.gacha_account() else {
-            return div();
-        };
+    pub(super) fn gacha_cards(
+        &self,
+        cx: &Cx,
+        account: &AccountAnalysis,
+        histories: &[Timeline],
+        width: f32,
+    ) -> Div {
         let mut cards = row()
             .id("gacha-columns")
             .w_full()
@@ -143,17 +325,17 @@ impl Ninix {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.gacha_view.columns);
-        let mut cache = self.gacha_view.histories.borrow_mut();
-        let histories = cache.entry(self.account).or_insert_with(|| {
-            timelines(source, &account.pools)
-                .into_iter()
-                .map(Rc::new)
-                .collect()
-        });
-        for (i, (pool, history)) in account.pools.iter().zip(histories.iter()).enumerate() {
+        for (index, (pool, history)) in account.pools.iter().zip(histories).enumerate() {
             cards = cards.child(
-                self.pool_card(cx, i, pool, history.clone(), account.game)
-                    .w(px(width)),
+                glass()
+                    .h_full()
+                    .w(px(width))
+                    .flex_none()
+                    .overflow_hidden()
+                    .p(px(14.))
+                    .gap(px(12.))
+                    .child(card_heading(cx, index, pool, history))
+                    .child(self.gacha_records(cx, account, index, history, width - 30.)),
             );
         }
         div()
@@ -164,183 +346,84 @@ impl Ninix {
             .child(cards)
     }
 
-    fn pool_card(
+    pub(super) fn gacha_records(
         &self,
         cx: &Cx,
+        account: &AccountAnalysis,
         index: usize,
-        pool: &PoolAnalysis,
-        history: Rc<Timeline>,
-        game: GameId,
+        history: &Timeline,
+        width: f32,
     ) -> Div {
-        let [high, mid, low] = if game == GameId::Zenless {
-            ["S 级", "A 级", "B 级"]
-        } else {
-            ["5★", "4★", "3★"]
+        let pool = &account.pools[index];
+        let rank = self
+            .gacha_view
+            .ranks
+            .get(&(self.account, index))
+            .copied()
+            .unwrap_or_else(|| history.first_rank(pool));
+        let hits = history.count(pool, rank);
+        let columns = Columns {
+            rank,
+            wide: width >= 389.,
+            show_date: width >= 276.,
         };
-        let four = self.gacha_view.four_star.contains(&(self.account, index));
-        let known = pool.unknown_ranks == 0;
-        let average = pool
-            .average_five
-            .filter(|_| known)
-            .map_or_else(|| "—".into(), |n| format!("{n:.2}"));
-        let title = press_named(cx, Action::Gacha(Event::Details(index)), "pool-heading")
-            .w_full()
-            .h(px(26.))
-            .gap(px(8.))
-            .rounded(px(8.))
-            .tooltip(hint(format!("{} · 查看分析详情", pool.label)))
-            .hover(|s| s.bg(rgb(colors().hover)))
-            .child(
-                strong(&pool.label, 16., colors().text)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-            )
-            .child(num(pool.total_pulls.to_string(), 17., colors().text).flex_none())
-            .child(subtitle("抽"))
-            .child(icon("chevron-right", 15., colors().subtle_text()));
-        let mut card = glass()
-            .h_full()
-            .flex_none()
+        let content = col()
+            .flex_1()
+            .min_h_0()
             .overflow_hidden()
-            .px(px(14.))
-            .py(px(13.))
-            .child(title)
-            .child(
-                text(&history.period, 12., colors().subtle_text())
-                    .font_family("Segoe UI")
-                    .h(px(19.))
-                    .flex_none()
-                    .truncate(),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .mt(px(13.))
-                    .items_center()
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(1.))
-                            .child(
-                                text(format!("{high} 平均"), 12., colors().subtle_text())
-                                    .whitespace_nowrap(),
-                            )
-                            .child(
-                                num(average, 20., colors().secondary)
-                                    .max_w_full()
-                                    .truncate(),
-                            )
-                            .child(text("抽", 12., colors().subtle_text())),
-                    )
-                    .child(div().w(px(1.)).h(px(42.)).bg(rgba(0xffffff20)))
-                    .child(rarity(
-                        high,
-                        pool.five_stars,
-                        pool.total_pulls,
-                        colors().warning,
-                    ))
-                    .child(rarity(
-                        mid,
-                        pool.four_stars,
-                        pool.total_pulls,
-                        colors().primary,
-                    ))
-                    .child(rarity(
-                        low,
-                        third_count(pool),
-                        pool.total_pulls,
-                        colors().subtle_text(),
-                    )),
-            );
-        if !known {
-            let percent = pool.unknown_ranks as f64 * 100. / pool.total_pulls.max(1) as f64;
-            card = card.child(
-                text(
-                    format!("未知稀有度   {} 抽   ·   {percent:.2}%", pool.unknown_ranks),
-                    12.,
-                    colors().subtle_text(),
-                )
-                .mt(px(5.)),
-            );
-        }
-        let (high, mid) = ranks(game);
-        card.child(selector(cx, index, [high, mid], four))
-            .child(self.pull_list(cx, index, pool, history, four))
-    }
-
-    fn pull_list(
-        &self,
-        cx: &Cx,
-        index: usize,
-        pool: &PoolAnalysis,
-        history: Rc<Timeline>,
-        four: bool,
-    ) -> Div {
-        let account = self.account;
-        let (hits, current, scale) = if four {
-            (history.four.len(), history.since_four, history.four_scale)
-        } else {
-            let scale = if pool.hard_pity == 0 {
-                pool.worst_five.unwrap_or_default().max(pool.current_pity)
-            } else {
-                pool.hard_pity as usize
-            };
-            (pool.five_history.len(), pool.current_pity, scale)
-        };
-        let mut content = col().flex_1().min_h_0().overflow_hidden();
-        let known = pool.unknown_ranks == 0;
-        content = content.child(pull_bar(
-            "已垫",
-            known.then_some(current),
-            scale,
-            four,
-            true,
-            None,
-        ));
+            .child(rank_picker(cx, account, index, history, rank, width))
+            .child(columns.header(history, pool.unknown_ranks == 0));
         if hits == 0 {
             return content.child(
-                text("暂无该稀有度的记录", 13., colors().muted)
-                    .mt(px(12.))
-                    .text_center(),
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("sparkle", 23., colors().muted))
+                    .child(subtitle(&format!("暂无{}记录", rank.label(account.game)))),
             );
         }
-        // GPUI 只创建可见行，各卡池按稀有度分别保存滚动位置。
-        let id = format!("gacha-hits-{account}-{index}-{four}-{hits}");
+        // 列表只构建可见行，切换账号、池或稀有度时隔离滚动状态。
+        let id = format!("gacha-hits-{}-{index}-{rank:?}-{hits}", self.account);
         let mut list = gpui::uniform_list(
             id,
             hits,
             cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                let Some(source) = this.gacha_account() else {
+                    return Vec::new();
+                };
+                let Some(history) = this
+                    .gacha_view
+                    .histories
+                    .get(&source.id)
+                    .and_then(|all| all.get(index))
+                else {
+                    return Vec::new();
+                };
+                let pool = &this.stats[this.account].pools[index];
                 range
-                    .map(|row| {
-                        let (name, time, interval) = if four {
-                            let (record, interval) = history.four[row];
-                            let pull = &this.lib.data.accounts[account].records[record];
-                            (&pull.name, &pull.time, interval)
-                        } else {
-                            let pull = &this.stats[account].pools[index].five_history[row];
-                            (&pull.name, &pull.time, pull.pity_used)
-                        };
-                        let portrait = this.gacha_view.art.image(name);
-                        pull_bar(
-                            name,
-                            known.then_some(interval),
-                            scale,
-                            four,
-                            false,
-                            portrait,
-                        )
-                        .id(row)
-                        .hover(|s| s.bg(rgb(colors().hover)))
-                        .tooltip(hint(format!("{name}  ·  {time}")))
-                    })
+                    .filter_map(|i| columns.record(this, pool, history, source, i))
                     .collect()
             }),
         )
         .size_full();
         list.style().restrict_scroll_to_axis = Some(true);
-        content.child(div().flex_1().min_h_0().overflow_hidden().child(list))
+        let content = content.child(div().flex_1().min_h_0().overflow_hidden().child(list));
+        if self.gacha_view.comparing {
+            return content;
+        }
+        let note = if !rank.interval() {
+            "池内序号从本池最早记录起算，包含所有稀有度。"
+        } else if pool.unknown_ranks > 0 {
+            "部分记录缺少稀有度，无法计算同级间隔。"
+        } else {
+            "间隔按同稀有度计算，首段从本池最早记录起算。"
+        };
+        content.child(
+            text(note, 12., colors().subtle_text())
+                .mt(px(12.))
+                .flex_none(),
+        )
     }
 }

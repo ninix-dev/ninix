@@ -1,13 +1,67 @@
+//! 记录按池、稀有度倒序索引。最高稀有度的间隔和保底沿用 core 的分析结果。
 use ninix_core::{GachaAccount, PoolAnalysis, uigf};
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Rank {
+    #[default]
+    High,
+    Mid,
+    Low,
+    Unknown,
+}
+
+impl Rank {
+    pub const ALL: [Self; 4] = [Self::High, Self::Mid, Self::Low, Self::Unknown];
+}
 
 #[derive(Default)]
 pub(super) struct Timeline {
     pub period: String,
     pub since_four: usize,
     pub four_scale: usize,
-    // 只存记录索引和间隔抽数，避免在长时间线中重复存储物品名和时间戳。
-    pub four: Vec<(usize, usize)>,
+    four: Vec<(usize, usize)>,
+    // 低稀有度和未知记录只显示池内序号。
+    three: Vec<(usize, usize)>,
+    unknown: Vec<(usize, usize)>,
+}
+
+impl Timeline {
+    pub fn first_rank(&self, pool: &PoolAnalysis) -> Rank {
+        Rank::ALL
+            .into_iter()
+            .find(|&rank| self.count(pool, rank) > 0)
+            .unwrap_or_default()
+    }
+
+    pub fn count(&self, pool: &PoolAnalysis, rank: Rank) -> usize {
+        match rank {
+            Rank::High => pool.five_stars,
+            Rank::Mid => self.four.len(),
+            Rank::Low => self.three.len(),
+            Rank::Unknown => self.unknown.len(),
+        }
+    }
+
+    pub fn entry<'a>(
+        &self,
+        source: &'a GachaAccount,
+        pool: &'a PoolAnalysis,
+        rank: Rank,
+        row: usize,
+    ) -> Option<(&'a str, &'a str, usize)> {
+        let &(index, value) = match rank {
+            Rank::High => {
+                let hit = pool.five_history.get(row)?;
+                return Some((&hit.name, &hit.time, hit.pity_used));
+            }
+            Rank::Mid => self.four.get(row)?,
+            Rank::Low => self.three.get(row)?,
+            Rank::Unknown => self.unknown.get(row)?,
+        };
+        let hit = source.records.get(index)?;
+        Some((&hit.name, &hit.time, value))
+    }
 }
 
 pub(super) fn timelines(account: &GachaAccount, pools: &[PoolAnalysis]) -> Vec<Timeline> {
@@ -23,34 +77,48 @@ pub(super) fn timelines(account: &GachaAccount, pools: &[PoolAnalysis]) -> Vec<T
                 return Timeline::default();
             };
             indices.sort_by(|&a, &b| uigf::record_order(&records[a], &records[b]));
-            let first = &records[indices[0]].time;
-            let last = &records[*indices.last().unwrap()].time;
+            let date = |index: usize| {
+                let time = &records[index].time;
+                time.split_whitespace()
+                    .next()
+                    .unwrap_or(time)
+                    .replacen('-', "/", 2)
+            };
+            let first = date(indices[0]);
+            let last = date(*indices.last().unwrap());
             let mut timeline = Timeline {
-                period: format!(
-                    "{}  –  {}",
-                    first.replacen('-', "/", 2),
-                    last.replacen('-', "/", 2)
-                ),
+                period: if first == last {
+                    first
+                } else {
+                    format!("{first}  –  {last}")
+                },
                 four: Vec::with_capacity(pool.four_stars),
+                three: Vec::with_capacity(
+                    pool.total_pulls
+                        .saturating_sub(pool.five_stars + pool.four_stars + pool.unknown_ranks),
+                ),
+                unknown: Vec::with_capacity(pool.unknown_ranks),
                 ..Default::default()
             };
-            for index in indices {
+            for (n, index) in indices.into_iter().enumerate() {
                 timeline.since_four += 1;
                 timeline.four_scale = timeline.four_scale.max(timeline.since_four);
-                if records[index].rank == 4 {
-                    timeline.four.push((index, timeline.since_four));
-                    timeline.since_four = 0;
+                match records[index].rank {
+                    5 => {}
+                    4 => {
+                        timeline.four.push((index, timeline.since_four));
+                        timeline.since_four = 0;
+                    }
+                    3 => timeline.three.push((index, n + 1)),
+                    _ => timeline.unknown.push((index, n + 1)),
                 }
             }
             timeline.four.reverse();
+            timeline.three.reverse();
+            timeline.unknown.reverse();
             timeline
         })
         .collect()
-}
-
-pub(super) fn third_count(pool: &PoolAnalysis) -> usize {
-    pool.total_pulls
-        .saturating_sub(pool.five_stars + pool.four_stars + pool.unknown_ranks)
 }
 
 #[cfg(test)]
@@ -75,10 +143,44 @@ mod tests {
                     history
                         .four
                         .iter()
-                        .all(|&(index, _)| { account.records[index].rank == 4 })
+                        .all(|&(index, _)| account.records[index].rank == 4)
                 );
+                let mut count = 0;
+                for rank in Rank::ALL {
+                    let hits = history.count(&pool, rank);
+                    count += hits;
+                    assert!(history.entry(&account, &pool, rank, hits).is_none());
+                    for row in 0..hits {
+                        let (_, _, value) = history.entry(&account, &pool, rank, row).unwrap();
+                        assert!((1..=pool.total_pulls).contains(&value));
+                    }
+                }
+                assert_eq!(count, pool.total_pulls);
             }
         }
+    }
+
+    #[test]
+    fn show_the_highest_available_rank_in_each_pool() {
+        let accounts = uigf::parse_str(
+            r#"{"nap":[{"uid":"test","list":[
+            {"id":"1","gacha_type":"2","time":"2025-01-01","rank_type":"A"},
+            {"id":"2","gacha_type":"2","time":"2025-01-01","rank_type":"B"},
+            {"id":"3","gacha_type":"3","time":"2025-01-01","rank_type":"B"},
+            {"id":"4","gacha_type":"5","time":"2025-01-01"}
+        ]}]}"#,
+        )
+        .unwrap();
+        let account = &accounts[0];
+        let stats = analyze_account(account);
+        let histories = timelines(account, &stats.pools);
+        let ranks: Vec<_> = histories
+            .iter()
+            .zip(&stats.pools)
+            .map(|(history, pool)| history.first_rank(pool))
+            .collect();
+        assert_eq!(ranks, [Rank::Mid, Rank::Low, Rank::Unknown]);
+        assert_eq!(histories[0].period, "2025/01/01");
     }
 
     #[test]
@@ -88,8 +190,8 @@ mod tests {
           {"id":"11","gacha_type":"400","time":"2025-02-02","rank_type":"4"},
           {"id":"2","gacha_type":"301","time":"2025-02-02","rank_type":"4"},
           {"id":"1","gacha_type":"301","time":"2025-01-01","rank_type":"5"},
-          {"id":"12","gacha_type":"301","time":"2025-03-03"},
-          {"id":"7","gacha_type":"400","time":"2025-02-02","rank_type":"3"}
+          {"id":"12","gacha_type":"301","time":"2025-03-03","name":"待核对"},
+          {"id":"7","gacha_type":"400","time":"2025-02-02","rank_type":"3","name":"短剑"}
         ]}]}"#,
         )
         .unwrap();
@@ -100,6 +202,15 @@ mod tests {
         assert_eq!(history.period, "2025/01/01  –  2025/03/03");
         assert_eq!(history.since_four, 1);
         assert_eq!(history.four, [(1, 2), (3, 2)]);
-        assert_eq!(third_count(&stats.pools[0]), 1);
+        let pool = &stats.pools[0];
+        assert_eq!(history.count(pool, Rank::Low), 1);
+        assert_eq!(
+            history.entry(account, pool, Rank::Low, 0),
+            Some(("短剑", "2025-02-02", 3))
+        );
+        assert_eq!(
+            history.entry(account, pool, Rank::Unknown, 0),
+            Some(("待核对", "2025-03-03", 5))
+        );
     }
 }

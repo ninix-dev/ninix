@@ -82,6 +82,7 @@ flowchart LR
 | 界面动效 | `ui/motion.rs` 定义入场和弹簧动画，`ui/components/controls.rs` 提供按钮悬停效果。动画 ID 随内容稳定，系统关闭动画时直接显示终态 |
 | 背景与视频 | `feed.rs` 缓存官方分组，`media.rs` 管理选择和播放，`media/transition.rs` 在切换游戏时保留上一帧并负责释放纹理，`video.rs` 负责解码，`ui/backgrounds.rs` 展示预览 |
 | 读写记录 | `files.rs` 处理本地导入，`ui/wish/` 处理同步，`core` 负责合并，`storage` 负责事务。用不同游戏、UID 和卡池验证隔离 |
+| 抽卡页面 | `ui/gacha/scope.rs` 按游戏和 UID 加载账号，在后台构建 `timeline.rs` 的记录索引。`dashboard.rs` 绘制单池分析，`cards.rs` 负责卡池对比和两种视图共用的稀有度筛选与虚拟列表 |
 | 米游社签到 | SDK 的 `src/checkin.rs` 负责国服活动、会话筛选和先查后签。桌面端 `ui/battle/checkin.rs` 按账号、游戏、区服、UID 和北京时间日期检查请求，`checkin/view.rs` 显示累计奖励。离开页面使待发送的请求失效。仅用模拟传输测试提交，不把签到状态写入战绩备份 |
 | 游戏库排序与定位 | `ui/library.rs` 和 `ui/library/location.rs` 负责排序、后台核对与预览，`store.rs` 排队保存。`store/relocate.rs` 在数据库提交前暂存新旧路径的设置，启动时依据数据库状态恢复。`storage/src/library.rs` 在同一事务中迁移游玩明细，避免删除旧路径触发级联丢失。定位前用 `store/process.rs` 核对同名进程的实际路径。`game-channels.json` 记录最近一次识别的区服，随数据目录迁移 |
 | 数据目录或表结构 | `crates/storage/src/schema.sql`、数据库版本识别、恢复校验、`scripts/storage_fixture.py` 和 `crates/app/src/profile.rs` |
@@ -149,7 +150,7 @@ cargo build --workspace --release --locked
 | 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时、托盘恢复和菜单退出，不改真实游戏设置 |
 | 启动与计时 | `python scripts/launch_test.py`，使用临时编译的测试进程。加 `--pulls 50000` 可测量大记录库下点击启动后 600 毫秒内的最大窗口消息延迟 |
 | 按安装选择账号 | `python scripts/install_account_test.py` 用两份同名游戏和两个模拟账号核对独立绑定、重启恢复、取消绑定和账号文件隔离 |
-| 账号与记录隔离 | `scripts/profile_test.py`、`scripts/gacha_scope_test.py` |
+| 账号与记录隔离 | `scripts/profile_test.py`、`scripts/gacha_scope_test.py`。后者也检查小窗口中的多池翻页、未知稀有度筛选和返回单池分析 |
 | 战绩窗口 | `cargo test --locked -p ninix -- --ignored login::tests::empty_webview login::records::tests::inprivate_records login::bridge::tests::login_click --test-threads=1`，联网检查三款游戏访客页是否显示登录或绑定提示，并用独立的本地会话检查登录、角色信息和授权范围 |
 | 战绩设备注册 | 运行 `cargo test --locked -p ninix -- --ignored login::device::tests::profile_registers_with_official_service`，用临时配置向米游社注册，不读取本机账号 |
 | 公开签到日历 | `cargo test --locked -p ninix -- --ignored ui::battle::checkin::tests::public_calendars`，只读取三款游戏的本月公开奖励，不带凭据，不提交签到 |
@@ -157,7 +158,7 @@ cargo build --workspace --release --locked
 | 首页与导航布局 | `python scripts/layout_test.py`，检查控件位置、选中状态和小窗口布局。窗口操作工具在 `scripts/window_test.py` |
 | 首页游戏排序 | `python scripts/rail_sort_test.py`，采集模拟头像的让位和回落帧，按 Windows 动画设置检查过渡与最终位置。验证抓取点、序号提示、松手前不写库、同名安装、取消、跨页排序和重启 |
 | 动效 | `python scripts/motion_test.py` 检查中间帧和静止状态，按当前 Windows 动画开关选择断言。需要逐帧查看时加 `--frames` |
-| 页面或主题 | 业务页面用 `python scripts/pages_test.py`，主题配色用 `python scripts/theme_test.py` |
+| 页面或主题 | 业务页面用 `python scripts/pages_test.py`，覆盖抽卡页切池、切换稀有度、卡池对比和带入保底规划。主题配色用 `python scripts/theme_test.py` |
 | 官方背景 | `python scripts/media_test.py --preview-only` 联网检查空库首次播放、背景切换和离线重启。去掉参数可继续验证多游戏切换、视频播放和缓存复用 |
 | 视频连续性 | `python scripts/continuity_test.py` 使用 FFmpeg 生成测试视频 |
 | 固定窗口与标题栏 | `python scripts/titlebar_test.py` 用 FFmpeg 生成视频，跨帧检查各页标题栏命中，并验证禁止最大化、最小化、退出与托盘恢复。首页模拟鼠标移入关闭按钮和内容区后回到拖动区。仅当命中异常且系统光标在查询期间移动时补采一次。其他布局测试可用 `SetWindowPos` 主动模拟不同尺寸 |
