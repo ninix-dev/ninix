@@ -169,4 +169,6 @@ cargo build --workspace --release --locked
 
 执行 `python scripts/package.py` 会在 `dist` 生成 Windows x64 包、包含两个项目的对应源码包和 SHA-256 校验清单。分发程序时请一并提供对应源码和许可声明。
 
-打包脚本只收集明确列出的文件。增加运行时文档时更新 `scripts/package.py` 的 `common`，增加 SDK 文件类型时更新 `scripts/workspace.py`。核对压缩包中的两个程序、源码相对路径、许可证和校验清单，排除本地设置、账号、媒体缓存和回归截图。
+Windows x64 包不包含 `samples/`。配套源码包保留 `ninix/samples/`，供 Rust 测试和桌面回归使用。部分测试在编译时就会读取示例文件。构建 Release 后运行 `python scripts/package_test.py`，可在临时目录验证两个压缩包的示例文件清单。
+
+打包脚本只收集明确列出的文件。增加随包文档时更新 `scripts/package.py` 的 `common`，增加示例时更新同一脚本的 `samples` 清单，增加 SDK 文件类型时更新 `scripts/workspace.py`。核对压缩包中的两个程序、源码相对路径、许可证和校验清单，排除本地设置、账号、媒体缓存和回归截图。

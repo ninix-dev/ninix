@@ -64,16 +64,14 @@ cargo build --workspace --release --locked
 - **查看实时便笺**　从左侧头像登录米游社，选择角色。点击首页右上角的便笺查看体力和派遣进度。[米游社工具箱](docs/usage.md#米游社工具箱)还可查看挑战和月报。
 - **备份记录**　在「设置 → 本地数据」点击「备份数据库」。备份包含游戏路径、时长和抽卡记录，不包含游戏文件、登录凭据或设置。详见[备份、恢复和迁移](docs/usage.md#备份恢复和迁移)。
 
-无需登录也能试用便笺。选择崩坏：星穹铁道，将 [samples/star-rail.json](samples/star-rail.json) 拖入窗口，再返回首页即可查看示例快照。快照仅在本次会话中显示。
-
-若要查看抽卡统计，请按[演示指南](docs/usage.md#独立体验演示账号)在独立数据目录中打开 [samples/demo.json](samples/demo.json)。直接导入会将虚构账号合并到当前数据库。
+无需登录也能试用便笺和抽卡统计。Windows 发行包不附带示例。可从[仓库的 samples 目录](https://github.com/ninix-dev/ninix/tree/main/samples)下载示例，按[演示指南](docs/usage.md#独立体验演示账号)使用独立数据目录，避免将虚构记录合并到日常数据库。
 
 ## 文档与开发
 
 - [使用指南](docs/usage.md)涵盖[支持的游戏和区服](docs/usage.md#首页下载与更新)、[账号授权](docs/usage.md#授权与查询范围)和[抽卡统计口径](docs/usage.md#抽卡数据与计算口径)。
 - [开发手册](docs/development.md#代码怎么找)列出桌面应用、安装器、战绩、抽卡和存储模块的代码入口，以及[桌面回归](docs/development.md#桌面回归)和[打包流程](docs/development.md#打包)。
 
-在 `ninix` 目录运行工作区测试。后两行命令会为当前 PowerShell 会话指定独立数据目录，跳过首次配置并载入演示账号。
+在源码根目录 `ninix` 运行工作区测试。后两行命令会为当前 PowerShell 会话指定独立数据目录，跳过首次配置并载入演示账号。
 
 ```powershell
 cargo test --workspace --locked

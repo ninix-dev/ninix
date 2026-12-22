@@ -71,9 +71,7 @@ def main():
     bundle = DIST / f'{name}-windows-x64'
     bundle.mkdir(parents=True, exist_ok=True)
     common = ['README.md', 'docs/usage.md', 'docs/development.md',
-              'docs/images/ninix.svg', 'docs/images/home.png', 'LICENSE', 'NOTICE',
-              'LICENSE-Starward', 'samples/demo.json', 'samples/battle.json', 'samples/beyond.json',
-              'samples/star-rail.json']
+              'docs/images/ninix.svg', 'docs/images/home.png', 'LICENSE', 'NOTICE', 'LICENSE-Starward']
     assets = {ROOT / item: Path(item) for item in common}
     assets[binary] = Path('Ninix.exe')
     assets[installer] = Path(installer.name)
@@ -88,7 +86,10 @@ def main():
     packaged[notice] = Path(notice.name)
     win_zip = archive(bundle.name, packaged)
 
-    source_files = {ROOT / i: Path(i) for i in [*common, 'AGENTS.md', '.gitignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']}
+    # 部分 Rust 测试在编译时读取示例，配套源码包需要保留这些文件。
+    samples = ['samples/demo.json', 'samples/battle.json', 'samples/beyond.json', 'samples/star-rail.json']
+    source_files = {ROOT / i: Path(i) for i in [*common, *samples, 'AGENTS.md', '.gitignore',
+                                               'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']}
     for item in (ROOT / 'crates').rglob('*'):
         if item.is_file() and (item.suffix.lower() in {
             '.toml', '.rs', '.sql', '.rc', '.svg', '.ico', '.jpg', '.js'} or item.name in {'LICENSE-LUCIDE', 'templates.json'}):
