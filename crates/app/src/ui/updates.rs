@@ -210,7 +210,7 @@ impl Ninix {
                             .child(text(body, 14., c.text).flex_none()),
                     )
                     .child(subtitle(
-                        "下载 Windows x64 发行包后，退出 Ninix 并一起更新主程序与安装组件。",
+                        "完全退出 Ninix 后运行新版安装包。便携版请解压 ZIP，保留配置和数据。",
                     ))
             }
         };
@@ -311,6 +311,14 @@ mod tests {
         assert!(Release::parse(b"{}", "0.1.0").is_err());
         Ok(())
     }
+    #[test]
+    fn beta_can_upgrade_to_the_same_numbered_stable_release() -> Result<()> {
+        let data = br#"{"tag_name":"v0.1.0","draft":false,"prerelease":false}"#;
+        assert!(Release::parse(data, "0.1.0-beta.1")?.is_some());
+        assert!(Release::parse(data, "0.1.0")?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn offline_discards_earlier_replies() {
         let mut updates = Updates {

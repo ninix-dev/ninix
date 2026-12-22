@@ -1,4 +1,9 @@
+#ifdef NINIX_LAUNCHER
 1 ICON "assets/ninix.ico"
+#define NINIX_DESCRIPTION "Ninix Game Launcher"
+#else
+#define NINIX_DESCRIPTION "Ninix Game Installer"
+#endif
 1 VERSIONINFO
  FILEVERSION NINIX_MAJOR,NINIX_MINOR,NINIX_PATCH,0
  PRODUCTVERSION NINIX_MAJOR,NINIX_MINOR,NINIX_PATCH,0
@@ -9,7 +14,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Ninix Game Launcher"
+            VALUE "FileDescription", NINIX_DESCRIPTION
             VALUE "FileVersion", NINIX_VERSION
             VALUE "ProductName", "Ninix"
             VALUE "ProductVersion", NINIX_VERSION

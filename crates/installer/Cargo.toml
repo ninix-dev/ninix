@@ -1,5 +1,6 @@
 [package]
 name = "ninix-install"
+build = "../build.rs"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -22,3 +23,6 @@ url = "2.5"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry"] }
 zip = { version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = { version = "0.13", default-features = false }
+
+[build-dependencies]
+embed-resource = "3.0.12"
