@@ -8,6 +8,8 @@ fn worker() -> Result<Run> {
 }
 fn request(root: &Path, op: Op, target: &str) -> Request {
     Request {
+        threads: 0,
+        metered: false,
         path: root.into(),
         op,
         biz: "hyg_cn".into(),
@@ -363,5 +365,214 @@ fn validate_all_archive_names_before_extracting() -> Result<()> {
     assert!(err.to_string().contains("路径"), "{err}");
     assert!(!root.join("first.bin").exists());
     assert!(!root.join("config.ini").exists());
+    Ok(())
+}
+
+#[test]
+fn repair_checks_published_files_preserves_preload_and_never_downgrades() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path();
+    let mut files = sample("1.0.0", b"valid")?;
+    execute(request(root, Op::Install, "1.0.0"), offline(files.clone())?)?;
+    execute(request(root, Op::Pre, "2.0.0"), offline(files.clone())?)?;
+    let exe = root.join("PetitPlanet.exe");
+    let mut marker = fs::read(root.join("config.ini"))?;
+    marker.extend_from_slice(b"; keep comments\r\n");
+    fs::write(root.join("config.ini"), &marker)?;
+    let chunk = files.remove("chunk_a").unwrap();
+    let repair = |f| execute(request(root, Op::Repair, "1.0.0"), offline(f)?);
+    assert_eq!(repair(files.clone())?["repaired"], 0);
+    fs::write(&exe, b"wrong")?;
+    assert!(repair(files.clone()).is_err());
+    assert_eq!(fs::read(&exe)?, b"wrong");
+    files.insert("chunk_a".into(), chunk);
+    assert_eq!(repair(files.clone())?["repaired"], 1);
+    assert_eq!(fs::read(&exe)?, b"valid");
+    fs::remove_file(&exe)?;
+    assert_eq!(
+        execute(request(root, Op::RepairInfo, ""), offline(files.clone())?)?["local"],
+        "1.0.0"
+    );
+    assert_eq!(repair(files)?["repaired"], 1);
+    assert_eq!(fs::read(&exe)?, b"valid");
+    assert_eq!(fs::read(root.join("config.ini"))?, marker);
+    assert!(root.join("ldiff/diff_a").is_file());
+    assert!(repair(sample("2.0.0", b"new")?).is_err());
+    assert_eq!(fs::read(&exe)?, b"valid");
+    Ok(())
+}
+
+#[test]
+fn repair_only_adds_voice_packs_after_success() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let files = sample("1.0.0", b"valid")?;
+    execute(request(root, Op::Install, "1.0.0"), offline(files.clone())?)?;
+    execute(request(root, Op::Pre, "2.0.0"), offline(files.clone())?)?;
+    let repair = |data| {
+        let mut job = request(root, Op::Repair, "1.0.0");
+        // 即使任务只带新增语音，也不能丢失检测到的已有语音。
+        job.audio = 2;
+        execute(job, offline(data)?)
+    };
+    let check = || execute(request(root, Op::RepairInfo, ""), offline(files.clone())?);
+    fs::write(root.join("PetitPlanet.exe"), b"broken")?;
+    let mut missing = files.clone();
+    missing.remove("chunk_a");
+    assert!(repair(missing).is_err());
+    assert_eq!(check()?["audio"], 5);
+    assert!(!disk::Ini::load(root)?.get("predownload").is_empty());
+    repair(files.clone())?;
+    assert_eq!(check()?["audio"], 7);
+    assert!(disk::Ini::load(root)?.get("predownload").is_empty());
+    assert!(root.join("ldiff/diff_a").is_file());
+    Ok(())
+}
+
+fn plugin_fixture(
+    files: &mut Fixtures,
+    name: &str,
+    contents: &[u8],
+    expected: Option<&[u8]>,
+) -> Result<()> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(vec![]));
+    archive.start_file(name, zip::write::SimpleFileOptions::default())?;
+    archive.write_all(contents)?;
+    let zip = archive.finish()?.into_inner();
+    let validation = expected.map(|data| {
+        json!([{"path":name,"md5":hash(data),"size":data.len().to_string()}]).to_string()
+    });
+    service(
+        files,
+        "getGamePlugins",
+        json!({"plugin_releases":[{"game":{"id":"product","biz":"hyg_cn"},"plugins":[
+            {"plugin_pkg":{"url":"https://test.invalid/dxsetup.zip"}},
+            {"plugin_id":"TeSt","version":"2.0","plugin_pkg":{"url":"https://test.invalid/plugin","md5":hash(&zip),
+              "size":zip.len().to_string(),"decompressed_size":contents.len(),"validation":validation,"command":"unused"}}
+        ]}]}),
+    );
+    files.insert("plugin".into(), zip);
+    Ok(())
+}
+
+#[test]
+fn plugins_are_checked_and_updated_without_game_packages() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path();
+    let mut f = sample("1.0.0", b"old")?;
+    let run = |op, target: &str, files: &Fixtures| {
+        execute(request(root, op, target), offline(files.clone())?)
+    };
+    run(Op::Install, "1.0.0", &f)?;
+    run(Op::Pre, "2.0.0", &f)?;
+    let path = "plugin/init.txt";
+    let config = root.join("config.ini");
+    let original = format!(
+        "{}; 保留这一行\r\nplugin_TeSt_version=1.9\r\n[Extra]\r\nsetting = x\r\n",
+        fs::read_to_string(&config)?
+    );
+    fs::write(&config, &original)?;
+    plugin_fixture(&mut f, path, b"hello", Some(b"hello"))?;
+    let home = run(Op::Info, "", &f)?;
+    assert_eq!(home["plugin_update"], true);
+    assert_eq!(home["cached"], true);
+    f.retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "getGames" | "getGameConfigs" | "getGamePlugins" | "plugin"
+        )
+    });
+    let info = run(Op::PluginInfo, "", &f)?;
+    assert_eq!(
+        info["plugins"],
+        json!([{"id":"TeSt","local":"1.9","version":"2.0","bytes":f["plugin"].len()}])
+    );
+    assert_eq!(info["disk"], f["plugin"].len() + 5);
+    let target = info["plugin_target"].as_str().unwrap();
+    assert!(!root.join(path).exists());
+    assert_eq!(fs::read_to_string(&config)?, original);
+    let mut changed = f.clone();
+    plugin_fixture(&mut changed, path, b"changed", None)?;
+    assert!(run(Op::Plugin, target, &changed).is_err());
+    assert!(!root.join(path).exists());
+    assert_eq!(run(Op::Plugin, target, &f)?["kind"], "done");
+    assert_eq!(fs::read(root.join(path))?, b"hello");
+    assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"old");
+    assert_eq!(
+        fs::read_to_string(&config)?,
+        original.replace("version=1.9", "version=2.0")
+    );
+    assert_eq!(run(Op::PluginInfo, "", &f)?["plugins"], json!([]));
+    // 手动检查会核对同版本文件，缺少校验列表时只比较已记录的版本。
+    fs::write(root.join(path), b"wrong")?;
+    let damaged = run(Op::PluginInfo, "", &f)?;
+    assert_eq!(damaged["plugin_update"], true);
+    run(Op::Plugin, damaged["plugin_target"].as_str().unwrap(), &f)?;
+    assert_eq!(fs::read(root.join(path))?, b"hello");
+    assert_eq!(run(Op::PluginInfo, "", &changed)?["plugin_update"], false);
+    Ok(())
+}
+
+#[test]
+fn rejected_plugins_keep_original_files_and_version() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path();
+    let mut files = sample("1.0.0", b"game")?;
+    execute(request(root, Op::Install, "1.0.0"), offline(files.clone())?)?;
+    let config = root.join("config.ini");
+    let original = fs::read(&config)?;
+    fs::write(root.join("old.txt"), b"original")?;
+    for path in ["old.txt", "PetitPlanet.exe", "../outside.txt", "config.ini"] {
+        plugin_fixture(
+            &mut files,
+            path,
+            b"bad",
+            (path == "old.txt").then_some(b"ok"),
+        )?;
+        let info = execute(request(root, Op::PluginInfo, ""), offline(files.clone())?)?;
+        let job = request(root, Op::Plugin, info["plugin_target"].as_str().unwrap());
+        assert!(execute(job, offline(files.clone())?).is_err());
+        assert_eq!(fs::read(root.join("old.txt"))?, b"original");
+        assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"game");
+        assert_eq!(fs::read(&config)?, original);
+    }
+    // 首页的可选插件接口异常不会吞掉游戏版本和预下载结果。
+    service(
+        &mut files,
+        "getGamePlugins",
+        json!({"plugin_releases":false}),
+    );
+    assert!(execute(request(root, Op::PluginInfo, ""), offline(files.clone())?).is_err());
+    let home = execute(request(root, Op::Info, ""), offline(files)?)?;
+    assert_eq!(home["pre"], "2.0.0");
+    assert_eq!(home["plugin_update"], false);
+    Ok(())
+}
+
+#[test]
+fn locked_config_rolls_back_published_plugins() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let temp = tempdir()?;
+    let root = temp.path();
+    let mut files = sample("1.0.0", b"game")?;
+    execute(request(root, Op::Install, "1.0.0"), offline(files.clone())?)?;
+    let config = root.join("config.ini");
+    let original = fs::read(&config)?;
+    fs::write(root.join("existing.txt"), b"old")?;
+    plugin_fixture(&mut files, "existing.txt", b"new", Some(b"new"))?;
+    let info = execute(request(root, Op::PluginInfo, ""), offline(files.clone())?)?;
+    let target = info["plugin_target"].as_str().unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&config)?;
+    let err = execute(request(root, Op::Plugin, target), offline(files.clone())?).unwrap_err();
+    assert!(err.to_string().contains("config.ini"), "{err}");
+    assert_eq!(fs::read(root.join("existing.txt"))?, b"old");
+    assert_eq!(fs::read(&config)?, original);
+    drop(lock);
+    execute(request(root, Op::Plugin, target), offline(files)?)?;
+    assert_eq!(fs::read(root.join("existing.txt"))?, b"new");
     Ok(())
 }

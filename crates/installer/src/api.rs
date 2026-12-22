@@ -113,6 +113,10 @@ impl Game {
                 && game.config["default_download_mode"] == "DOWNLOAD_MODE_CHUNK",
             "暂不支持该安装包"
         );
+        // 插件清单独立发布，不依赖游戏分支、语音和预下载补丁。
+        if matches!(r.op, Op::PluginInfo | Op::Plugin) {
+            return Ok(game);
+        }
         game.branches = game
             .item(run, "getGameBranches", "game_branches", false)?
             .context("未获取到版本信息")?;
@@ -269,7 +273,7 @@ impl Selection {
         }
         Ok(sel)
     }
-    pub fn save(&self, root: &Path, cfg: &Value, run: &Run) -> Result<()> {
+    pub fn save_audio(&self, root: &Path, cfg: &Value, run: &Run) -> Result<()> {
         if let Some(file) = configured(root, cfg, "audio_pkg_scan_dir")? {
             let mut output = String::new();
             for (i, a) in AUDIO.iter().enumerate() {
@@ -280,6 +284,10 @@ impl Selection {
             }
             disk::commit(&file, output.as_bytes(), run)?;
         }
+        Ok(())
+    }
+    pub fn save(&self, root: &Path, cfg: &Value, run: &Run) -> Result<()> {
+        self.save_audio(root, cfg, run)?;
         if cfg["enable_scenario_pkg"] == true
             && let Some(file) = configured(root, cfg, "local_scenario_config_path")?
         {

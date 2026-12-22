@@ -1,4 +1,5 @@
 //! 附加包只能写入游戏目录。忽略插件的 command 字段，不执行安装脚本。
+pub(super) mod plugins;
 use super::*;
 use api::{Game, number, text};
 use std::{
@@ -79,7 +80,7 @@ fn extract(root: &Path, archive: &Path, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn package(root: &Path, pkg: &Value, run: &Run) -> Result<()> {
+fn package(root: &Path, destination: &Path, pkg: &Value, run: &Run) -> Result<()> {
     let size = number(pkg, "size")?;
     let hash = text(pkg, "md5")?;
     ensure!(sophon::valid_hash(hash), "扩展包校验信息无效");
@@ -88,30 +89,8 @@ fn package(root: &Path, pkg: &Value, run: &Run) -> Result<()> {
     assets::fetch_file(run, text(pkg, "url")?, &path, size, hash)?;
     run.advance(size)?;
     run.step("Decompressing", 0)?;
-    extract(root, &path, run)?;
+    extract(destination, &path, run)?;
     disk::remove(&path)
-}
-
-fn valid_plugin(root: &Path, pkg: &Value, run: &Run) -> Result<bool> {
-    let Some(validation) = pkg["validation"].as_str().filter(|v| !v.is_empty()) else {
-        return Ok(false);
-    };
-    let files: Vec<Value> = serde_json::from_str(validation)?;
-    for item in &files {
-        let path = disk::child(root, text(item, "path")?)?;
-        if !path.is_file() {
-            return Ok(false);
-        }
-        let size = if item["size"].is_null() {
-            path.metadata()?.len()
-        } else {
-            number(item, "size")?
-        };
-        if !disk::matches(&path, size, text(item, "md5")?, run)? {
-            return Ok(false);
-        }
-    }
-    Ok(!files.is_empty())
 }
 
 fn valid_sdk(root: &Path, sdk: &Value, run: &Run) -> Result<bool> {
@@ -124,37 +103,32 @@ fn valid_sdk(root: &Path, sdk: &Value, run: &Run) -> Result<bool> {
     })?;
     Ok(valid)
 }
-pub fn install(root: &Path, game: &Game, ini: &mut disk::Ini, run: &Run) -> Result<()> {
+pub fn install(
+    root: &Path,
+    game: &Game,
+    ini: &mut disk::Ini,
+    run: &Run,
+    repair: bool,
+) -> Result<()> {
     if let Some(w) = game.item(run, "getWPFPackages", "wpf_packages", false)? {
         let pkg = &w["wpf_package"];
         let version = text(pkg, "version")?;
         if ini.get("wpf_version") != version {
-            package(root, pkg, run)?;
+            package(root, root, pkg, run)?;
             ini.set("wpf_version", version)?;
         }
     }
     if let Some(s) = game.item(run, "getGameChannelSDKs", "game_channel_sdks", true)? {
         let version = text(&s, "version")?;
         if ini.get("sdk_version") != version || !valid_sdk(root, &s, run)? {
-            package(root, &s["channel_sdk_pkg"], run)?;
+            package(root, root, &s["channel_sdk_pkg"], run)?;
             ini.set("sdk_version", version)?;
         }
     }
-    if let Some(p) = game.item(run, "getGamePlugins", "plugin_releases", false)? {
-        for item in api::array(&p, "plugins")? {
-            let pkg = &item["plugin_pkg"];
-            if text(pkg, "url")?.to_ascii_uppercase().contains("DXSETUP") {
-                continue;
-            }
-            run.step("Verifying", 0)?;
-            if !valid_plugin(root, pkg, run)? {
-                package(root, pkg, run)?;
-            }
-            ini.set(
-                &format!("plugin_{}_version", text(item, "plugin_id")?),
-                text(item, "version")?,
-            )?;
-        }
+    plugins::install(root, game, ini, run, repair)?;
+    // 同版本修复不清理额外文件，也不动预下载资源。
+    if repair {
+        return Ok(());
     }
     if let Some(list) = game.item(
         run,

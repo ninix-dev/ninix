@@ -1,6 +1,7 @@
 //! Windows 游戏安装进程。只从父进程的管道接收一个请求，不启动游戏或插件。
 mod api;
 mod assets;
+mod bandwidth;
 mod disk;
 mod hdiff;
 mod hot;
@@ -26,6 +27,10 @@ use std::{
 #[serde(rename_all = "lowercase")]
 enum Op {
     Info,
+    RepairInfo,
+    PluginInfo,
+    Plugin,
+    Repair,
     Install,
     Update,
     Pre,
@@ -35,6 +40,10 @@ enum Op {
 #[derive(Deserialize)]
 struct Request {
     op: Op,
+    #[serde(default)]
+    threads: u8,
+    #[serde(default)]
+    metered: bool,
     biz: String,
     audio: u8,
     fresh: bool,
@@ -97,7 +106,7 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         ini.set("sub_channel", "1")?;
     } else {
         ensure!(
-            executable.is_file()
+            (executable.is_file() || matches!(r.op, Op::RepairInfo | Op::Repair | Op::Update))
                 && ini.get("game_biz") == r.biz
                 && ini.get("channel") == "1"
                 && ini.get("sub_channel") == "1"
@@ -106,11 +115,21 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         );
     }
     let game = api::Game::get(&run, &r, &mut ini, exe)?;
+    if matches!(r.op, Op::PluginInfo | Op::Plugin) {
+        return packages::plugins::execute(&root, &game, &mut ini, &run, &r, exe);
+    }
     let latest = game.latest()?;
     let local = ini.get("game_version").to_owned();
     let pre = game.pre(&local)?;
-    let prefs = api::Selection::read(&root, &game.config, &r)?;
+    let mut prefs = api::Selection::read(&root, &game.config, &r)?;
     let audio = prefs.audio;
+    if r.op == Op::Repair {
+        ensure!(
+            r.audio <= 15 && (r.audio == 0 || !r.biz.starts_with("bh3_")),
+            "修复语音选项无效"
+        );
+        prefs.audio |= r.audio;
+    }
     let key = format!("{local},{pre},{}", api::audio_label(audio));
     let mut cached = !pre.is_empty() && ini.get("predownload") == key;
     let free = disk::free(&root)?;
@@ -132,16 +151,22 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     } else {
         (0, 0)
     };
-    if r.op == Op::Info {
+    if matches!(r.op, Op::Info | Op::RepairInfo) {
+        // 首页插件查询失败不影响游戏主版本和预下载结果。手动检查会显示具体错误。
+        let plugin_update = r.op == Op::Info
+            && !r.fresh
+            && local == latest
+            && packages::plugins::available(&root, &game, &ini, &run).unwrap_or(false);
+        run.check()?;
         return Ok(
-            json!({"kind":"info","latest":latest,"local":local,"pre":pre,"resume":resume,"cached":cached,
+            json!({"kind":"info","plugin_update":plugin_update,"latest":latest,"local":local,"pre":pre,"resume":resume,"cached":cached,
           "bytes":bytes,"disk":disk,"free":free,"audio":audio}),
         );
     }
     ensure!(
         !r.target.is_empty()
             && r.target == if r.op == Op::Pre { pre } else { latest }
-            && (!matches!(r.op, Op::Pre | Op::Hot) || local == latest)
+            && (!matches!(r.op, Op::Pre | Op::Hot | Op::Repair) || local == latest)
             && (r.op != Op::Update || local != latest),
         "可用版本已变化，请重新检查"
     );
@@ -153,7 +178,8 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     run.check()?;
     let _lease = disk::lock(&root, exe, &run)?;
     ensure!(
-        ini.unchanged(&root)? && (r.fresh || executable.is_file()),
+        ini.unchanged(&root)?
+            && (r.fresh || executable.is_file() || matches!(r.op, Op::Repair | Op::Update)),
         "游戏目录已变化，请重新检查"
     );
     if r.fresh {
@@ -170,8 +196,17 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         }
         prefs.save(&root, &game.config, &run)?;
     }
+    let mut repaired = 0;
     match r.op {
-        Op::Info => unreachable!(),
+        Op::Info | Op::RepairInfo | Op::PluginInfo | Op::Plugin => unreachable!(),
+        Op::Repair => {
+            repaired = assets::install(&root, &game, &prefs, &local, None, &run)?;
+            packages::install(&root, &game, &mut ini, &run, true)?;
+            if prefs.audio != audio {
+                prefs.save_audio(&root, &game.config, &run)?;
+                ini.remove("predownload");
+            }
+        }
         Op::Hot => hot::update(&root, &game, &run)?,
         Op::Pre => {
             preload
@@ -181,7 +216,7 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         }
         Op::Update | Op::Install => {
             assets::install(&root, &game, &prefs, &local, build, &run)?;
-            packages::install(&root, &game, &mut ini, &run)?;
+            packages::install(&root, &game, &mut ini, &run, false)?;
             ini.remove("predownload");
             ini.set("game_version", latest)?;
         }
@@ -197,7 +232,7 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     if r.fresh {
         let _ = std::fs::remove_file(marker);
     }
-    Ok(json!({"kind":"done","executable":executable}))
+    Ok(json!({"kind":"done","executable":executable,"repaired":repaired}))
 }
 
 fn send(msg: &Value) -> io::Result<()> {
@@ -215,16 +250,17 @@ fn receive(cancel: Arc<AtomicBool>) -> Result<Value> {
     io::stdin().lock().take(131073).read_line(&mut line)?;
     ensure!(line.len() <= 131072, "安装任务过长");
     let request: Request = serde_json::from_str(&line).context("安装任务无效")?;
-    let stop = cancel.clone();
-    let info = request.op == Op::Info;
-    std::thread::spawn(move || {
-        let mut input = String::new();
-        let _ = io::stdin().lock().take(64).read_line(&mut input);
-        if input.trim() == "pause" || !info {
-            stop.store(true, Ordering::Release);
-        }
-    });
-    execute(request, Run::new(cancel)?)
+    let info = matches!(request.op, Op::Info | Op::RepairInfo | Op::PluginInfo);
+    let mut run = Run::configured(cancel.clone(), request.threads)?;
+    let tx = if request.metered && !info {
+        let (budget, tx) = bandwidth::Budget::channel();
+        run.budget = Some(budget);
+        Some(tx)
+    } else {
+        None
+    };
+    std::thread::spawn(move || bandwidth::listen(io::stdin().lock(), tx, &cancel, info));
+    execute(request, run)
 }
 
 fn main() -> ExitCode {

@@ -284,8 +284,63 @@ impl Ini {
             .get(&k.to_ascii_lowercase())
             .map_or("", |(_, v)| v.as_str())
     }
+    /// 独立更新插件只改对应版本键，保留其他字段的顺序、注释和换行。
+    pub fn save_plugins(&self, root: &Path, run: &Run) -> Result<()> {
+        let current = Self::load(root)?;
+        ensure!(current.original == self.original, "配置已更改，请重新检查");
+        let mut changed = self
+            .values
+            .iter()
+            .filter(|(key, (_, value))| {
+                key.starts_with("plugin_") && key.ends_with("_version") && current.get(key) != value
+            })
+            .collect::<BTreeMap<_, _>>();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let input = self.original.as_deref().context("缺少游戏配置")?;
+        let newline = if input.contains("\r\n") { "\r\n" } else { "\n" };
+        let mut out = String::new();
+        let mut insert = None;
+        let mut general = true;
+        for line in input.split_inclusive('\n') {
+            let trimmed = line.trim_start_matches('\u{feff}').trim();
+            if trimmed.starts_with('[') {
+                general = trimmed.eq_ignore_ascii_case("[General]");
+            }
+            if general
+                && let Some((key, _)) = trimmed.split_once('=')
+                && let Some((name, value)) = changed.remove(&key.trim().to_ascii_lowercase())
+            {
+                out.push_str(&format!("{name}={value}{newline}"));
+            } else {
+                out.push_str(line);
+            }
+            if general {
+                insert = Some(out.len());
+            }
+        }
+        if !changed.is_empty() {
+            let at = insert.context("未找到游戏配置段")?;
+            let mut extra = String::new();
+            if !out[..at].ends_with('\n') {
+                extra.push_str(newline);
+            }
+            for (name, value) in changed.into_values() {
+                extra.push_str(&format!("{name}={value}{newline}"));
+            }
+            out.insert_str(at, &extra);
+        }
+        commit(&root.join("config.ini"), out.as_bytes(), run)
+    }
+
     pub fn save(&self, root: &Path, run: &Run) -> Result<()> {
-        ensure!(self.unchanged(root)?, "配置已更改，请重新检查");
+        let current = Self::load(root)?;
+        ensure!(current.original == self.original, "配置已更改，请重新检查");
+        // 同版本修复通常无需更改配置，保留原文件的注释、换行和键顺序。
+        if current.values == self.values {
+            return Ok(());
+        }
         let mut out = "[General]\r\n".to_string();
         for (k, v) in self.values.values() {
             out.push_str(&format!("{k}={v}\r\n"))

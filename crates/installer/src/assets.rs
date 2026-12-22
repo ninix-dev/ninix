@@ -379,7 +379,7 @@ pub fn install(
     local: &str,
     build: Option<Value>,
     run: &Run,
-) -> Result<()> {
+) -> Result<usize> {
     let build = match build {
         Some(build) => build,
         None => game.build(run, false, false, None)?,
@@ -397,7 +397,8 @@ pub fn install(
         }
         names.insert(key(&f.name));
     }
-    if !local.is_empty() {
+    let repair = local == game.latest()?;
+    if !local.is_empty() && !repair {
         if game.has_patch(false, local) {
             let plan = patches(run, game, sel, local, false)?;
             cleanup = Preload::diffs(root, &plan)?.download(run)?;
@@ -485,7 +486,7 @@ pub fn install(
             }
         }
     }
-    if root.join("chunk").is_dir() {
+    if !repair && root.join("chunk").is_dir() {
         for c in files.iter().flat_map(|f| &f.file.chunks) {
             let path = cache(root, "chunk", &c.id)?;
             if disk::matches(&path, c.compressed, &c.packed_md5, run)? {
@@ -498,7 +499,7 @@ pub fn install(
         disk::remove(&path)?;
     }
     let _ = fs::remove_dir(root.join(".ninix-parts"));
-    Ok(())
+    Ok(jobs.len())
 }
 
 #[test]
@@ -509,6 +510,8 @@ fn official_manifests() -> Result<()> {
     let run = Run::new(Arc::new(AtomicBool::new(false)))?;
     for biz in ["hk4e_cn", "bh3_cn", "hkrpg_cn", "hyg_cn", "nap_cn"] {
         let req = Request {
+            threads: 0,
+            metered: false,
             biz: biz.to_owned(),
             audio: if biz == "bh3_cn" { 0 } else { 1 },
             op: Op::Info,

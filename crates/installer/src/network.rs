@@ -20,6 +20,7 @@ struct Progress {
 pub struct Run {
     #[cfg(test)]
     pub fixtures: Option<std::collections::HashMap<String, Vec<u8>>>,
+    pub(super) budget: Option<Mutex<bandwidth::Budget>>,
     client: Client,
     workers: usize,
     runtime: tokio::runtime::Runtime,
@@ -28,7 +29,12 @@ pub struct Run {
 }
 
 impl Run {
+    #[cfg(test)]
     pub fn new(cancel: Arc<AtomicBool>) -> Result<Self> {
+        Self::configured(cancel, 0)
+    }
+    pub fn configured(cancel: Arc<AtomicBool>, threads: u8) -> Result<Self> {
+        ensure!(threads <= 16, "下载线程数必须为 1 到 16 或自动");
         let client = Client::builder()
             .tls_backend_native()
             .https_only(true)
@@ -38,20 +44,25 @@ impl Run {
             .user_agent(concat!("Ninix/", env!("CARGO_PKG_VERSION")))
             .build()?;
         // 每个安装进程各有一个有界工作池。低配置机器减少并行解压的内存峰值。
-        let workers = std::env::var("NINIX_DOWNLOAD_THREADS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map(|v| v.clamp(1, 16))
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map_or(4, usize::from)
-                    .clamp(4, 8)
-            });
+        let workers = if threads != 0 {
+            usize::from(threads)
+        } else {
+            std::env::var("NINIX_DOWNLOAD_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .map(|v| v.clamp(1, 16))
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map_or(4, usize::from)
+                        .clamp(4, 8)
+                })
+        };
         Ok(Self {
             #[cfg(test)]
             fixtures: None,
             cancel,
             client,
+            budget: None,
             workers,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(workers.min(2))
@@ -129,6 +140,12 @@ impl Run {
     pub fn download(&self, url: &str, size: u64, offset: u64, out: &mut impl Write) -> Result<()> {
         self.stream(url, false, size, Some(offset), out)
     }
+    fn allowance(&self, count: usize) -> Result<usize> {
+        match &self.budget {
+            Some(budget) => budget.lock().unwrap().take(count, &self.cancel),
+            None => Ok(count),
+        }
+    }
     fn stream(
         &self,
         url: &str,
@@ -159,7 +176,12 @@ impl Run {
                 .get(key)
                 .with_context(|| format!("缺少测试资源 {key}"))?;
             ensure!(data.len() as u64 <= limit, "测试资源过大");
-            out.write_all(data.get(offset as usize..).context("测试资源不完整")?)?;
+            let mut rest = data.get(offset as usize..).context("测试资源不完整")?;
+            while !rest.is_empty() {
+                let n = self.allowance(rest.len())?;
+                out.write_all(&rest[..n])?;
+                rest = &rest[n..];
+            }
             return Ok(());
         }
         let req = if post {
@@ -204,18 +226,26 @@ impl Run {
             );
             let mut total = offset;
             while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
-                self.check()?;
-                total += bytes.len() as u64;
-                ensure!(total <= limit, "下载超过清单指定的长度");
-                out.write_all(&bytes)?;
-                let mut p = self.progress.lock().unwrap();
-                p.received += bytes.len() as u64;
-                if resume.is_some() {
-                    p.pending += total - credited;
-                    credited = total;
-                }
-                if p.step == "Downloading" && p.last.elapsed() >= Duration::from_millis(350) {
-                    p.emit()?;
+                ensure!(
+                    bytes.len() as u64 <= limit - total,
+                    "下载超过清单指定的长度"
+                );
+                let mut rest = bytes.as_ref();
+                while !rest.is_empty() {
+                    self.check()?;
+                    let n = self.allowance(rest.len())?;
+                    out.write_all(&rest[..n])?;
+                    rest = &rest[n..];
+                    total += n as u64;
+                    let mut p = self.progress.lock().unwrap();
+                    p.received += n as u64;
+                    if resume.is_some() {
+                        p.pending += total - credited;
+                        credited = total;
+                    }
+                    if p.step == "Downloading" && p.last.elapsed() >= Duration::from_millis(350) {
+                        p.emit()?;
+                    }
                 }
             }
             Ok(())
@@ -286,6 +316,29 @@ impl Progress {
         send(
             &json!({"kind":"progress","step":self.step,"total":self.total,"finished":finished,"speed":self.speed,"percent":percent}),
         )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn thread_override_bounds_and_metered_resume() -> Result<()> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(Run::configured(cancel.clone(), 17).is_err());
+        let mut run = Run::configured(cancel, 3)?;
+        assert_eq!(run.workers, 3);
+        run.fixtures = Some([("block".to_owned(), b"0123456789".to_vec())].into());
+        let (gate, tx) = bandwidth::Budget::channel();
+        run.budget = Some(gate);
+        tx.send(3)?;
+        let mut written = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(move || tx.send(2).unwrap());
+            run.download("https://example.invalid/block", 10, 5, &mut written)
+        })?;
+        assert_eq!(written, b"56789");
         Ok(())
     }
 }

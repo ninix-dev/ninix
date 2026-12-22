@@ -28,11 +28,19 @@ def request(exe, data, pause=False):
             proc.stdin.write(json.dumps(data) + '\n')
             proc.stdin.flush()
             started = False
+            granted = False
             for line in proc.stdout:
                 msg = json.loads(line)
+                if msg['kind'] == 'budget':
+                    assert data.get('metered')
+                    if not started:
+                        proc.stdin.write('{"grant":262144}\n')
+                        proc.stdin.flush()
+                        granted = True
+                    continue
                 if msg['kind'] != 'progress':
                     if pause:
-                        assert started and msg['kind'] == 'paused', msg
+                        assert started and granted and msg['kind'] == 'paused', msg
                     assert proc.wait(10) == int(msg['kind'] == 'error'), msg
                     return msg
                 if pause and not started and msg['step'] == 'Downloading' and msg['finished'] > 0:
@@ -62,7 +70,10 @@ def test(args, base):
 
     sentinel = folder / 'preserve.txt'
     sentinel.write_text('preserve')
-    for changes in [{}, dict(biz='unsupported'), dict(audio=0), dict(op='hot', biz='nap_cn'),
+    assert '线程' in query(threads=17)['message']
+    for changes in [{}, dict(biz='unsupported'), dict(op='repair'), dict(op='repairinfo'),
+                    dict(op='plugin'), dict(op='plugininfo'), dict(op='plugininfo', fresh=False),
+                    dict(op='plugin', fresh=False), dict(audio=0), dict(op='hot', biz='nap_cn'),
                     dict(path=str(base.anchor)), dict(op='update', fresh=False)]:
         assert query(**changes)['kind'] == 'error'
     assert list(folder.iterdir()) == [sentinel] and sentinel.read_text() == 'preserve'
@@ -120,7 +131,8 @@ def test(args, base):
         for attempt in range(2):
             if attempt:
                 assert query(biz=biz, audio=audio)['resume']
-            request(args.exe, {**data, 'biz': biz, 'audio': audio, 'op': 'install', 'target': target}, pause=True)
+            request(args.exe, {**data, 'biz': biz, 'audio': audio, 'op': 'install', 'target': target,
+                               'threads': 3, 'metered': True}, pause=True)
             root = Path(data['path'])
             assert (root/'.ninix-install').is_file() and not (root/'config.ini').exists()
             assert not (root/'.ninix-lock').exists()
