@@ -227,6 +227,10 @@ pub(crate) struct Info {
     #[serde(default)]
     pub plugin_update: bool,
     #[serde(default)]
+    pub hot_update: bool,
+    #[serde(default)]
+    pub hot_check_failed: bool,
+    #[serde(default)]
     pub plugin_target: String,
     #[serde(default)]
     pub plugins: Vec<Plugin>,
@@ -242,6 +246,13 @@ pub(crate) struct Info {
 }
 
 impl Info {
+    pub fn hot_available(&self) -> bool {
+        self.local == self.latest
+            && !self.plugin_update
+            && self.hot_update
+            && !self.hot_check_failed
+    }
+
     pub fn update(&self) -> Option<&str> {
         fn version(s: &str) -> Option<[u32; 4]> {
             let mut values = [0; 4];
@@ -302,7 +313,7 @@ impl Control {
         }
     }
 
-    fn request(job: &Job) -> Result<(PathBuf, serde_json::Value)> {
+    fn request(job: &Job, check_hot: bool) -> Result<(PathBuf, serde_json::Value)> {
         let exe = std::env::current_exe()?
             .parent()
             .context("找不到应用目录")?
@@ -310,14 +321,17 @@ impl Control {
         ensure!(exe.is_file(), "缺少 ninix-install.exe，请使用完整安装包");
         let mut request = serde_json::to_value(job)?;
         request["biz"] = job.biz().into();
+        if check_hot && job.op == Op::Info && !job.fresh && job.game == LauncherGame::Genshin {
+            request["check_hot"] = true.into();
+        }
         Ok((exe, request))
     }
 
     /// 仅供后台检查使用。复用安装协议，不持有数据库或前台任务的控制管道。
-    pub fn inspect(&self, path: &Path, game: LauncherGame) -> Result<Info> {
+    pub fn inspect(&self, path: &Path, game: LauncherGame, check_hot: bool) -> Result<Info> {
         let job = Job::installed(path)?;
         ensure!(job.game == game, "游戏与配置不匹配");
-        let (exe, request) = Self::request(&job)?;
+        let (exe, request) = Self::request(&job, check_hot)?;
         let (tx, _rx) = async_channel::unbounded();
         match run(&exe, request, self.0.clone(), &tx, None, None)? {
             Reply::Info(info) => Ok(info),
@@ -331,8 +345,9 @@ impl Control {
         db: &Database,
         threads: u8,
         bandwidth: Bandwidth,
+        check_hot: bool,
     ) -> Result<(Self, async_channel::Receiver<Reply>)> {
-        let (exe, mut request) = Self::request(&job)?;
+        let (exe, mut request) = Self::request(&job, check_hot)?;
         let bandwidth = (!job.op.query()).then_some(bandwidth);
         request["threads"] = threads.into();
         request["metered"] = bandwidth.is_some().into();

@@ -522,6 +522,7 @@ fn official_manifests() -> Result<()> {
         let req = Request {
             threads: 0,
             metered: false,
+            check_hot: false,
             biz: biz.to_owned(),
             audio: if biz == "bh3_cn" { 0 } else { 1 },
             op: Op::Info,

@@ -10,6 +10,7 @@ fn request(root: &Path, op: Op, target: &str) -> Request {
     Request {
         threads: 0,
         metered: false,
+        check_hot: false,
         path: root.into(),
         op,
         biz: "hyg_cn".into(),
@@ -296,6 +297,118 @@ fn corrupted_chunk_never_commits_config() -> Result<()> {
         offline(sample("1.0.0", b"good")?)?,
     )?;
     assert_eq!(fs::read(root.join("PetitPlanet.exe"))?, b"good");
+    Ok(())
+}
+
+#[test]
+fn hot_checks_are_optional_read_only_and_follow_game_and_plugin_updates() -> Result<()> {
+    for (biz, exe, channel) in [
+        ("hk4e_cn", "YuanShen.exe", "CNRELWin"),
+        ("hk4e_global", "GenshinImpact.exe", "OSRELWin"),
+    ] {
+        let tmp = tempdir()?;
+        let root = tmp.path();
+        let data = root.join(format!("{}_Data", exe.trim_end_matches(".exe")));
+        let streaming = data.join("StreamingAssets");
+        fs::create_dir_all(&streaming)?;
+        fs::write(streaming.join("res_versions_streaming"), [])?;
+        fs::write(root.join(exe), [])?;
+        let ini =
+            format!("[General]\ngame_biz={biz}\nchannel=1\nsub_channel=1\ngame_version=7.3.0\n");
+        fs::write(root.join("config.ini"), &ini)?;
+        let mut files = Fixtures::new();
+        let game = json!({"id":"product","biz":biz,"display_status":"LAUNCHER_GAME_DISPLAY_STATUS_AVAILABLE"});
+        service(&mut files, "getGames", json!({"games":[game]}));
+        service(
+            &mut files,
+            "getGameConfigs",
+            json!({"launch_configs":[{"game":game,
+            "exe_file_name":exe,"default_download_mode":"DOWNLOAD_MODE_CHUNK"}]}),
+        );
+        service(
+            &mut files,
+            "getGameBranches",
+            json!({"game_branches":[{"game":game,"main":branch("7.3.0",false)}]}),
+        );
+        service(&mut files, "getGamePlugins", json!({"plugin_releases":[]}));
+        let inspect = |files: &Fixtures, check_hot: bool, op| {
+            let mut req = request(root, op, "");
+            req.biz = biz.into();
+            req.check_hot = check_hot;
+            execute(req, offline(files.clone())?)
+        };
+        assert_eq!(inspect(&files, false, Op::Info)?["hot_check_failed"], false);
+        assert_eq!(
+            inspect(&files, true, Op::RepairInfo)?["hot_check_failed"],
+            false
+        );
+        let unavailable = inspect(&files, true, Op::Info)?;
+        assert_eq!(unavailable["latest"], "7.3.0");
+        assert_eq!(unavailable["hot_check_failed"], true);
+        assert_eq!(unavailable["hot_update"], false);
+        files.insert(
+            channel.into(),
+            hot::dispatch::Region {
+                resources: "https://test.invalid/res".into(),
+                data: "https://test.invalid/data".into(),
+                res: Some(hot::dispatch::Version {
+                    version: 4,
+                    branch: "main".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        files.insert("base_revision".into(), b"3 audio".to_vec());
+        files.insert(
+            "patch_node_versions".into(),
+            br#"{"branch":"main","revision":8}"#.to_vec(),
+        );
+        assert_eq!(inspect(&files, false, Op::Info)?["hot_update"], false);
+        files.insert("game_running".into(), vec![]);
+        assert_eq!(inspect(&files, true, Op::Info)?["hot_update"], false);
+        files.remove("game_running");
+        assert_eq!(inspect(&files, true, Op::Info)?["hot_update"], true);
+        assert!(!data.join("Persistent").exists());
+        let mut approved = files.clone();
+        approved.insert("res_versions_external".into(), vec![]);
+        approved.insert("data_versions".into(), vec![]);
+        let mut update = request(root, Op::Hot, "7.3.0");
+        update.biz = biz.into();
+        assert_eq!(execute(update, offline(approved)?)?["kind"], "done");
+        assert_eq!(
+            fs::read_to_string(data.join("Persistent/ChannelName"))?,
+            channel
+        );
+        let current = inspect(&files, true, Op::Info)?;
+        assert_eq!(current["hot_update"], false);
+        assert_eq!(current["hot_check_failed"], false);
+        fs::write(data.join("Persistent/PatchDone"), "7")?;
+        assert_eq!(inspect(&files, true, Op::Info)?["hot_update"], true);
+        service(
+            &mut files,
+            "getGamePlugins",
+            json!({"plugin_releases":[{"game":game,
+            "plugins":[{"plugin_id":"test","version":"1","plugin_pkg":{
+                "url":"https://test.invalid/test","md5":hash(b"x"),"size":1}}]}]}),
+        );
+        let plugin = inspect(&files, true, Op::Info)?;
+        assert_eq!(plugin["plugin_update"], true);
+        assert_eq!(plugin["hot_update"], false);
+        service(
+            &mut files,
+            "getGameBranches",
+            json!({"game_branches":[{"game":game,"main":branch("7.4.0",false)}]}),
+        );
+        let newer = inspect(&files, true, Op::Info)?;
+        assert_eq!(newer["latest"], "7.4.0");
+        assert_eq!(newer["plugin_update"], false);
+        assert_eq!(newer["hot_update"], false);
+        assert_eq!(fs::read_to_string(root.join("config.ini"))?, ini);
+        assert_eq!(fs::read_to_string(data.join("Persistent/PatchDone"))?, "7");
+        assert!(!root.join(install_state::LOCK).exists());
+    }
     Ok(())
 }
 

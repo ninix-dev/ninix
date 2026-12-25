@@ -156,20 +156,23 @@ impl Ninix {
                 fg,
             )));
         } else {
-            let (event, label, tip) = if let Some(version) = self.home_update() {
-                (
+            let (event, label, tip) = match self.home_update() {
+                Some(downloads::HomeUpdate::Game(version)) => (
                     Action::Download(downloads::Event::Manage(i)),
                     "更新游戏",
                     format!("查看 {name} {version} 更新"),
-                )
-            } else if self.home_plugin_update() {
-                (
+                ),
+                Some(downloads::HomeUpdate::Plugin) => (
                     Action::Download(downloads::Event::Plugins(i)),
                     "更新插件",
                     format!("查看{name}的插件更新"),
-                )
-            } else {
-                (Action::Launch(i), "开始游戏", format!("启动{name}"))
+                ),
+                Some(downloads::HomeUpdate::Hot) => (
+                    Action::Download(downloads::Event::Manage(i)),
+                    "热更新",
+                    format!("查看{name}的游戏内资源更新"),
+                ),
+                None => (Action::Launch(i), "开始游戏", format!("启动{name}")),
             };
             launch = launch.child(
                 press(cx, event)

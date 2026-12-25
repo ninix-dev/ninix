@@ -110,7 +110,14 @@ pub fn free(root: &Path) -> Result<u64> {
     Ok(n)
 }
 
-fn idle(exe: &str) -> Result<()> {
+pub(super) fn idle(exe: &str, run: &Run) -> Result<()> {
+    run.check()?;
+    // 离线夹具的进程状态与本机真实安装隔离。
+    #[cfg(test)]
+    if let Some(files) = &run.fixtures {
+        ensure!(!files.contains_key("game_running"), "请先退出游戏再继续");
+        return Ok(());
+    }
     unsafe {
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if h == INVALID_HANDLE_VALUE {
@@ -169,7 +176,7 @@ pub fn lock(root: &Path, exe: &str, run: &Run) -> Result<File> {
             }
         }
     }
-    idle(exe)?;
+    idle(exe, run)?;
     Ok(lock)
 }
 

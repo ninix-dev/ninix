@@ -239,6 +239,7 @@ impl Ninix {
                     .path
                     .clone();
                 self.lib.remove(i)?;
+                self.downloads.forget_location(&path);
                 self.refresh_installations(cx);
                 if changed {
                     if self.lib.data.games.is_empty() {
@@ -249,6 +250,9 @@ impl Ninix {
                 crate::launch_options::Options::default()
                     .save(&self.lib.dir, &path)
                     .context("已从游戏库移除，但未能清除该安装的启动设置")?;
+                self.media
+                    .set_hot_update_check(&self.lib.dir, &path, false)
+                    .context("已从游戏库移除，但未能清除热更新设置")?;
                 self.message("已从游戏库移除，本地文件保留", false, cx);
             }
             Action::Cancel => (),

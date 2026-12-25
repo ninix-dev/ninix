@@ -17,7 +17,38 @@ struct Check {
     offer: Option<Offer>,
     update: Option<String>,
     plugin_update: bool,
+    hot_update: bool,
     probe: Option<Control>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ui) enum HomeUpdate<'a> {
+    Game(&'a str),
+    Plugin,
+    Hot,
+}
+
+impl Check {
+    fn next(&self) -> Option<HomeUpdate<'_>> {
+        if let Some(version) = &self.update {
+            Some(HomeUpdate::Game(version))
+        } else if self.plugin_update {
+            Some(HomeUpdate::Plugin)
+        } else {
+            self.hot_update.then_some(HomeUpdate::Hot)
+        }
+    }
+
+    fn from_info(at: Instant, info: Option<&Info>) -> Self {
+        Self {
+            at,
+            offer: info.and_then(Offer::from_info),
+            update: info.and_then(Info::update).map(str::to_owned),
+            plugin_update: info.is_some_and(|i| i.local == i.latest && i.plugin_update),
+            hot_update: info.is_some_and(Info::hot_available),
+            probe: None,
+        }
+    }
 }
 
 struct Offer {
@@ -59,13 +90,7 @@ impl Preloads {
         if !job.fresh {
             self.by_dir.insert(
                 job.path.clone(),
-                Check {
-                    at: Instant::now(),
-                    probe: None,
-                    offer: Offer::from_info(info),
-                    update: info.update().map(str::to_owned),
-                    plugin_update: info.local == info.latest && info.plugin_update,
-                },
+                Check::from_info(Instant::now(), Some(info)),
             );
         }
     }
@@ -79,7 +104,9 @@ impl Preloads {
 
     pub(super) fn finished(&mut self, job: &Job) {
         if job.op == Op::Pre {
-            let plugin_update = self.by_dir.get(&job.path).is_some_and(|c| c.plugin_update);
+            let previous = self.by_dir.get(&job.path);
+            let plugin_update = previous.is_some_and(|c| c.plugin_update);
+            let hot_update = previous.is_some_and(|c| c.hot_update);
             self.by_dir.insert(
                 job.path.clone(),
                 Check {
@@ -87,6 +114,7 @@ impl Preloads {
                     probe: None,
                     update: None,
                     plugin_update,
+                    hot_update,
                     offer: Some(Offer {
                         version: job.target.clone(),
                         bytes: 0,
@@ -101,22 +129,25 @@ impl Preloads {
 }
 
 impl Ninix {
-    fn home_check(&self) -> Option<&Check> {
+    pub(in crate::ui) fn home_update(&self) -> Option<HomeUpdate<'_>> {
         let data = &self.lib.data;
         if self.media.offline() || self.downloads.selected_task(data).is_some() {
             return None;
         }
-        let dir = data.current()?.path.parent()?;
-        self.downloads.preloads.by_dir.get(dir)
-    }
-
-    pub(in crate::ui) fn home_update(&self) -> Option<&str> {
-        self.home_check()?.update.as_deref()
-    }
-
-    pub(in crate::ui) fn home_plugin_update(&self) -> bool {
-        self.home_check()
-            .is_some_and(|s| s.update.is_none() && s.plugin_update)
+        let game = data.current()?;
+        let result = self
+            .downloads
+            .preloads
+            .by_dir
+            .get(game.path.parent()?)?
+            .next()?;
+        if result == HomeUpdate::Hot
+            && (game.product() != Some(LauncherGame::Genshin)
+                || !self.media.checks_hot_updates(&game.path))
+        {
+            return None;
+        }
+        Some(result)
     }
 
     /// 复用首页可见时的低频时钟。按安装目录区分国服、国际服和同一游戏的多份副本。
@@ -124,6 +155,9 @@ impl Ninix {
         let d = &mut self.downloads;
         if self.page != Page::Home
             || self.media.offline()
+            || self.lib.running(self.lib.data.selected)
+            || self.lib.starting(self.lib.data.selected)
+            || self.game_settings.as_ref().is_some_and(|d| d.operating())
             || d.draft.busy()
             || d.selected_task(&self.lib.data).is_some()
         {
@@ -148,19 +182,18 @@ impl Ninix {
 
         let root = root.to_owned();
         let exe = game.path.clone();
+        let check_hot = product == LauncherGame::Genshin && self.media.checks_hot_updates(&exe);
         let at = Instant::now();
         let probe = Control::default();
-        let check = d.preloads.by_dir.entry(root.clone()).or_insert(Check {
-            at,
-            offer: None,
-            update: None,
-            plugin_update: false,
-            probe: None,
-        });
+        let check = d
+            .preloads
+            .by_dir
+            .entry(root.clone())
+            .or_insert_with(|| Check::from_info(at, None));
         check.at = at;
         check.plugin_update = false;
         check.probe = Some(probe.clone());
-        let work = cx.background_spawn(async move { probe.inspect(&exe, product).ok() });
+        let work = cx.background_spawn(async move { probe.inspect(&exe, product, check_hot).ok() });
         cx.spawn(async move |this, cx| {
             let info = work.await;
             let _ = this.update(cx, |app, cx| {
@@ -174,13 +207,16 @@ impl Ninix {
                 else {
                     return;
                 };
-                state.probe = None;
-                state.update = info.as_ref().and_then(Info::update).map(str::to_owned);
-                state.plugin_update |= info
-                    .as_ref()
-                    .is_some_and(|i| i.local == i.latest && i.plugin_update);
-                state.offer = info.as_ref().and_then(Offer::from_info);
+                let manual_plugin = state.plugin_update;
+                *state = Check::from_info(at, info.as_ref());
+                state.plugin_update |= manual_plugin;
                 if app.lib.data.current().and_then(|g| g.path.parent()) == Some(root.as_path()) {
+                    if check_hot
+                        && info.is_some_and(|i| i.hot_check_failed)
+                        && app.page == Page::Home
+                    {
+                        app.message("热更新检查失败，可在「更新与预下载」中重试", true, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -351,6 +387,8 @@ mod tests {
             latest: latest.into(),
             local: local.into(),
             plugin_update: true,
+            hot_update: false,
+            hot_check_failed: false,
             plugin_target: String::new(),
             plugins: Vec::new(),
             pre: "4.0.0".into(),
@@ -360,6 +398,53 @@ mod tests {
             disk: 25,
             free: 0,
             audio: 1,
+        }
+    }
+
+    #[test]
+    fn hot_update_is_per_install_and_yields_to_game_and_plugin_updates() {
+        let mut cache = Preloads::default();
+        let job = Job {
+            path: "cn".into(),
+            fresh: false,
+            ..Job::default()
+        };
+        let mut data = info("7.3.0", "7.4.0");
+        data.hot_update = true;
+        cache.record(&job, &data);
+        assert_eq!(
+            cache.by_dir[&job.path].next(),
+            Some(HomeUpdate::Game("7.4.0"))
+        );
+        data.local.clone_from(&data.latest);
+        cache.record(&job, &data);
+        assert_eq!(cache.by_dir[&job.path].next(), Some(HomeUpdate::Plugin));
+        data.plugin_update = false;
+        cache.record(&job, &data);
+        assert_eq!(cache.by_dir[&job.path].next(), Some(HomeUpdate::Hot));
+        cache.record_plugin(&job, true);
+        assert_eq!(cache.by_dir[&job.path].next(), Some(HomeUpdate::Plugin));
+        cache.record_plugin(&job, false);
+        cache.finished(&Job {
+            op: Op::Pre,
+            target: data.pre.clone(),
+            ..job.clone()
+        });
+        assert!(cache.by_dir[&job.path].offer.as_ref().unwrap().cached);
+        assert_eq!(cache.by_dir[&job.path].next(), Some(HomeUpdate::Hot));
+        let other = Job {
+            path: "global".into(),
+            ..job.clone()
+        };
+        data.hot_check_failed = true;
+        cache.record(&other, &data);
+        assert_eq!(cache.by_dir[&other.path].next(), None);
+        assert!(cache.by_dir[&other.path].offer.is_some());
+        for op in [Op::Update, Op::Plugin, Op::Hot, Op::Repair] {
+            cache.record(&job, &info("7.3.0", "7.4.0"));
+            cache.finished(&Job { op, ..job.clone() });
+            assert!(!cache.by_dir.contains_key(&job.path));
+            assert!(cache.by_dir.contains_key(&other.path));
         }
     }
 

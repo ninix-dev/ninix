@@ -46,6 +46,8 @@ struct Request {
     threads: u8,
     #[serde(default)]
     metered: bool,
+    #[serde(default)]
+    check_hot: bool,
     biz: String,
     audio: u8,
     fresh: bool,
@@ -154,14 +156,24 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         (0, 0)
     };
     if matches!(r.op, Op::Info | Op::RepairInfo) {
-        // 首页插件查询失败不影响游戏主版本和预下载结果。手动检查会显示具体错误。
-        let plugin_update = r.op == Op::Info
-            && !r.fresh
-            && local == latest
-            && packages::plugins::available(&root, &game, &ini, &run).unwrap_or(false);
+        // 附加检查失败不能丢掉主版本和预下载信息。查询不加写锁，也不创建 Persistent。
+        let current = r.op == Op::Info && !r.fresh && local == latest;
+        let plugin_update =
+            current && packages::plugins::available(&root, &game, &ini, &run).unwrap_or(false);
+        let hot = if current
+            && !plugin_update
+            && r.check_hot
+            && r.biz.starts_with("hk4e_")
+            && disk::idle(exe, &run).is_ok()
+        {
+            hot::check(&root, &game, &run).map(|update| update.is_some())
+        } else {
+            Ok(false)
+        };
         run.check()?;
         return Ok(
-            json!({"kind":"info","plugin_update":plugin_update,"latest":latest,"local":local,"pre":pre,"resume":resume,"cached":cached,
+            json!({"kind":"info","plugin_update":plugin_update,"hot_update":matches!(hot, Ok(true)),
+          "hot_check_failed":hot.is_err(),"latest":latest,"local":local,"pre":pre,"resume":resume,"cached":cached,
           "bytes":bytes,"disk":disk,"free":free,"audio":audio}),
         );
     }
@@ -209,7 +221,11 @@ fn execute(r: Request, run: Run) -> Result<Value> {
                 ini.remove("predownload");
             }
         }
-        Op::Hot => hot::update(&root, &game, &run)?,
+        Op::Hot => {
+            if let Some(update) = hot::check(&root, &game, &run)? {
+                hot::synchronize(update, &run)?;
+            }
+        }
         Op::Pre => {
             preload
                 .context("预下载版本已变化，请重新检查")?

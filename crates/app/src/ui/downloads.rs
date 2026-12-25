@@ -8,6 +8,7 @@ use std::{
 };
 mod folders;
 mod preload;
+pub(super) use preload::HomeUpdate;
 mod tasks;
 pub(crate) mod tuning;
 use tasks::Transfer;
@@ -573,11 +574,21 @@ impl Ninix {
             }
         }
         job.op = op;
+        let check_hot =
+            op == Op::Info
+                && job.game == LauncherGame::Genshin
+                && !job.fresh
+                && self.lib.data.current().is_some_and(|g| {
+                    job.matches(&g.path) && self.media.checks_hot_updates(&g.path)
+                })
+                && !self.lib.running(self.lib.data.selected)
+                && !self.lib.starting(self.lib.data.selected);
         let (control, rx) = Control::start(
             job.clone(),
             &self.lib.db,
             self.media.tuning().threads,
             d.bandwidth.clone(),
+            check_hot,
         )?;
         let task = if let Some(id) = resume {
             d.task_mut(id).context("任务已结束")?
@@ -1094,8 +1105,20 @@ impl Transfer {
                     } else {
                         format!("{} 可预下载", info.pre)
                     };
+                    let hot = self.job.game == LauncherGame::Genshin && info.hot_available();
+                    if info.hot_check_failed {
+                        body = body.child(subtitle("热更新检查失败，可点击「热更新」重试。"));
+                    }
                     line = line
-                        .child(strong("已是最新版", 14., colors().success))
+                        .child(strong(
+                            if hot {
+                                "有热更新"
+                            } else {
+                                "主版本已是最新"
+                            },
+                            14.,
+                            colors().success,
+                        ))
                         .child(subtitle(&state))
                         .child(space());
                     if self.job.game == LauncherGame::Genshin {
@@ -1104,7 +1127,7 @@ impl Transfer {
                             action(Event::Run(Op::Hot)),
                             "refresh-cw",
                             "热更新",
-                            false,
+                            hot,
                         ));
                     }
                     if !info.pre.is_empty() && !info.cached {
@@ -1120,7 +1143,13 @@ impl Transfer {
                         if !info.enough_space() {
                             line = line.child(strong("磁盘可用空间不足", 14., colors().error));
                         } else {
-                            line = line.child(run(Op::Pre));
+                            line = line.child(button(
+                                cx,
+                                action(Event::Run(Op::Pre)),
+                                "download",
+                                Op::Pre.title(),
+                                !hot,
+                            ));
                         }
                     }
                 }

@@ -99,6 +99,8 @@ flowchart LR
 
 首页的 `info.plugin_update` 仅在本地与正式版相同时检查，插件接口异常不影响本体版本。`plugininfo` 只读检查，返回待更新列表、总量和 `plugin_target`。`plugin` 启动和续传时重算游戏版本与插件清单摘要，不依赖游戏补丁、语音和预下载接口。`crates/installer/src/packages/plugins.rs` 复用官方附加包下载、解压和文件校验，暂存目录通过验证后才替换文件。独立更新遇到写入失败或暂停时撤回已替换的文件，无法还原时保留原件并提示路径。安装器忽略插件命令和 DXSETUP。新增下载操作时要同时核对两端的查询判断、任务恢复、备份校验与首页入口。
 
+《原神》的自动检查开关保存在 `settings.json` 的 `hot_update_checks` 中，以主程序路径为键，默认关闭。开启后首页和「更新与预下载」的 `info` 请求带上 `check_hot: true`。安装器仅在游戏未运行、主版本一致且没有待更新插件时调用 `hot::check`，只读比对资源清单、下载偏好、补丁和版本标记。`hot_update` 表示有可用热更新，`hot_check_failed` 表示检查失败，不影响其他版本信息。用户确认后才创建 `hot` 任务，获取安装锁后重新检查并同步。正式更新、插件更新和热更新完成后清除该目录的检查结果，首页下次刷新时重新查询。
+
 账号选择在 `ui/game_settings/options/form.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。游戏登录仍须校验主程序和渠道。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
 
 数据库版本 4 增加 `plugin` 操作，保留版本 3 的 `repair` 操作和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql`、`v2_downloads.sql` 和 `v3_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
@@ -145,7 +147,7 @@ cargo build --workspace --release --locked
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入、数据库备份和缓存上限。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
 | 游玩统计与下载设置 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、同名安装隔离，以及下载设置的预设、小数输入、错误纠正、保存和取消 |
 | 多任务限速 | `python scripts/download_limit_test.py` 从任务列表打开下载设置，用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。可用 `--exe` 指定离线测试副本，不会获取真实游戏资源 |
-| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传 |
+| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传，以及热更新开关、首页提示、确认下载和完成后复查 |
 | 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传 |
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |

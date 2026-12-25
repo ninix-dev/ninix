@@ -73,7 +73,28 @@ struct Job {
     item: Item,
 }
 
-pub fn update(root: &Path, game: &Game, run: &Run) -> Result<()> {
+struct Local {
+    streaming: PathBuf,
+    persist: PathBuf,
+    hash: String,
+    channel: &'static str,
+    latest: String,
+}
+
+pub(super) struct Update {
+    local: Local,
+    reset: bool,
+    preferences: Value,
+    revision: Option<u64>,
+    revisions: [(&'static str, String); 5],
+    res_url: String,
+    audio_url: String,
+    data_url: String,
+    silence_url: String,
+}
+
+/// 只读检查与正式任务共用判断。正式任务持有目录锁后重新检查，不复用首页的结果。
+pub(super) fn check(root: &Path, game: &Game, run: &Run) -> Result<Option<Update>> {
     let (folder, channel) = if game.global {
         ("GenshinImpact_Data", "OSRELWin")
     } else {
@@ -85,26 +106,21 @@ pub fn update(root: &Path, game: &Game, run: &Run) -> Result<()> {
     let base = disk::child(&streaming, "res_versions_streaming")?;
     let hash = disk::digest(&mut File::open(base).context("未找到游戏资源清单")?, run)?;
     let region = dispatch::query(game, run, channel)?;
-    synchronize(
-        &streaming,
-        &persist,
-        &hash,
-        channel,
-        game.latest()?,
+    prepare(
+        Local {
+            streaming,
+            persist,
+            hash,
+            channel,
+            latest: game.latest()?.to_owned(),
+        },
         region,
         run,
     )
 }
 
-fn synchronize(
-    streaming: &Path,
-    persist: &Path,
-    hash: &str,
-    channel: &str,
-    latest: &str,
-    region: dispatch::Region,
-    run: &Run,
-) -> Result<()> {
+fn prepare(local: Local, region: dispatch::Region, run: &Run) -> Result<Option<Update>> {
+    let persist = &local.persist;
     let res = region.res.context("未找到资源版本")?;
     let res_url = format!(
         "{}/output_{}_{}/client/StandaloneWindows64",
@@ -136,23 +152,78 @@ fn synchronize(
     }
     let pref_path = disk::child(persist, "DownloadPref")?;
     let old = pref::read(&pref_path).ok();
-    let reset =
-        old.is_none() || !state(persist, "base_res_version_hash")?.eq_ignore_ascii_case(hash);
-    let mut preferences=old.unwrap_or_else(||json!({"resCategoryStatusDict":{},"incrementVerify":true,"redownloadUselessAudio":false,"redownloadUselessVideo":false}));
+    let reset = old.is_none()
+        || !state(persist, "base_res_version_hash")?.eq_ignore_ascii_case(&local.hash);
+    let mut preferences = old.unwrap_or_else(|| {
+        json!({
+            "resCategoryStatusDict": {}, "incrementVerify": true,
+            "redownloadUselessAudio": false, "redownloadUselessVideo": false
+        })
+    });
     let mut changed = reset
-        || preferences["scriptVersion"] != latest
-        || state(persist, "ScriptVersion")? != latest
-        || state(persist, "ChannelName")? != channel;
+        || preferences["scriptVersion"] != local.latest
+        || state(persist, "ScriptVersion")? != local.latest
+        || state(persist, "ChannelName")? != local.channel;
     if let Some(rev) = revision {
         changed |= state(persist, "PatchDone")?
             .parse::<u64>()
             .ok()
             .is_none_or(|n| n < rev);
     }
-    preferences["scriptVersion"] = latest.into();
+    preferences["scriptVersion"] = local.latest.clone().into();
     let status = preferences["resCategoryStatusDict"]
         .as_object_mut()
         .context("资源类别无效")?;
+    read_list(&local.streaming, "res_versions_streaming", |i| {
+        run.check()?;
+        if i.category > 0 {
+            for id in [i.category as u64, i.category as u64 + 1_000_000] {
+                if !status.contains_key(&id.to_string()) {
+                    changed = true;
+                    status.insert(id.to_string(), 1.into());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    status.insert("0".into(), 1.into());
+    let revisions = [
+        ("res_revision", res.version.to_string()),
+        ("res_revision_eternal", res.version.to_string()),
+        ("audio_revision", audio.to_owned()),
+        ("data_revision", region.data_version.to_string()),
+        ("silence_revision", region.silence_version.to_string()),
+    ];
+    for (k, v) in &revisions {
+        changed |= state(persist, k)? != *v;
+    }
+    Ok(changed.then_some(Update {
+        local,
+        reset,
+        preferences,
+        revision,
+        revisions,
+        res_url,
+        audio_url,
+        data_url,
+        silence_url,
+    }))
+}
+
+pub(super) fn synchronize(update: Update, run: &Run) -> Result<()> {
+    let Update {
+        local,
+        reset,
+        preferences,
+        revision,
+        revisions,
+        res_url,
+        audio_url,
+        data_url,
+        silence_url,
+    } = update;
+    let streaming = &local.streaming;
+    let persist = &local.persist;
     let mut embedded = HashMap::new();
     let mut stale = HashSet::new();
     for file in [
@@ -162,35 +233,12 @@ fn synchronize(
     ] {
         read_list(streaming, file, |i| {
             run.check()?;
-            if i.category > 0 && file == "res_versions_streaming" {
-                for id in [i.category as u64, i.category as u64 + 1_000_000] {
-                    if !status.contains_key(&id.to_string()) {
-                        changed = true;
-                        status.insert(id.to_string(), 1.into());
-                    }
-                }
-            }
             if reset && i.is_patch {
                 stale.insert(i.name()?);
             }
             embedded.insert(i.remote_name, (i.file_size, i.md5));
             Ok(())
         })?;
-    }
-    status.insert("0".into(), 1.into());
-    let revisions = [
-        ("res_revision", res.version.to_string()),
-        ("res_revision_eternal", res.version.to_string()),
-        ("audio_revision", audio.to_owned()),
-        ("data_revision", region.data_version.to_string()),
-        ("silence_revision", region.silence_version.to_string()),
-    ];
-    let mut current = true;
-    for (k, v) in &revisions {
-        current &= state(persist, k)? == *v;
-    }
-    if !changed && current {
-        return Ok(());
     }
     fs::create_dir_all(persist)?;
     let selected = state(persist, "audio_lang_14")?;
@@ -300,9 +348,9 @@ fn synchronize(
     for (name, bytes) in manifests {
         write(name, &bytes)?;
     }
-    write("ChannelName", channel.as_bytes())?;
-    write("ScriptVersion", latest.as_bytes())?;
-    write("base_res_version_hash", hash.as_bytes())?;
+    write("ChannelName", local.channel.as_bytes())?;
+    write("ScriptVersion", local.latest.as_bytes())?;
+    write("base_res_version_hash", local.hash.as_bytes())?;
     if let Some(rev) = revision {
         write("PatchDone", rev.to_string().as_bytes())?;
     }
@@ -358,24 +406,28 @@ fn synchronizes_selected_audio_and_commits_revisions_last() -> Result<()> {
         ("test.pck".into(), b"bad".to_vec()),
         ("svc_catalog".into(), b"abc".to_vec()),
     ]));
-    let sync = |run: &Run| {
-        synchronize(
-            &streaming,
-            &persist,
-            "base",
-            "CNRELWin",
-            "7.3.0",
+    let inspect = |run: &Run| {
+        prepare(
+            Local {
+                streaming: streaming.clone(),
+                persist: persist.clone(),
+                hash: "base".into(),
+                channel: "CNRELWin",
+                latest: "7.3.0".into(),
+            },
             region.clone(),
             run,
         )
     };
-    assert!(sync(&run).is_err());
+    let plan = inspect(&run)?.unwrap();
+    assert_eq!(persist.read_dir()?.count(), 2);
+    assert!(synchronize(plan, &run).is_err());
     assert!(!persist.join("res_revision").exists());
     run.fixtures
         .as_mut()
         .unwrap()
         .insert("test.pck".into(), b"abc".to_vec());
-    sync(&run)?;
+    synchronize(inspect(&run)?.unwrap(), &run)?;
     assert_eq!(state(&persist, "PatchDone")?, "8");
     assert_eq!(state(&persist, "data_revision")?, "5");
     assert_eq!(state(&persist, "res_revision")?, "4");
@@ -389,6 +441,33 @@ fn synchronizes_selected_audio_and_commits_revisions_last() -> Result<()> {
         .as_mut()
         .unwrap()
         .remove("res_versions_external");
-    sync(&run)?;
+    assert!(inspect(&run)?.is_none());
+    for (name, value) in [
+        ("PatchDone", "7"),
+        ("ChannelName", "OSRELWin"),
+        ("ScriptVersion", "7.2.0"),
+        ("base_res_version_hash", "old"),
+        ("res_revision", "3"),
+        ("res_revision_eternal", "3"),
+        ("audio_revision", "2"),
+        ("data_revision", "4"),
+        ("silence_revision", "5"),
+    ] {
+        let path = persist.join(name);
+        let original = fs::read(&path)?;
+        fs::write(&path, value)?;
+        assert!(inspect(&run)?.is_some(), "{name}");
+        assert_eq!(fs::read_to_string(&path)?, value);
+        fs::write(path, original)?;
+    }
+    let mut incomplete = prefs;
+    incomplete["resCategoryStatusDict"]
+        .as_object_mut()
+        .unwrap()
+        .remove("1000004");
+    let bytes = pref::encode(&incomplete)?;
+    fs::write(persist.join("DownloadPref"), &bytes)?;
+    assert!(inspect(&run)?.is_some());
+    assert_eq!(fs::read(persist.join("DownloadPref"))?, bytes);
     Ok(())
 }

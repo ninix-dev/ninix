@@ -204,6 +204,15 @@ impl Dialog {
                                     )),
                             )
                             .child(space())
+                            .child(
+                                toggle(
+                                    cx,
+                                    action(Event::ToggleHotCheck),
+                                    "自动检查热更新",
+                                    app.media.checks_hot_updates(&self.exe),
+                                )
+                                .tooltip(hint("联网时在首页检查游戏内资源，确认后才下载")),
+                            )
                             .child(button(
                                 cx,
                                 action(Event::Resources),

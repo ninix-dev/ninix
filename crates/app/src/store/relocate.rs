@@ -233,6 +233,8 @@ struct Change {
     old: PathBuf,
     new: PathBuf,
     mode: bool,
+    #[serde(default)]
+    hot: bool,
     folders: bool,
     launch: bool,
 }
@@ -240,8 +242,9 @@ struct Change {
 // 每个文件先同时保留新旧键。以 SQLite 已提交的路径决定重启时清理哪一侧。
 impl Change {
     fn prepare(dir: &Path, old: &Path, new: &Path) -> Result<Self> {
-        let mode = Mapping::read(dir, true)?.check(old, new)?;
-        let folders = Mapping::read(dir, false)?.check(old, new)?;
+        let mode = Mapping::read(dir, Some("modes"))?.check(old, new)?;
+        let hot = Mapping::read(dir, Some("hot_update_checks"))?.check(old, new)?;
+        let folders = Mapping::read(dir, None)?.check(old, new)?;
         ensure!(
             !Options::file(dir, new).try_exists()?,
             "目标路径已有独立的启动设置，请先核对目标安装"
@@ -251,6 +254,7 @@ impl Change {
             old: old.into(),
             new: new.into(),
             mode,
+            hot,
             folders,
             launch,
         };
@@ -258,10 +262,18 @@ impl Change {
         Ok(change)
     }
 
+    fn mappings(&self) -> [(Option<&'static str>, bool); 3] {
+        [
+            (Some("modes"), self.mode),
+            (Some("hot_update_checks"), self.hot),
+            (None, self.folders),
+        ]
+    }
+
     fn stage(&self, dir: &Path) -> Result<()> {
-        for (mode, needed) in [(true, self.mode), (false, self.folders)] {
+        for (section, needed) in self.mappings() {
             if needed {
-                Mapping::read(dir, mode)?.copy(&self.old, &self.new)?;
+                Mapping::read(dir, section)?.copy(&self.old, &self.new)?;
             }
         }
         if self.launch {
@@ -272,9 +284,9 @@ impl Change {
 
     fn finish(&self, dir: &Path, committed: bool) -> Result<()> {
         let remove = if committed { &self.old } else { &self.new };
-        for (mode, needed) in [(true, self.mode), (false, self.folders)] {
+        for (section, needed) in self.mappings() {
             if needed {
-                Mapping::read(dir, mode)?.remove(remove)?;
+                Mapping::read(dir, section)?.remove(remove)?;
             }
         }
         if self.launch {
@@ -300,33 +312,40 @@ pub(super) fn recover(dir: &Path, games: &[Game]) -> Result<()> {
 struct Mapping {
     file: PathBuf,
     value: serde_json::Value,
-    mode: bool,
+    section: Option<&'static str>,
 }
 
 impl Mapping {
-    fn read(dir: &Path, mode: bool) -> Result<Self> {
-        let file = dir.join(if mode {
+    fn read(dir: &Path, section: Option<&'static str>) -> Result<Self> {
+        let file = dir.join(if section.is_some() {
             "settings.json"
         } else {
             "screenshot-folders.json"
         });
         let value = match fs::read(&file) {
             Ok(data) => serde_json::from_slice::<serde_json::Value>(&data)
-                .context("无法读取背景或相册设置，已保留原文件")?,
+                .context("无法读取游戏或相册设置，已保留原文件")?,
             Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({}),
             Err(e) => return Err(e.into()),
         };
         ensure!(
-            value.is_object() && (!mode || value.get("modes").is_none_or(|v| v.is_object())),
-            "背景或相册配置格式异常"
+            value.is_object()
+                && section
+                    .and_then(|key| value.get(key))
+                    .is_none_or(|v| v.is_object()),
+            "游戏或相册配置格式异常"
         );
-        Ok(Self { file, value, mode })
+        Ok(Self {
+            file,
+            value,
+            section,
+        })
     }
 
     fn entries(&mut self) -> &mut serde_json::Map<String, serde_json::Value> {
         let root = self.value.as_object_mut().unwrap();
-        if self.mode {
-            root.entry("modes")
+        if let Some(key) = self.section {
+            root.entry(key)
                 .or_insert_with(|| serde_json::json!({}))
                 .as_object_mut()
                 .unwrap()
@@ -339,7 +358,7 @@ impl Mapping {
         let map = self.entries();
         ensure!(
             !map.keys().any(|k| path_key(Path::new(k)) == path_key(new)),
-            "目标路径已有独立的相册或背景设置，请先核对目标安装"
+            "目标路径已有独立的游戏或相册设置，请先核对目标安装"
         );
         Ok(map.contains_key(&*old.to_string_lossy()))
     }
@@ -350,7 +369,7 @@ impl Mapping {
             .get(&*old.to_string_lossy())
             .context("原安装设置已变化")?
             .clone();
-        if !self.mode {
+        if self.section.is_none() {
             let folders: Vec<PathBuf> = serde_json::from_value(value)?;
             value = serde_json::to_value(
                 folders

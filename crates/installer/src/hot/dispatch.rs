@@ -76,6 +76,12 @@ fn selected() -> Option<String> {
     Some(value["selectedServerName"].as_str()?.to_owned())
 }
 pub fn query(game: &Game, run: &Run, channel: &str) -> Result<Region> {
+    #[cfg(test)]
+    if let Some(files) = &run.fixtures {
+        return Ok(Region::decode(
+            files.get(channel).context("缺少测试区服")?.as_slice(),
+        )?);
+    }
     let ver = format!("{channel}{}", game.latest()?);
     let collection = run.json(
         "https://starward-static.scighost.com/game-assets/genshin/cutscene/cutscene.zh-cn.json",

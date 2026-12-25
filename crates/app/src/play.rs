@@ -25,6 +25,12 @@ impl Ninix {
         );
         // 在启动线程读完当前安装的设置后，再判断是否需要游戏账号。
         let launch = self.lib.launch_configured(i, shortcut, login)?;
+        // 游戏运行时也可能自行同步资源，退出后不能沿用启动前的热更新提示。
+        if let Some(game) = self.lib.data.games.get(i)
+            && self.media.checks_hot_updates(&game.path)
+        {
+            self.downloads.forget_location(&game.path);
+        }
         self.hovered = None;
         self.notice = None;
         cx.spawn(async move |this, cx| {

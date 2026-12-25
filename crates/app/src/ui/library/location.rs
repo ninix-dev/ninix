@@ -204,7 +204,8 @@ impl Ninix {
                         "安装信息已变化，请重新选择"
                     );
                     let cleanup = app.lib.relocate(&candidate)?;
-                    app.media.relocate_mode(&candidate.old, &candidate.new);
+                    app.media
+                        .relocate_preferences(&candidate.old, &candidate.new);
                     app.downloads.forget_location(&candidate.old);
                     app.downloads.forget_location(&candidate.new);
                     app.installs.dialog = None;

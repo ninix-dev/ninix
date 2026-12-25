@@ -19,9 +19,8 @@ fn prefs(dir: &Path, exe: &Path) -> Result<()> {
     let album = exe.with_file_name("Photos");
     fs::write(
         dir.join("settings.json"),
-        serde_json::to_vec(
-            &json!({"modes":{(exe.to_str().unwrap()):"Local"},"offline":true,"other":7}),
-        )?,
+        serde_json::to_vec(&json!({"modes":{(exe.to_str().unwrap()):"Local"},
+                "hot_update_checks":{(exe.to_str().unwrap()):true},"offline":true,"other":7}))?,
     )?;
     fs::write(
         dir.join("screenshot-folders.json"),
@@ -41,6 +40,10 @@ fn verify(dir: &Path, keep: &Path, remove: &Path) -> Result<()> {
         |name: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(dir.join(name))?)?) };
     let settings = read("settings.json")?;
     assert_eq!(settings["modes"], json!({(keep.to_str().unwrap()):"Local"}));
+    assert_eq!(
+        settings["hot_update_checks"],
+        json!({(keep.to_str().unwrap()):true})
+    );
     assert_eq!(settings["other"], 7);
     assert_eq!(
         read("screenshot-folders.json")?,

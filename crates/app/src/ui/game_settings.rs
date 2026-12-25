@@ -25,6 +25,7 @@ pub(crate) enum Event {
     Close,
     Tab(Tab),
     Edit(Edit),
+    ToggleHotCheck,
     Resources,
     Refresh,
     Filter(usize),
@@ -246,6 +247,14 @@ impl Ninix {
                 d.editor.blur();
             }
             Event::Edit(edit) => self.edit_options(edit, cx)?,
+            Event::ToggleHotCheck => {
+                ensure!(cutscenes::supported(&d.exe), "暂仅支持原神正式服");
+                let enabled = !self.media.checks_hot_updates(&d.exe);
+                self.media
+                    .set_hot_update_check(&self.lib.dir, &d.exe, enabled)?;
+                self.downloads.forget_location(&d.exe);
+                self.check_preload(cx);
+            }
 
             Event::Resources | Event::Refresh => {
                 ensure!(cutscenes::supported(&d.exe), "暂仅支持原神正式服");
@@ -360,6 +369,9 @@ impl Ninix {
             let _ = this.update(cx, |app, cx| {
                 if let Some(d) = app.game_settings.as_mut() {
                     d.progress = None;
+                    if app.media.checks_hot_updates(&d.exe) {
+                        app.downloads.forget_location(&d.exe);
+                    }
                     if result.is_ok() {
                         d.op = match op {
                             Operation::Remove => Operation::Restore,

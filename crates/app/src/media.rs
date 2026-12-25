@@ -32,6 +32,8 @@ pub enum Mode {
 struct Preferences {
     #[serde(default)]
     modes: HashMap<PathBuf, Mode>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    hot_update_checks: HashMap<PathBuf, bool>,
     #[serde(default)]
     preview_modes: HashMap<LauncherGame, Mode>,
     #[serde(default)]
@@ -209,9 +211,33 @@ impl Media {
             },
         )
     }
-    pub(crate) fn relocate_mode(&mut self, old: &Path, new: &Path) {
+    pub(crate) fn checks_hot_updates(&self, exe: &Path) -> bool {
+        self.prefs
+            .hot_update_checks
+            .get(exe)
+            .copied()
+            .unwrap_or(false)
+    }
+    pub(crate) fn set_hot_update_check(
+        &mut self,
+        dir: &Path,
+        exe: &Path,
+        enabled: bool,
+    ) -> Result<()> {
+        let mut next = self.prefs.clone();
+        if enabled {
+            next.hot_update_checks.insert(exe.into(), true);
+        } else if next.hot_update_checks.remove(exe).is_none() {
+            return Ok(());
+        }
+        self.save(dir, next)
+    }
+    pub(crate) fn relocate_preferences(&mut self, old: &Path, new: &Path) {
         if let Some(mode) = self.prefs.modes.remove(old) {
             self.prefs.modes.insert(new.into(), mode);
+        }
+        if let Some(enabled) = self.prefs.hot_update_checks.remove(old) {
+            self.prefs.hot_update_checks.insert(new.into(), enabled);
         }
     }
     fn save(&mut self, dir: &Path, next: Preferences) -> Result<()> {

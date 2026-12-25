@@ -27,7 +27,12 @@ fn main() {
     if request.contains(r#""op":"repairinfo""#) || (request.contains(r#""op":"info""#) && request.contains(r#""fresh":false"#)) {
         let local = if Path::new("current").exists() { "3.10.0" } else { "3.9.0" };
         let plugins = Path::new("plugins").exists();
-        println!(r#"{{"kind":"info","latest":"3.10.0","local":"{local}","plugin_update":{plugins},"pre":"","cached":false,"resume":false,"bytes":0,"disk":0,"free":247819927552,"audio":1}}"#);
+        let check_hot = request.contains(r#""check_hot":true"#);
+        let hot = check_hot && Path::new("hot").exists() && local == "3.10.0" && !plugins;
+        if check_hot && Path::new("hot-done").exists() {
+            fs::write("rechecked.json", &request).unwrap();
+        }
+        println!(r#"{{"kind":"info","latest":"3.10.0","local":"{local}","plugin_update":{plugins},"hot_update":{hot},"pre":"","cached":false,"resume":false,"bytes":0,"disk":0,"free":247819927552,"audio":1}}"#);
         fs::write("check.json", request).unwrap();
         return;
     }
@@ -36,7 +41,7 @@ fn main() {
         println!("{}", r#"{"kind":"info","latest":"3.4.0","local":"","pre":"","cached":false,"resume":false,"bytes":91709359931,"disk":93261984001,"free":247819927552,"audio":1}"#);
         return;
     }
-    fs::write("request.json", request).unwrap();
+    fs::write("request.json", &request).unwrap();
     println!("{}", r#"{"kind":"progress","step":"Downloading","percent":0.125,"speed":14800000,"finished":11463669991,"total":91709359931}"#);
     io::stdout().flush().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -53,6 +58,10 @@ fn main() {
             break;
         }
         if Path::new("finish").exists() {
+            if request.contains(r#""op":"hot""#) {
+                fs::remove_file("hot").unwrap();
+                fs::write("hot-done", []).unwrap();
+            }
             let exe = std::env::current_dir().unwrap().join("ZenlessZoneZero.exe");
             fs::write(&exe, []).unwrap();
             println!(r#"{{"kind":"done","executable":{:?}}}"#, exe.to_str().unwrap());
@@ -178,7 +187,12 @@ def main():
                 assert storage.download(profile) is None
                 result = worker / 'check.json'
                 wait_for(result.is_file, '未显示确认页')
-                assert json.loads(result.read_text())['op'] == ('info' if operation == 'update' else operation + 'info')
+                expected = 'info' if operation in ('update', 'hot') else operation + 'info'
+                query = json.loads(result.read_text())
+                assert query['op'] == expected
+                if operation == 'hot':
+                    assert query['check_hot'] and not query['fresh']
+                    assert not (worker / 'request.json').exists()
                 shot = capture(hwnd)
                 shot.save(args.output / f'{operation}-confirm.png')
                 rows = [y for y in range(350, 540) if shot.getpixel((841, y)) == (167, 139, 250)]
@@ -199,6 +213,9 @@ def main():
                     return
                 if operation == 'repair':
                     assert task['audio'] == 5
+                if operation == 'hot':
+                    sent = json.loads((worker / 'request.json').read_text())
+                    assert sent['op'] == 'hot' and sent['biz'] == 'hk4e_cn' and not sent['fresh']
                 (worker / 'finish').touch()
                 wait_for(lambda: storage.download(profile) is None, '任务未完成')
                 assert len(storage.read(profile)['games']) == 1
@@ -234,6 +251,33 @@ def main():
                  '930,606', leave, paused])
         (worker / 'request.json').unlink()
         session(['plugin-restored', '930,606', leave, finish_plugin])
+
+        # 默认不查热更新。用户开启后立即复查，重启保留开关，只有确认后才写入任务。
+        for name in ('finish', 'plugins', 'request.json', 'check.json'):
+            (worker / name).unlink(missing_ok=True)
+        (worker / 'hot').touch()
+
+        def hot_checked(enabled):
+            def check(_, hwnd):
+                result = worker / 'check.json'
+                wait_for(result.is_file, '未收到版本请求')
+                query = json.loads(result.read_text())
+                assert query['op'] == 'info' and query.get('check_hot', False) == enabled, query
+                prefs = json.loads((storage.data(profile) / 'settings.json').read_text('utf-8'))
+                assert prefs.get('hot_update_checks', {}).get(games[0]['path'], False) == enabled
+                checked(_, hwnd)
+            return check
+
+        def hot_finished(_, hwnd):
+            wait_for((worker / 'rechecked.json').is_file, '热更新完成后未重新检查')
+            assert storage.download(profile) is None and not (worker / 'request.json').exists()
+            assert not (worker / 'hot').exists()
+            (worker / 'check.json').unlink(missing_ok=True)
+
+        session([hot_checked(False), '@game-settings', 'hot-settings', '860,532', leave,
+                 hot_checked(True), 'hot-enabled'])
+        session([hot_checked(True), 'hot-home', '1045,606', 'delay=.7', confirm('hot'),
+                 hot_finished, 'hot-current', '@game-settings', '860,532', leave, hot_checked(False)])
     print('Home download checks passed')
 
 
