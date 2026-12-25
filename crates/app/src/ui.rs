@@ -25,6 +25,7 @@ pub(crate) mod motion;
 mod navigation;
 pub(crate) mod playtime;
 mod settings;
+pub(crate) mod setup;
 pub(crate) mod storage;
 mod switcher;
 pub(crate) use switcher::RailState;

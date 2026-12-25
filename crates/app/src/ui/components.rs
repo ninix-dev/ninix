@@ -3,6 +3,7 @@ use super::*;
 use gpui::{Bounds, ImageSource, Pixels, canvas};
 
 mod controls;
+pub(in crate::ui) mod onboarding;
 pub(super) mod preferences;
 pub(super) use controls::*;
 

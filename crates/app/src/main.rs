@@ -21,6 +21,7 @@ mod net;
 mod play;
 mod profile;
 mod self_update;
+mod setup;
 mod shortcut;
 mod store;
 mod theme;
@@ -333,6 +334,10 @@ impl Render for StartupError {
 }
 
 fn main() {
+    if let Some(setup) = setup::Package::from_args() {
+        fixed_window::enable_dpi();
+        return ui::setup::run(setup);
+    }
     self_update::finish_restart();
     fixed_window::enable_dpi();
     gpui_platform::application()

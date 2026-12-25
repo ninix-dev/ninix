@@ -10,6 +10,11 @@ SetCompressor zlib
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 Name "Ninix ${VERSION}"
+Caption "Ninix 安装程序"
+UninstallCaption "卸载 Ninix"
+BrandingText "Ninix"
+SetFont "Microsoft YaHei UI" 9
+ManifestDPIAware true
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_ID}"
 VIProductVersion "${NUMERIC_VERSION}"
@@ -19,11 +24,10 @@ VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "FileDescription" "Ninix Setup"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Ninix contributors"
 
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDirectory
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\Ninix.exe"
-!insertmacro MUI_PAGE_FINISH
+!define MUI_PAGE_HEADER_TEXT "卸载 Ninix"
+!define MUI_PAGE_HEADER_SUBTEXT "将移除启动器和安装时创建的开始菜单快捷方式。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "配置、用户数据和已下载的游戏都会保留。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -35,10 +39,33 @@ Function .onInit
     Quit
   ${EndIf}
   SetRegView 64
+  StrCpy $1 ""
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+    StrCmp $1 "" 0 +2
+    StrCpy $1 "已安装"
   ${EndIf}
+  ; 交互模式使用安装包自带的 GPUI，在临时目录运行，不读取用户数据。
+  ; 用户确认后由同一份安装包以 /S 写入。静默安装本身不会请求关闭任何进程。
+  IfSilent done
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\NinixSetup.exe" "Ninix.exe"
+  System::Call 'kernel32::CopyFileW(w "$EXEPATH", w "$PLUGINSDIR\install.exe", i 1) i .r3'
+  StrCmp $3 0 failed
+  SetOutPath "$PLUGINSDIR"
+  SectionGetSize 0 $2
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\NinixSetup.exe" --ninix-setup "$INSTDIR\." "$1" "$2"' $3
+  IfErrors failed
+  SetErrorLevel $3
+  Quit
+  failed:
+    MessageBox MB_ICONSTOP "无法打开安装界面，请检查临时目录的空间和权限。"
+    SetErrorLevel 2
+    Quit
+  done:
 FunctionEnd
 
 ; 升级沿用登记目录。重新安装时允许目录中保留 Ninix 的配置和数据。
@@ -59,6 +86,7 @@ Function CheckDirectory
     StrCmp $1 "cache" next
     StrCmp $1 "logs" next
     FindClose $0
+    SetErrorLevel 3
     MessageBox MB_ICONSTOP "此目录已有文件，请选择一个空目录。便携版可在原目录解压 ZIP 更新。" /SD IDOK
     Abort
   next:
@@ -75,6 +103,7 @@ FunctionEnd
     ClearErrors
     FileOpen $0 "$INSTDIR\${filename}" a
     ${If} ${Errors}
+      SetErrorLevel 4
       MessageBox MB_ICONSTOP "无法修改 ${filename}。请退出 Ninix（包括系统托盘），并检查目录权限后重试。" /SD IDOK
       Abort
     ${EndIf}

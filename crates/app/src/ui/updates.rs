@@ -180,8 +180,7 @@ impl Ninix {
         .detach();
     }
 
-    fn ready_to_restart(&self) -> Result<()> {
-        ensure!(!self.media.offline(), "请先恢复联网");
+    fn ready_to_exit(&self) -> Result<()> {
         ensure!(
             !self.lib.active()
                 && !self.lib.launching()
@@ -190,10 +189,33 @@ impl Ninix {
             "请先结束游戏、下载和登录操作"
         );
         ensure!(
-            self.imports.is_empty() && !self.storage.busy,
+            self.imports.is_empty()
+                && !self.storage.busy
+                && !self.game_settings.as_ref().is_some_and(|s| s.operating()),
             "正在处理本地数据，请稍候"
         );
         Ok(())
+    }
+
+    fn ready_to_restart(&self) -> Result<()> {
+        ensure!(!self.media.offline(), "请先恢复联网");
+        self.ready_to_exit()
+    }
+
+    // 本地安装包也可离线更新。任务未结束或保存失败时保留窗口和文件锁。
+    pub(crate) fn exit_for_update(&mut self, cx: &mut Cx) {
+        let prepare = || -> Result<()> {
+            ensure!(self.updates.progress.is_none(), "正在更新 Ninix，请稍候");
+            self.ready_to_exit()?;
+            self.lib.save().context("无法保存游戏库")
+        };
+        match prepare() {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.tray.show();
+                self.message(error.to_string(), true, cx);
+            }
+        }
     }
 
     fn install_launcher(&mut self, cx: &mut Cx) -> Result<()> {
@@ -369,7 +391,7 @@ impl Ninix {
                 .child(subtitle(if plan.is_some() {
                     "更新包通过校验后将自动安装并重启 Ninix。配置和数据会保留。"
                 } else {
-                    "此版本没有可用的自更新包，请完整退出 Ninix 后手动升级。"
+                    "此版本没有可用的自更新包，请下载新版手动升级。"
                 }))
             }
         };

@@ -50,7 +50,7 @@ class PackageTest(unittest.TestCase):
             other.write_bytes(b'keep')
             # NSIS 将末尾 /D= 后的整段文本视为路径，带空格时也不能给参数加引号。
             command = f'"{setup}" /S /D={target}'
-            self.assertNotEqual(subprocess.run(command, timeout=30).returncode, 0)
+            self.assertEqual(subprocess.run(command, timeout=30).returncode, 3)
             self.assertEqual(list(target.iterdir()), [other])
             other.unlink()
             subprocess.run(command, check=True, timeout=30)
@@ -79,7 +79,7 @@ class PackageTest(unittest.TestCase):
             handle = kernel.CreateFileW(str(helper), 0x80000000, 0, None, 3, 0, None)
             self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
             try:
-                self.assertNotEqual(subprocess.run(command, timeout=30).returncode, 0)
+                self.assertEqual(subprocess.run(command, timeout=30).returncode, 4)
                 self.assertEqual((target / 'Ninix.exe').read_bytes(), b'old')
             finally:
                 kernel.CloseHandle(ctypes.c_void_p(handle))
@@ -169,6 +169,8 @@ class PackageTest(unittest.TestCase):
                              'ninix/crates/install_state.rs', 'ninix/Cargo.lock', 'ninix-hoyo-sdk/Cargo.toml',
                              'ninix/site/index.html', 'ninix/site/theme.js', 'ninix/site/home.js', 'ninix/site/style.css',
                              'ninix/crates/app/src/self_update.rs', 'ninix/scripts/site.py',
+                             'ninix/crates/app/src/setup.rs', 'ninix/crates/app/src/ui/setup.rs',
+                             'ninix/crates/app/src/ui/components/onboarding.rs', 'ninix/scripts/setup_test.py',
                              'ninix-hoyo-sdk/src/records/notes.rs']:
                     project, relative = name.split('/', 1)
                     root = package.ROOT if project == 'ninix' else package.ROOT.parent / project

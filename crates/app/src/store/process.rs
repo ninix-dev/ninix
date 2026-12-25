@@ -1,4 +1,4 @@
-//! 检查同名进程。仅在重新定位时读取可执行文件路径，不读取命令行。
+//! 检查同名进程。重新定位游戏和更新启动器时核对映像路径，不读取命令行。
 use super::{executable, path_key};
 use anyhow::{Context, Result};
 use std::{
@@ -19,26 +19,33 @@ pub(crate) fn running_named(exe: &Path) -> Result<bool> {
 pub(super) fn running_at(old: &Path, new: &Path) -> Result<bool> {
     let paths = [path_key(old), path_key(new)];
     matching(new, |pid| {
-        // 进程可能已在拍快照后退出。权限不足时不假定游戏已经退出。
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if raw.is_null() {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-                return Ok(false);
-            }
-            return Err(e.into());
-        }
-        let _process = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut buffer = vec![0u16; 32768];
-        let mut len = buffer.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(raw, 0, buffer.as_mut_ptr(), &mut len) } == 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let image = String::from_utf16(&buffer[..len as usize])?;
+        let Some(image) = image_path(pid)? else {
+            return Ok(false);
+        };
         let path = Path::new(&image);
         Ok(paths.contains(&path_key(path)) || paths.contains(&path_key(&executable(path)?)))
     })
     .context("无法核对同名运行程序的路径，请先退出游戏")
+}
+
+pub(crate) fn image_path(pid: u32) -> Result<Option<String>> {
+    // 进程可能已在拍快照后退出。权限不足时不假定游戏已经退出。
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            return Ok(None);
+        }
+        return Err(e.into());
+    }
+    let _process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut buffer = vec![0u16; 32768];
+    let mut len = buffer.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(raw, 0, buffer.as_mut_ptr(), &mut len) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let image = String::from_utf16(&buffer[..len as usize])?;
+    Ok(Some(image))
 }
 
 // 不依赖 Ninix 的计时器，官方启动器或快捷方式启动的游戏同样需要拦截。

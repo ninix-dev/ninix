@@ -1,5 +1,5 @@
 //! 桌面快捷方式只指向 Ninix 本身，按本机安装标识复用正常的启动流程。
-use crate::{Action, Ninix, Page, launch_options::Options};
+use crate::{Action, Ninix, Page, instance::Request, launch_options::Options};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{AppContext, Context};
 use std::{
@@ -130,13 +130,16 @@ impl Ninix {
             return;
         };
         cx.spawn(async move |this, cx| {
-            while let Ok(id) = inbox.recv().await {
+            while let Ok(request) = inbox.recv().await {
                 if this
-                    .update(cx, |app, cx| {
-                        app.tray.show();
-                        if id != 0 {
-                            app.launch_shortcut(id, cx)
+                    .update(cx, |app, cx| match request {
+                        Request::Activate(id) => {
+                            app.tray.show();
+                            if id != 0 {
+                                app.launch_shortcut(id, cx)
+                            }
                         }
+                        Request::ExitForUpdate => app.exit_for_update(cx),
                     })
                     .is_err()
                 {

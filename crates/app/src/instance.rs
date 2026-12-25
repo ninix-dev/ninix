@@ -1,4 +1,4 @@
-//! 同一 Windows 桌面上的实例按数据目录寻找主窗口。只转交唤醒或已登记安装的标识。
+//! 同一 Windows 桌面上的实例按数据目录寻找主窗口。窗口消息交给 GPUI 主线程处理。
 use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,7 +12,12 @@ use windows_sys::Win32::{
 };
 
 const TAG: usize = 0x4e495801;
-static INBOX: OnceLock<async_channel::Sender<u128>> = OnceLock::new();
+static INBOX: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
+
+pub(crate) enum Request {
+    Activate(u128),
+    ExitForUpdate,
+}
 
 /// 0 表示仅显示窗口。普通文件仍由启动时的导入流程处理。
 pub(crate) fn request(args: &[OsString]) -> Result<Option<u128>> {
@@ -43,7 +48,7 @@ fn property(dir: &Path) -> Result<Vec<u16>> {
     Ok(format!("Ninix.Session.{key}\0").encode_utf16().collect())
 }
 
-pub(crate) fn attach(hwnd: HWND, dir: &Path) -> Result<async_channel::Receiver<u128>> {
+pub(crate) fn attach(hwnd: HWND, dir: &Path) -> Result<async_channel::Receiver<Request>> {
     let (tx, rx) = async_channel::bounded(32);
     let key = property(dir)?;
     ensure!(
@@ -63,7 +68,11 @@ pub(crate) unsafe fn receive(lp: LPARAM) -> LRESULT {
         return 0;
     }
     let id = unsafe { data.lpData.cast::<u128>().read_unaligned() };
-    INBOX.get().is_some_and(|tx| tx.try_send(id).is_ok()) as LRESULT
+    enqueue(Request::Activate(id))
+}
+
+pub(crate) fn enqueue(request: Request) -> LRESULT {
+    INBOX.get().is_some_and(|tx| tx.try_send(request).is_ok()) as LRESULT
 }
 
 struct Search {

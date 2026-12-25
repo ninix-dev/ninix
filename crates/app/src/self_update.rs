@@ -33,7 +33,7 @@ const KEY: &str =
 const RESTART: &str = "NINIX_UPDATE_RESTART";
 const MAX_ZIP: u64 = 100 * 1024 * 1024;
 // 安装包和便携版共用。最后替换主程序，不能把配置、缓存和用户目录加入清单。
-const FILES: &[&str] = &[
+pub(crate) const FILES: &[&str] = &[
     "LICENSE",
     "LICENSE-LUCIDE",
     "LICENSE-Starward",

@@ -12,6 +12,8 @@ use windows_sys::{
 
 const ICON: u32 = WM_APP + 0x361;
 const HIDE: u32 = ICON + 1;
+// 旧版启动器按普通关闭处理，新版检查任务后再退出。
+pub(crate) const SETUP_CLOSE: usize = 0x4e495855;
 const SUBCLASS: usize = 0x4e58;
 static TASKBAR: OnceLock<u32> = OnceLock::new();
 
@@ -37,7 +39,7 @@ impl Tray {
     pub(crate) fn inbox(
         &self,
         dir: &std::path::Path,
-    ) -> anyhow::Result<async_channel::Receiver<u128>> {
+    ) -> anyhow::Result<async_channel::Receiver<crate::instance::Request>> {
         crate::instance::attach(self.0 as HWND, dir)
     }
     pub(crate) fn show(&self) {
@@ -148,6 +150,9 @@ unsafe extern "system" fn handle(
     unsafe {
         if msg == WM_COPYDATA {
             return crate::instance::receive(lp);
+        }
+        if msg == WM_CLOSE && wp == SETUP_CLOSE {
+            return crate::instance::enqueue(crate::instance::Request::ExitForUpdate);
         }
         if msg == ICON && wp == 1 {
             match lp as u32 {
