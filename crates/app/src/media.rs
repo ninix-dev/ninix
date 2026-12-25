@@ -53,6 +53,8 @@ struct Preferences {
     #[serde(default)]
     skip_update_check: bool,
     #[serde(default)]
+    include_prereleases: bool,
+    #[serde(default)]
     downloads: crate::download::Tuning,
     #[serde(default)]
     day_start: u8,
@@ -199,6 +201,18 @@ impl Media {
             },
         )
     }
+    pub fn include_prereleases(&self) -> bool {
+        self.prefs.include_prereleases
+    }
+    pub fn set_include_prereleases(&mut self, dir: &Path, include_prereleases: bool) -> Result<()> {
+        self.save(
+            dir,
+            Preferences {
+                include_prereleases,
+                ..self.prefs.clone()
+            },
+        )
+    }
     pub fn close_to_tray(&self) -> bool {
         self.prefs.close_to_tray
     }
@@ -248,6 +262,25 @@ impl Media {
         self.prefs = next;
         Ok(())
     }
+}
+
+#[test]
+fn prereleases_are_opt_in_and_independent_of_startup_checks() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    assert!(!Media::open(dir).include_prereleases());
+    fs::write(dir.join("settings.json"), r#"{"skip_update_check":true}"#)?;
+    let mut media = Media::open(dir);
+    assert!(!media.include_prereleases());
+    media.set_include_prereleases(dir, true)?;
+    let mut media = Media::open(dir);
+    assert!(media.include_prereleases());
+    assert!(!media.auto_update_check());
+    media.set_auto_update_check(dir, true)?;
+    assert!(Media::open(dir).include_prereleases());
+    media.set_include_prereleases(dir, false)?;
+    assert!(!Media::open(dir).include_prereleases());
+    Ok(())
 }
 
 #[test]

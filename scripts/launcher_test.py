@@ -34,20 +34,25 @@ def build_probe(root):
     replace('shortcut.rs', 'dirs::desktop_dir()', 'crate::profile::override_root().map(|p|p.join("desktop"))')
     replace(
         'ui/updates.rs',
-        'fn fetch() -> Result<Option<Release>> {',
+        'fn fetch() -> Result<Vec<Release>> {',
         """
-fn fetch() -> Result<Option<Release>> {
+fn fetch() -> Result<Vec<Release>> {
     let dir = crate::profile::override_root().unwrap();
     std::fs::write(dir.join("checked"), [])?;
     Release::parse(&std::fs::read(dir.join("release.json"))?,CURRENT)
 }
 #[allow(dead_code)]
-fn disabled_fetch() -> Result<Option<Release>> {""",
+fn disabled_fetch() -> Result<Vec<Release>> {""",
     )
     replace(
         'ui/updates.rs',
         'cx.open_url(&r.page())',
         'std::fs::write(crate::profile::override_root().unwrap().join("opened"),r.page())?',
+    )
+    replace(
+        'ui/updates.rs',
+        'cx.open_url(RELEASES)',
+        'std::fs::write(crate::profile::override_root().unwrap().join("opened"),RELEASES)?',
     )
     replace(
         'feed/http.rs',
@@ -266,45 +271,69 @@ def versions(profile, session, output):
     checked = profile / 'checked'
     opened = profile / 'opened'
     release = profile / 'release.json'
-    release.write_text(
-        json.dumps(
-            {
-                'tag_name': 'v1.2.0',
-                'prerelease': False,
-                'draft': False,
-                'body': '改进同名游戏的启动体验。\n支持独立检查游戏插件。',
-                'html_url': 'https://test.invalid/',
-            }
-        )
-    )
+    stable = {
+        'tag_name': 'v1.2.0',
+        'prerelease': False,
+        'draft': False,
+        'body': '改进同名游戏的启动体验。\n支持独立检查游戏插件。',
+        'html_url': 'https://test.invalid/',
+    }
+    preview = {**stable, 'tag_name': 'v1.3.0-beta.2', 'prerelease': True}
+    release.write_text(json.dumps([preview, stable]))
     session(['@settings', 'settings-offline', '1072,86', 'delay=.4', 'offline'])
     assert not checked.exists()
     prefs.write_text('{"offline":false}')
+
+    def verify_link(hwnd, tag):
+        opened.unlink(missing_ok=True)
+        click(hwnd, 775, 463)
+        wait(opened.is_file, '未获取发行版本下载地址')
+        assert opened.read_text() == f'https://github.com/ninix-dev/ninix/releases/tag/{tag}'
 
     def available(_, hwnd):
         wait(checked.is_file, '未自动检查发行版')
         click(hwnd, 184, 27)
         time.sleep(0.45)
         capture(hwnd).save(output / 'new-release.png')
-        click(hwnd, 775, 439)
-        wait(opened.is_file, '未获取发行版本下载地址')
-        assert opened.read_text() == 'https://github.com/ninix-dev/ninix/releases/tag/v1.2.0'
-        click(hwnd, 421, 439)
+        verify_link(hwnd, stable['tag_name'])
+        click(hwnd, 421, 416)
         wait(lambda: json.loads(prefs.read_text()).get('skip_update_check'), '未保存自动检查开关')
+        click(hwnd, 810, 416)
+        wait(lambda: json.loads(prefs.read_text()).get('include_prereleases'), '未开启测试版更新')
+        verify_link(hwnd, preview['tag_name'])
+        capture(hwnd).save(output / 'preview-release.png')
 
     session(['update-badge', available])
     checked.unlink()
-    release.write_text(json.dumps({'tag_name': 'v0.0.1', 'prerelease': False, 'draft': False, 'body': None}))
 
     def manual(_, hwnd):
         assert not checked.exists()
         click(hwnd, 1072, 86)
         wait(checked.is_file, '未发起手动检查')
         time.sleep(0.4)
-        capture(hwnd).save(output / 'current.png')
+        verify_link(hwnd, preview['tag_name'])
+        click(hwnd, 810, 416)
+        wait(lambda: not json.loads(prefs.read_text())['include_prereleases'], '未关闭测试版更新')
+        verify_link(hwnd, stable['tag_name'])
+        assert json.loads(prefs.read_text())['skip_update_check']
 
     session(['@settings', 'settings-online', manual])
-    print('离线不请求、启动时检查、更新说明、发行页地址、关闭自动检查与手动重查通过')
+    checked.unlink()
+    release.write_text(json.dumps([preview]))
+
+    def current(_, hwnd):
+        assert not checked.exists()
+        click(hwnd, 1072, 86)
+        wait(checked.is_file, '未重新检查')
+        time.sleep(0.4)
+        capture(hwnd).save(output / 'current.png')
+        opened.unlink()
+        click(hwnd, 775, 414)
+        wait(opened.is_file, '未获取发行页地址')
+        assert opened.read_text() == 'https://github.com/ninix-dev/ninix/releases'
+
+    session(['@settings', current])
+    print('离线不请求、启动时检查、正式版与测试版切换、下载地址、偏好保存与手动重查通过')
 
 
 if __name__ == '__main__':

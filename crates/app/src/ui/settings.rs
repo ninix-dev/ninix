@@ -231,7 +231,7 @@ impl Ninix {
                     Action::Update(updates::Event::Open),
                     "refresh-cw",
                     "检查更新",
-                    self.updates.available(),
+                    self.has_launcher_update(),
                 )
                 .w(px(114.)),
             );

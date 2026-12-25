@@ -251,7 +251,7 @@ impl Ninix {
                 s.bg(fade(180., 0x080f24bd, 0x080f2400))
             })
             .child(self.brand(cx))
-            .when(self.updates.available(), |s| {
+            .when(self.has_launcher_update(), |s| {
                 s.child(
                     press_named(cx, Action::Update(updates::Event::Open), "new-release")
                         .px(px(12.))
