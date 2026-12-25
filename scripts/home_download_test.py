@@ -252,7 +252,7 @@ def main():
         (worker / 'request.json').unlink()
         session(['plugin-restored', '930,606', leave, finish_plugin])
 
-        # 默认不查热更新。用户开启后立即复查，重启保留开关，只有确认后才写入任务。
+        # 默认检查热更新。手动关闭后重启仍关闭，重新开启立即复查，确认后才写入任务。
         for name in ('finish', 'plugins', 'request.json', 'check.json'):
             (worker / name).unlink(missing_ok=True)
         (worker / 'hot').touch()
@@ -264,7 +264,7 @@ def main():
                 query = json.loads(result.read_text())
                 assert query['op'] == 'info' and query.get('check_hot', False) == enabled, query
                 prefs = json.loads((storage.data(profile) / 'settings.json').read_text('utf-8'))
-                assert prefs.get('hot_update_checks', {}).get(games[0]['path'], False) == enabled
+                assert prefs.get('hot_update_checks', {}).get(games[0]['path'], True) == enabled
                 checked(_, hwnd)
             return check
 
@@ -274,10 +274,12 @@ def main():
             assert not (worker / 'hot').exists()
             (worker / 'check.json').unlink(missing_ok=True)
 
-        session([hot_checked(False), '@game-settings', 'hot-settings', '860,532', leave,
+        session([hot_checked(True), '@game-settings', 'hot-settings', '860,532', leave,
+                 hot_checked(False), 'hot-disabled'])
+        session([hot_checked(False), '@game-settings', '860,532', leave,
                  hot_checked(True), 'hot-enabled'])
         session([hot_checked(True), 'hot-home', '1045,606', 'delay=.7', confirm('hot'),
-                 hot_finished, 'hot-current', '@game-settings', '860,532', leave, hot_checked(False)])
+                 hot_finished, 'hot-current'])
     print('Home download checks passed')
 
 

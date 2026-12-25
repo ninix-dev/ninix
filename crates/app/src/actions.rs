@@ -251,7 +251,7 @@ impl Ninix {
                     .save(&self.lib.dir, &path)
                     .context("已从游戏库移除，但未能清除该安装的启动设置")?;
                 self.media
-                    .set_hot_update_check(&self.lib.dir, &path, false)
+                    .set_hot_update_check(&self.lib.dir, &path, None)
                     .context("已从游戏库移除，但未能清除热更新设置")?;
                 self.message("已从游戏库移除，本地文件保留", false, cx);
             }

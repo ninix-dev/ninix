@@ -212,21 +212,24 @@ impl Media {
         )
     }
     pub(crate) fn checks_hot_updates(&self, exe: &Path) -> bool {
-        self.prefs
-            .hot_update_checks
-            .get(exe)
-            .copied()
-            .unwrap_or(false)
+        store::launcher_exe(exe) == Some(LauncherGame::Genshin)
+            && self
+                .prefs
+                .hot_update_checks
+                .get(exe)
+                .copied()
+                .unwrap_or(true)
     }
+    /// 手动关闭需要保存 false，只有移除安装时才清除偏好。
     pub(crate) fn set_hot_update_check(
         &mut self,
         dir: &Path,
         exe: &Path,
-        enabled: bool,
+        enabled: Option<bool>,
     ) -> Result<()> {
         let mut next = self.prefs.clone();
-        if enabled {
-            next.hot_update_checks.insert(exe.into(), true);
+        if let Some(enabled) = enabled {
+            next.hot_update_checks.insert(exe.into(), enabled);
         } else if next.hot_update_checks.remove(exe).is_none() {
             return Ok(());
         }
@@ -245,6 +248,26 @@ impl Media {
         self.prefs = next;
         Ok(())
     }
+}
+
+#[test]
+fn hot_update_checks_default_to_genshin_and_remember_each_installation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let cn = dir.join("cn/YuanShen.exe");
+    let global = dir.join("global/GenshinImpact.exe");
+    let mut media = Media::open(dir);
+    assert!(media.checks_hot_updates(&cn));
+    assert!(media.checks_hot_updates(&global));
+    assert!(!media.checks_hot_updates(&dir.join("StarRail.exe")));
+
+    media.set_hot_update_check(dir, &cn, Some(false))?;
+    let mut media = Media::open(dir);
+    assert!(!media.checks_hot_updates(&cn));
+    assert!(media.checks_hot_updates(&global));
+    media.set_hot_update_check(dir, &cn, None)?;
+    assert!(Media::open(dir).checks_hot_updates(&cn));
+    Ok(())
 }
 
 fn is_movie(path: &Path) -> bool {

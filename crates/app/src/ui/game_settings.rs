@@ -251,7 +251,7 @@ impl Ninix {
                 ensure!(cutscenes::supported(&d.exe), "暂仅支持原神正式服");
                 let enabled = !self.media.checks_hot_updates(&d.exe);
                 self.media
-                    .set_hot_update_check(&self.lib.dir, &d.exe, enabled)?;
+                    .set_hot_update_check(&self.lib.dir, &d.exe, Some(enabled))?;
                 self.downloads.forget_location(&d.exe);
                 self.check_preload(cx);
             }
