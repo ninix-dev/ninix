@@ -20,6 +20,7 @@ mod media;
 mod net;
 mod play;
 mod profile;
+mod self_update;
 mod shortcut;
 mod store;
 mod theme;
@@ -332,6 +333,7 @@ impl Render for StartupError {
 }
 
 fn main() {
+    self_update::finish_restart();
     fixed_window::enable_dpi();
     gpui_platform::application()
         .with_assets(art::Assets)

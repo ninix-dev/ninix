@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://ninix.zhenxin.me/">官网下载</a> ·
   <a href="#从源码构建">从源码构建</a> ·
   <a href="https://github.com/ninix-dev/ninix/releases">发行页</a> ·
   <a href="docs/usage.md">使用指南</a> ·
@@ -32,10 +33,12 @@
 
 ## 快速开始
 
-在 Windows x64 上，从[发行页](https://github.com/ninix-dev/ninix/releases)选择安装版或便携版。若暂无发行文件，可[从源码构建](#从源码构建)。
+在 Windows x64 上，从[官网](https://ninix.zhenxin.me/)或 [GitHub 发行页](https://github.com/ninix-dev/ninix/releases)选择安装版或便携版。
 
 - **安装版**　双击以 `-setup-x64.exe` 结尾的文件，按提示安装。以后可从开始菜单打开 Ninix。
 - **便携版**　完整解压以 `-windows-x64.zip` 结尾的文件，双击 `Ninix.exe`。保留同目录的 `ninix-install.exe`，下载和更新游戏时会用到它。
+
+从 0.1.0 正式版起，可在「设置 → 检查更新」中点击「更新并重启」。默认只提示正式版，可选择[接收测试版更新](docs/usage.md#检查启动器版本)。Beta 2 用户首次升级仍需手动安装。
 
 ### 从源码构建
 

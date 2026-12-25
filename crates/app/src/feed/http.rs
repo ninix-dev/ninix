@@ -132,6 +132,10 @@ impl Client {
         out: &mut impl Write,
     ) -> Result<()> {
         ensure!(Instant::now() < self.deadline, "服务器请求超时");
+        let github_asset = host == "github.com"
+            && path.starts_with("/ninix-dev/ninix/releases/download/")
+            && body.is_none()
+            && headers.is_empty();
         let host = host.encode_utf16().chain([0]).collect::<Vec<_>>();
         let path = path.encode_utf16().chain([0]).collect::<Vec<_>>();
         let disabled =
@@ -188,6 +192,34 @@ impl Client {
             check(WinHttpReceiveResponse(req.0, null_mut()))?;
         }
         let code = req.header(WINHTTP_QUERY_STATUS_CODE)?.unwrap_or(0);
+        // 只有公开发行附件可以跳转一次。其他服务的请求头和凭据不会转发到下载站。
+        if github_asset && matches!(code, 301 | 302 | 303 | 307 | 308) {
+            let mut buf = [0u16; 8192];
+            let mut size = size_of_val(&buf) as u32;
+            check(unsafe {
+                WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_LOCATION,
+                    null(),
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    null_mut(),
+                )
+            })?;
+            let raw = String::from_utf16(&buf[..size as usize / 2])?;
+            let target = url::Url::parse(&raw)?;
+            let cdn = "release-assets.githubusercontent.com";
+            ensure!(
+                target.scheme() == "https"
+                    && target.host_str() == Some(cdn)
+                    && target.port().is_none()
+                    && target.username().is_empty()
+                    && target.password().is_none()
+                    && target.fragment().is_none(),
+                "发行附件地址无效"
+            );
+            return self.download(cdn, &target[url::Position::BeforePath..], &[], limit, out);
+        }
         ensure!(code == 200, "服务器请求失败 (HTTP {code})");
         let expected = req.header(WINHTTP_QUERY_CONTENT_LENGTH)?.map(u64::from);
         ensure!(expected.is_none_or(|len| len <= limit), "启动器资源过大");

@@ -38,7 +38,7 @@ pub(crate) struct Storage {
     pending: Option<(Event, PathBuf)>,
     scan: Option<gpui::Task<()>>,
     size: Option<u64>,
-    busy: bool,
+    pub(super) busy: bool,
 }
 
 fn action(event: Event) -> Action {

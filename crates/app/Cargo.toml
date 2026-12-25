@@ -35,8 +35,11 @@ semver = "1"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2 = "0.11"
+ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519"] }
 tempfile = "3"
 url = "2.5"
+winreg = "0.56"
+zip = { version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"

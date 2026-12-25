@@ -39,7 +39,8 @@ def build_probe(root):
 fn fetch() -> Result<Vec<Release>> {
     let dir = crate::profile::override_root().unwrap();
     std::fs::write(dir.join("checked"), [])?;
-    Release::parse(&std::fs::read(dir.join("release.json"))?,CURRENT)
+    let current = if dir.join("test-self-update").is_file() { "0.0.0" } else { CURRENT };
+    Release::parse(&std::fs::read(dir.join("release.json"))?,current)
 }
 #[allow(dead_code)]
 fn disabled_fetch() -> Result<Vec<Release>> {""",
@@ -51,13 +52,13 @@ fn disabled_fetch() -> Result<Vec<Release>> {""",
     )
     replace(
         'ui/updates.rs',
-        'cx.open_url(RELEASES)',
-        'std::fs::write(crate::profile::override_root().unwrap().join("opened"),RELEASES)?',
+        'cx.open_url(WEBSITE)',
+        'std::fs::write(crate::profile::override_root().unwrap().join("opened"),WEBSITE)?',
     )
     replace(
         'feed/http.rs',
         'pub(crate) fn new(deadline: Instant) -> Result<Self> {',
-        'pub(crate) fn new(deadline: Instant) -> Result<Self> { if crate::profile::override_root().is_some() { anyhow::bail!("离线测试"); }',
+        'pub(crate) fn new(deadline: Instant) -> Result<Self> { if crate::profile::override_root().is_some_and(|p| !p.join("test-self-update").is_file()) { anyhow::bail!("离线测试"); }',
     )
     target = Path('target/shell-probe-build').resolve()
     subprocess.run(
@@ -330,7 +331,7 @@ def versions(profile, session, output):
         opened.unlink()
         click(hwnd, 775, 414)
         wait(opened.is_file, '未获取发行页地址')
-        assert opened.read_text() == 'https://github.com/ninix-dev/ninix/releases'
+        assert opened.read_text() == 'https://ninix.zhenxin.me/#release'
 
     session(['@settings', current])
     print('离线不请求、启动时检查、正式版与测试版切换、下载地址、偏好保存与手动重查通过')

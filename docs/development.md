@@ -18,7 +18,8 @@ ninix-dev/
    │  │  ├─ main.rs               启动、本地目录锁、窗口和页面生命周期
    │  │  ├─ instance.rs           按数据目录查找主窗口，转交显示窗口或启动请求
    │  │  ├─ shortcut.rs           生成 Windows 桌面链接，按本机安装标识启动
-   │  │  ├─ ui/updates.rs         GitHub 发行版查询、测试版筛选与发行说明
+   │  │  ├─ ui/updates.rs         官网与 GitHub 版本查询、测试版筛选、更新弹窗
+   │  │  ├─ self_update.rs        更新包校验、替换、回滚与重启
    │  │  ├─ actions.rs            动作分派与跨页面操作
    │  │  ├─ files.rs              文件选择、拖放和导入队列
    │  │  ├─ tray.rs               通知区域图标、关闭行为与窗口恢复
@@ -47,7 +48,8 @@ ninix-dev/
    │  ├─ storage/src/              SQLite、事务、备份和恢复
    │  └─ installer/src/            版本清单、分块安装、补丁和校验
    ├─ samples/                     虚构账号与离线战绩
-   └─ scripts/                     桌面回归、测试库和发行打包
+   ├─ site/                        静态官网模板、样式和交互
+   └─ scripts/                     桌面回归、测试库、发行打包和官网生成
 ```
 
 ### 修改便笺
@@ -109,8 +111,10 @@ flowchart LR
 
 - `--launch` 只接受一个非零的 32 个十六进制字符组成的安装标识。它保存在每份安装的加密启动设置中，重置偏好时保留，移除安装时清除。后台匹配游戏库后，启动线程再次核对标识及正在运行的程序路径。路径导入与启动请求分开处理。
 - `session.lock` 仍是独占依据。已占用时，根据规范化数据目录的摘要查找同一桌面的主窗口。`WM_COPYDATA` 只传固定长度的标识，零值用于唤醒。接收端通过异步队列交给 GPUI，发送超时不重试。
-- 启动器复用 WinHTTP 获取 GitHub Releases 前 30 条公开发行记录。跳过草稿和无效标签，按 `semver` 优先级从高到低排列比当前版本新的记录，忽略构建元数据。发行页地址只使用项目固定前缀和已解析标签。
+- 启动器通过 WinHTTP 获取 [官网更新清单](https://ninix.zhenxin.me/updates.json)，失败时查询 GitHub Releases 前 30 条记录。跳过草稿和无效标签，按 `semver` 优先级从高到低排列比当前版本新的记录，忽略构建元数据。
 - `settings.json` 的 `include_prereleases` 默认关闭。GitHub 标记为预发布或版本号带预发布后缀时，仅在开启后提示。切换开关会从同一批结果重新选择版本，标题栏、弹窗和下载链接共用所选结果。`skip_update_check` 单独控制启动时自动检查，手动检查同样受离线设置限制。
+- 点击「更新并重启」才下载便携 ZIP 和同名 `.sig`。下载地址由固定域名和已解析的版本生成。官网不可用时请求 GitHub 附件，只允许无凭据的公开附件跳转一次到 `release-assets.githubusercontent.com`。下载后验证大小、SHA-256 和内置公钥的 SSH 签名，再解压到同卷临时目录。两种发行方式共用 `self_update.rs` 中的文件清单，变更便携包内容时须同步维护兼容性。
+- 替换前复查任务并保存游戏库。依次将旧文件移入暂存目录、安装新文件，最后更新主程序。失败时逆序回滚。新进程等旧进程退出再清理备份、打开数据目录。安装版仅在卸载项路径匹配时刷新版本号。
 
 ### 多任务共享下载额度
 
@@ -193,3 +197,11 @@ cargo build --workspace --release --locked
 安装版和便携版不包含 `samples/`。配套源码包保留 `ninix/samples/`，供 Rust 测试和桌面回归使用。部分测试在编译时就会读取示例文件。
 
 打包脚本只收集明确列出的文件。增加随包文档时更新 `scripts/package.py` 的 `common`，增加示例时更新同一脚本的 `samples` 清单，增加 SDK 文件类型时更新 `scripts/workspace.py`。核对压缩包中的两个程序、源码相对路径、许可证和校验清单，排除本地设置、账号、媒体缓存和回归截图。
+
+### 发布自更新和静态官网
+
+1. 在 `dist` 准备本版纯文本更新说明。使用与 `self_update.rs` 公钥匹配的发布密钥，对最终便携 ZIP 执行 `ssh-keygen -Y sign -f "$env:NINIX_SIGNING_KEY" -n ninix-release dist/Ninix-0.1.0-windows-x64.zip`。环境变量指定密钥路径，私钥不随项目分发。重新打包后需要重新签名。
+2. 官网构建使用 Python 的 `Markdown` 包。运行 `python scripts/site.py 0.1.0 dist/notes.txt --previous dist/previous.json`，按实际版本和文件名调整参数。`--previous` 指向上一版的 `updates.json`，首次部署可省略。脚本检查摘要和签名，在 `target/site/0.1.0` 生成官网、使用指南、清单和下载目录。官网主题偏好仅存于浏览器。
+3. 保留历史下载目录，先上传 `releases/v0.1.0/`，确认 HTTPS 可读。运行 `python scripts/launcher_test.py --probe`，再用 `python scripts/self_update_test.py target/site/0.1.0/updates.json` 验证真实更新。后者用临时副本模拟低版本，读取准备上线的清单，联网获取签名包并检查重启、文件和模拟数据。
+4. GitHub 发行附件包括安装版、便携 ZIP、对应的 `.sig`、源码包和 `SHA256SUMS.txt`。核对两处文件一致后再切换官网和更新清单。清单是 JSON 数组，沿用 GitHub 的 `tag_name`、`draft`、`prerelease`、`body` 和 `assets`，每个附件提供 `name`、`size` 和带 `sha256:` 前缀的 `digest`。
+5. 发布后执行 `cargo test -p ninix --locked self_update::tests::published_packages_match -- --ignored`，通过启动器的 WinHTTP 客户端从官网和 GitHub 分别下载便携包及签名，验证两条下载线路。该测试不安装更新。

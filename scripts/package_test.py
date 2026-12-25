@@ -167,6 +167,8 @@ class PackageTest(unittest.TestCase):
                              'ninix/samples/star-rail.json', 'ninix/scripts/setup.nsi', 'ninix/.cargo/config.toml',
                              'ninix/crates/build.rs', 'ninix/crates/ninix.rc',
                              'ninix/crates/install_state.rs', 'ninix/Cargo.lock', 'ninix-hoyo-sdk/Cargo.toml',
+                             'ninix/site/index.html', 'ninix/site/theme.js', 'ninix/site/home.js', 'ninix/site/style.css',
+                             'ninix/crates/app/src/self_update.rs', 'ninix/scripts/site.py',
                              'ninix-hoyo-sdk/src/records/notes.rs']:
                     project, relative = name.split('/', 1)
                     root = package.ROOT if project == 'ninix' else package.ROOT.parent / project

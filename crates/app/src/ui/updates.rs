@@ -1,12 +1,15 @@
 //! 从 Ninix 公开发行版中选择更新。发行说明按纯文本显示，下载地址只使用已验证的版本标签。
 use super::*;
-use anyhow::{Result, ensure};
+use crate::self_update::{Asset, HOST, Plan, Progress};
+use anyhow::{Context as _, Result, ensure};
 use semver::Version;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/ninix-dev/ninix/releases";
+const WEBSITE: &str = "https://ninix.zhenxin.me/#release";
 
 #[derive(Deserialize)]
 struct Release {
@@ -14,6 +17,8 @@ struct Release {
     body: Option<String>,
     draft: bool,
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
 }
 
 impl Release {
@@ -51,16 +56,24 @@ impl Release {
 }
 
 fn fetch() -> Result<Vec<Release>> {
-    let client = crate::feed::http::Client::new(Instant::now() + Duration::from_secs(15))?;
-    let mut data = Vec::new();
-    client.download(
-        "api.github.com",
-        "/repos/ninix-dev/ninix/releases?per_page=30",
-        &[("Accept", "application/vnd.github+json")],
-        1024 * 1024,
-        &mut data,
-    )?;
-    Release::parse(&data, CURRENT)
+    let query = |host: &str, path: &str| -> Result<Vec<Release>> {
+        let client = crate::feed::http::Client::new(Instant::now() + Duration::from_secs(15))?;
+        let mut data = Vec::new();
+        client.download(
+            host,
+            path,
+            &[("Accept", "application/json")],
+            1024 * 1024,
+            &mut data,
+        )?;
+        Release::parse(&data, CURRENT)
+    };
+    query(HOST, "/updates.json").or_else(|_| {
+        query(
+            "api.github.com",
+            "/repos/ninix-dev/ninix/releases?per_page=30",
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +83,8 @@ pub(crate) enum Event {
     Check,
     Auto(bool),
     Prereleases(bool),
+    Install,
+    Cancel,
     Download,
 }
 
@@ -87,9 +102,18 @@ pub(crate) struct Updates {
     focus: Option<gpui::FocusHandle>,
     status: Status,
     generation: u64,
+    progress: Option<Arc<Progress>>,
+    error: Option<String>,
 }
 impl Updates {
+    fn cancel(&mut self) {
+        if let Some(progress) = self.progress.take() {
+            progress.cancel();
+        }
+        self.error = None;
+    }
     pub(crate) fn offline(&mut self) {
+        self.cancel();
         self.generation += 1;
         self.status = Status::Idle;
     }
@@ -133,9 +157,13 @@ impl Ninix {
     }
 
     fn check_launcher(&mut self, cx: &mut Cx) {
-        if self.media.offline() || matches!(self.updates.status, Status::Checking) {
+        if self.media.offline()
+            || self.updates.progress.is_some()
+            || matches!(self.updates.status, Status::Checking)
+        {
             return;
         }
+        self.updates.error = None;
         self.updates.status = Status::Checking;
         self.updates.generation += 1;
         let generation = self.updates.generation;
@@ -152,7 +180,90 @@ impl Ninix {
         .detach();
     }
 
+    fn ready_to_restart(&self) -> Result<()> {
+        ensure!(!self.media.offline(), "请先恢复联网");
+        ensure!(
+            !self.lib.active()
+                && !self.lib.launching()
+                && !self.downloads.busy()
+                && !self.signing_in,
+            "请先结束游戏、下载和登录操作"
+        );
+        ensure!(
+            self.imports.is_empty() && !self.storage.busy,
+            "正在处理本地数据，请稍候"
+        );
+        Ok(())
+    }
+
+    fn install_launcher(&mut self, cx: &mut Cx) -> Result<()> {
+        self.ready_to_restart()?;
+        let r = self.launcher_update().context("请重新检查更新")?;
+        let plan = Plan::select(&r.tag_name, &r.assets).context("未找到匹配的更新包")?;
+        let progress = Arc::new(Progress::default());
+        self.updates.progress = Some(progress.clone());
+        self.updates.error = None;
+        let worker = progress.clone();
+        let task = cx.background_spawn(async move { plan.prepare(worker) });
+        let ticker = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                if !this
+                    .update(cx, |app, cx| {
+                        let active = app
+                            .updates
+                            .progress
+                            .as_ref()
+                            .is_some_and(|p| Arc::ptr_eq(p, &ticker));
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if !app
+                    .updates
+                    .progress
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &progress))
+                {
+                    return;
+                }
+                app.updates.progress = None;
+                let install = result.and_then(|prepared| {
+                    app.ready_to_restart()?;
+                    app.lib.save().context("无法保存游戏库")?;
+                    prepared.restart()
+                });
+                match install {
+                    Ok(()) => cx.quit(),
+                    Err(error) => {
+                        app.updates.error = Some(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     pub(crate) fn update_event(&mut self, e: Event, cx: &mut Cx) -> Result<()> {
+        if self.updates.progress.is_some() && !matches!(e, Event::Close | Event::Cancel) {
+            return Ok(());
+        }
         match e {
             Event::Open => {
                 self.updates.focus = Some(cx.focus_handle());
@@ -160,18 +271,24 @@ impl Ninix {
                     self.check_launcher(cx)
                 }
             }
-            Event::Close => self.updates.focus = None,
+            Event::Close => {
+                self.updates.cancel();
+                self.updates.focus = None;
+            }
+            Event::Install => self.install_launcher(cx)?,
+            Event::Cancel => self.updates.cancel(),
             Event::Check => self.check_launcher(cx),
             Event::Auto(enable) => self.media.set_auto_update_check(&self.lib.dir, enable)?,
             Event::Prereleases(enable) => {
-                self.media.set_include_prereleases(&self.lib.dir, enable)?
+                self.media.set_include_prereleases(&self.lib.dir, enable)?;
+                self.updates.error = None;
             }
             Event::Download => {
                 ensure!(!self.media.offline(), "请先恢复联网");
                 if let Some(r) = self.launcher_update() {
                     cx.open_url(&r.page())
                 } else {
-                    cx.open_url(RELEASES)
+                    cx.open_url(WEBSITE)
                 }
             }
         }
@@ -193,6 +310,7 @@ impl Ninix {
         let auto = self.media.auto_update_check();
         let preview = self.media.include_prereleases();
         let latest = self.launcher_update();
+        let plan = latest.and_then(|r| Plan::select(&r.tag_name, &r.assets));
         let mut card = col()
             .w(px(544.))
             .p(px(24.))
@@ -212,9 +330,9 @@ impl Ninix {
             );
         card = match (status, latest) {
             (Status::Idle, _) => card.child(subtitle("仅用缓存时不检查更新。请在设置中恢复联网。")),
-            (Status::Checking, _) => card.child(subtitle("正在检查 GitHub 上的可用更新…")),
+            (Status::Checking, _) => card.child(subtitle("正在检查可用更新…")),
             (Status::Failed, _) => card.child(text(
-                "未能获取版本信息。请检查网络，或前往 GitHub 查看发行版。",
+                "未能获取版本信息。请检查网络，或前往官网查看发行版。",
                 14.,
                 c.warning,
             )),
@@ -248,9 +366,11 @@ impl Ninix {
                         .overflow_y_scroll()
                         .child(text(body, 14., c.text).flex_none()),
                 )
-                .child(subtitle(
-                    "完全退出 Ninix 后运行新版安装包。便携版请解压 ZIP，保留配置和数据。",
-                ))
+                .child(subtitle(if plan.is_some() {
+                    "更新包通过校验后将自动安装并重启 Ninix。配置和数据会保留。"
+                } else {
+                    "此版本没有可用的自更新包，请完整退出 Ninix 后手动升级。"
+                }))
             }
         };
         let mut bottom = col().gap(px(14.)).child(
@@ -269,10 +389,40 @@ impl Ninix {
                         "接收测试版更新",
                         preview,
                     )
-                    .tooltip(hint("开启后也会提示测试版。更新仍需手动下载安装。")),
+                    .tooltip(hint("开启后同时检查正式版和测试版，不会自动安装。")),
                 ),
         );
-        if !offline && !matches!(status, Status::Checking) {
+        if let Some(error) = &self.updates.error {
+            card = card.child(text(error, 14., c.warning));
+        }
+        if let (Some(progress), Some(plan)) = (&self.updates.progress, &plan) {
+            let done = progress.bytes();
+            let size = plan.size();
+            let label = if done >= size {
+                "正在校验更新包…".to_owned()
+            } else {
+                format!(
+                    "正在下载  {:.1} / {:.1} MB",
+                    done as f64 / 1e6,
+                    size as f64 / 1e6
+                )
+            };
+            bottom = col()
+                .gap(px(12.))
+                .child(meter(
+                    "update-progress",
+                    done as usize,
+                    size as usize,
+                    c.primary,
+                ))
+                .child(row().child(subtitle(&label)).child(space()).child(button(
+                    cx,
+                    action(Event::Cancel),
+                    "x",
+                    "取消更新",
+                    false,
+                )));
+        } else if !offline && !matches!(status, Status::Checking) {
             bottom = bottom.child(
                 row()
                     .gap(px(10.))
@@ -288,13 +438,24 @@ impl Ninix {
                         cx,
                         action(Event::Download),
                         "external-link",
-                        if latest.is_some() {
+                        if plan.is_some() {
+                            "手动下载"
+                        } else if latest.is_some() {
                             "前往下载"
                         } else {
                             "发行页面"
                         },
-                        latest.is_some(),
-                    )),
+                        latest.is_some() && plan.is_none(),
+                    ))
+                    .when(plan.is_some(), |s| {
+                        s.child(button(
+                            cx,
+                            action(Event::Install),
+                            "download",
+                            "更新并重启",
+                            true,
+                        ))
+                    }),
             );
         }
         let card = card
