@@ -14,6 +14,18 @@ def database(root):
     return data(root).resolve() / 'ninix.db'
 
 
+def gacha_games(root, seconds=0):
+    """在独立目录放置三个空的模拟主程序，供抽卡页核对安装路径。"""
+    games = []
+    clients = [('原神', 'YuanShen.exe'), ('崩坏：星穹铁道', 'StarRail.exe'), ('绝区零', 'ZenlessZoneZero.exe')]
+    for i, (name, filename) in enumerate(clients):
+        path = root / str(i) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        games.append(dict(name=name, path=str(path), seconds=seconds, last_played=None))
+    return games
+
+
 def seed(root, library):
     path = database(root)
     fresh = not path.exists()

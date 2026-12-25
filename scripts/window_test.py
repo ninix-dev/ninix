@@ -88,7 +88,7 @@ def toolbar(hwnd, target, games=None):
         raise c.WinError()
     width = rect.right
     if games is None:
-        games = 3 if target.startswith('home-') else 6
+        games = 3
     if target == 'game-settings':
         return width - 62, rect.bottom - 62
     if target == 'daily':
@@ -216,7 +216,7 @@ def run(opts):
                 time.sleep(float(step[6:]))
             elif step.startswith('@'):
                 count = None
-                if step.startswith('@home-game'):
+                if step.startswith(('@home-game', '@game')) and step != '@game-settings':
                     import storage_fixture
                     count = len(storage_fixture.read(opts.profile, records=False)['games'])
                 click(hwnd, *toolbar(hwnd, step[1:], games=count))

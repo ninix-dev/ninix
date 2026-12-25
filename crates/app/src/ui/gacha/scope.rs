@@ -1,18 +1,37 @@
 use super::{AccountAnalysis, Cx, GachaView, GameId, HashMap, Ninix, Page};
-use anyhow::{Context as _, Result, ensure};
+use crate::store::{Game, GameExt as _};
+use anyhow::{Context as _, Result};
 use gpui::AppContext as _;
 #[cfg(test)]
 use ninix_core::uigf;
 use ninix_core::{GachaAccount, analysis};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SELECTION: &str = "gacha-selection.json";
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Selection {
-    manual_game: Option<GameId>,
     uids: HashMap<GameId, String>,
+}
+
+fn candidates(games: &[Game]) -> Vec<(usize, PathBuf)> {
+    games
+        .iter()
+        .enumerate()
+        .filter_map(|(index, game)| {
+            let id = GameId::from_key(game.product()?.key())?;
+            ninix_hoyo_sdk::gacha::cache::matches_install(&game.path, crate::hoyo::draws(id))
+                .then(|| (index, game.path.clone()))
+        })
+        .collect()
+}
+
+fn installed(paths: Vec<(usize, PathBuf)>) -> Vec<usize> {
+    paths
+        .into_iter()
+        .filter_map(|(index, path)| path.is_file().then_some(index))
+        .collect()
 }
 
 pub(super) fn choices(
@@ -26,13 +45,6 @@ pub(super) fn choices(
 }
 
 impl Selection {
-    fn game(&self, installed: Option<GameId>, accounts: &[GachaAccount]) -> GameId {
-        installed
-            .or(self.manual_game)
-            .or_else(|| accounts.first().map(|a| a.game))
-            .unwrap_or(GameId::Genshin)
-    }
-
     fn account(&self, game: GameId, accounts: &[GachaAccount]) -> Option<usize> {
         let uid = self.uids.get(&game);
         choices(accounts, game)
@@ -70,35 +82,17 @@ impl GachaView {
 }
 
 impl Ninix {
-    pub(super) fn gacha_home_game(&self) -> Option<GameId> {
-        // 空游戏库中的默认预览不能遮住用户上次手动选择的游戏。
-        if self.lib.data.games.is_empty() {
-            None
-        } else {
-            self.lib.data.selected_game()
-        }
-    }
-
-    pub(crate) fn gacha_preview(&mut self) {
-        if self.lib.data.games.is_empty()
-            && let Some(game) = self.lib.data.selected_game()
-        {
-            self.gacha_view.selection.manual_game = Some(game);
-        }
-    }
-
-    pub(crate) fn gacha_game(&self) -> GameId {
-        self.gacha_view
-            .selection
-            .game(self.gacha_home_game(), &self.lib.data.accounts)
+    pub(crate) fn gacha_game(&self) -> Option<GameId> {
+        self.gacha_view.game
     }
 
     pub(crate) fn gacha_account(&self) -> Option<&GachaAccount> {
+        let game = self.gacha_game()?;
         self.lib
             .data
             .accounts
             .get(self.account)
-            .filter(|a| a.game == self.gacha_game())
+            .filter(|a| a.game == game)
     }
 
     pub(crate) fn gacha_analysis(&self) -> Option<&AccountAnalysis> {
@@ -112,19 +106,25 @@ impl Ninix {
     }
 
     pub(crate) fn select_home_account(&mut self) {
-        let game = self.gacha_game();
-        let index = self
-            .gacha_view
-            .selection
-            .resolve(game, &self.lib.data.accounts)
+        let data = &self.lib.data;
+        let game = data
+            .current()
+            .filter(|_| self.gacha_view.installs.contains(&data.selected))
+            .and_then(|_| data.selected_game());
+        let index = game
+            .and_then(|game| {
+                self.gacha_view
+                    .selection
+                    .resolve(game, &self.lib.data.accounts)
+            })
             .unwrap_or(usize::MAX);
-        if self.account != index || self.gacha_view.game != Some(game) {
+        if self.account != index || self.gacha_view.game != game {
             self.wish.cancel_regular();
-            if self.page == Page::Gacha {
+            if self.page == Page::Gacha && self.gacha_view.game.is_some() {
                 self.notice = None;
             }
             self.gacha_view.loading = None;
-            self.gacha_view.game = Some(game);
+            self.gacha_view.game = game;
             self.gacha_view.comparing = false;
             self.gacha_view.accounts_open = false;
             self.gacha_view.columns.set_offset(Default::default());
@@ -134,9 +134,9 @@ impl Ninix {
         }
     }
 
-    fn load_selected_pulls(&mut self, refresh: bool, cx: &mut Cx) {
+    pub(in crate::ui) fn load_selected_pulls(&mut self, refresh: bool, cx: &mut Cx) {
         self.gacha_view.loading = None;
-        if let Some(a) = self.lib.data.accounts.get(self.account)
+        if let Some(a) = self.gacha_account()
             && !self.gacha_view.histories.contains_key(&a.id)
         {
             let mut account = a.clone();
@@ -158,6 +158,9 @@ impl Ninix {
                     app.gacha_view.loading = None;
                     match result {
                         Ok((account, stats, histories)) => {
+                            if app.gacha_account().is_none_or(|a| a.id != account.id) {
+                                return;
+                            }
                             app.gacha_view
                                 .histories
                                 .insert(account.id.clone(), histories);
@@ -185,11 +188,29 @@ impl Ninix {
     }
 
     pub(crate) fn gacha_enter(&mut self, cx: &mut Cx) {
-        self.select_home_account();
-        self.load_selected_pulls(true, cx);
+        // 仅核对已登记且支持抽卡的主程序，不在绘制时访问磁盘。
+        let paths = candidates(&self.lib.data.games);
+        let request = rand::random();
+        self.gacha_view.loading = Some(request);
+        let work = cx.background_spawn(async move { installed(paths) });
+        cx.spawn(async move |this, cx| {
+            let installs = work.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.page != Page::Gacha || app.gacha_view.loading != Some(request) {
+                    return;
+                }
+                app.gacha_view.installs = installs;
+                app.select_home_account();
+                app.load_selected_pulls(true, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn gacha_leave(&mut self, cx: &mut Cx) {
+        self.gacha_view.installs.clear();
+        self.select_home_account();
         self.gacha_view.loading = None;
         self.wish.cancel_regular();
         self.gacha_view.accounts_open = false;
@@ -197,7 +218,7 @@ impl Ninix {
     }
 
     pub(crate) fn gacha_select(&mut self, index: usize, cx: &mut Cx) -> Result<()> {
-        let game = self.gacha_game();
+        let game = self.gacha_game().context("请先选择支持抽卡的游戏")?;
         let account = self
             .lib
             .data
@@ -210,15 +231,8 @@ impl Ninix {
             .uids
             .insert(game, account.uid.clone());
         self.notice = None;
-        self.gacha_enter(cx);
-        self.gacha_view.selection.save(&self.lib.dir)
-    }
-
-    pub(super) fn gacha_switch_game(&mut self, game: GameId, cx: &mut Cx) -> Result<()> {
-        ensure!(self.gacha_home_game().is_none(), "请从右下角切换游戏");
-        self.gacha_view.selection.manual_game = Some(game);
-        self.notice = None;
-        self.gacha_enter(cx);
+        self.select_home_account();
+        self.load_selected_pulls(true, cx);
         self.gacha_view.selection.save(&self.lib.dir)
     }
 
@@ -234,14 +248,13 @@ impl Ninix {
             accounts,
         } = update;
         let first = sources.first().context("文件中没有账号")?;
-        let game = self.gacha_game();
-        let manual = self.gacha_home_game().is_none();
-        let includes_game = sources.iter().any(|a| a.0 == game);
-        let target_game = if manual && !includes_game {
-            first.0
-        } else {
-            game
-        };
+        let game = self
+            .lib
+            .data
+            .current()
+            .and_then(|_| self.lib.data.selected_game());
+        let includes_game = sources.iter().any(|a| Some(a.0) == game);
+        let target_game = game.unwrap_or(first.0);
         let selected = if synced {
             Some(first.1.clone())
         } else {
@@ -264,9 +277,6 @@ impl Ninix {
                 .resolve(game, &self.lib.data.accounts);
         }
         self.lib.data.accounts = accounts;
-        if manual {
-            self.gacha_view.selection.manual_game = Some(target_game);
-        }
         if let Some(uid) = selected {
             self.gacha_view.selection.uids.insert(target_game, uid);
         }
@@ -286,8 +296,8 @@ impl Ninix {
             "新增 {} 抽，跳过 {} 条重复记录",
             stats.new_records, stats.duplicate_records
         );
-        if !manual && !includes_game {
-            summary.push_str(" · 文件中只有其他游戏的记录，请切换游戏查看");
+        if !includes_game {
+            summary.push_str(" · 请选择或添加对应的游戏查看记录");
         }
         if self.gacha_view.selection.save(&self.lib.dir).is_err() {
             summary.push_str(" · 上次选择的 UID 未能保存");
@@ -300,6 +310,53 @@ impl Ninix {
 mod tests {
     use super::*;
     use GameId::{Genshin, StarRail, Zenless};
+
+    #[test]
+    fn switching_to_unsupported_games_or_previews_clears_the_account() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let mut app = Ninix::open_at(scratch.path().join("data"))?;
+        app.lib.data.games = [
+            ("原神", "YuanShen.exe"),
+            ("星铁", "StarRail.exe"),
+            ("崩坏3", "BH3.exe"),
+            ("其他游戏", "other.exe"),
+        ]
+        .into_iter()
+        .map(|(name, path)| Game {
+            name: name.into(),
+            path: scratch.path().join(path),
+            ..Game::default()
+        })
+        .collect();
+        app.lib.data.preview = None;
+        for game in &app.lib.data.games {
+            std::fs::write(&game.path, [])?;
+        }
+        app.gacha_view.installs = installed(candidates(&app.lib.data.games));
+        assert_eq!(app.gacha_view.installs, [0, 1]);
+        app.lib.data.accounts = uigf::parse_str(
+            r#"{"hk4e":[{"uid":"101","list":[]}],"hkrpg":[{"uid":"101","list":[]}]}"#,
+        )?;
+        app.select_home_account();
+        assert_eq!(app.gacha_account().unwrap().game, Genshin);
+        app.lib.data.selected = 1;
+        app.select_home_account();
+        assert_eq!(app.gacha_account().unwrap().game, StarRail);
+        for index in [2, 3] {
+            app.lib.data.selected = index;
+            app.select_home_account();
+            assert!(app.gacha_account().is_none());
+            assert_eq!(app.gacha_view.game, None);
+        }
+        app.lib.data.selected = 1;
+        app.select_home_account();
+        assert_eq!(app.gacha_account().unwrap().game, StarRail);
+        app.lib.data.preview = Some(ninix_hoyo_sdk::catalog::LauncherGame::Zenless);
+        app.select_home_account();
+        assert_eq!(app.gacha_view.game, None);
+        assert!(app.gacha_account().is_none());
+        Ok(())
+    }
 
     #[test]
     fn scope_survives_game_switch_empty_game_and_import_reordering() -> Result<()> {
@@ -338,14 +395,37 @@ mod tests {
     }
 
     #[test]
-    fn manual_game_is_only_used_without_a_supported_game() -> Result<()> {
-        let accounts = uigf::parse_str(r#"{"hkrpg":[{"uid":"101","list":[]}]}"#)?;
-        let mut selection = Selection::default();
-        assert_eq!(selection.game(None, &accounts), StarRail);
-        selection.manual_game = Some(Genshin);
-        assert_eq!(selection.game(None, &accounts), Genshin);
-        assert_eq!(selection.game(Some(Zenless), &accounts), Zenless);
-        assert_eq!(selection.account(Zenless, &accounts), None);
+    fn local_accounts_and_missing_executables_do_not_create_installations() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let mut app = Ninix::open_at(scratch.path().join("data"))?;
+        app.lib.data.accounts = uigf::parse_str(r#"{"hk4e":[{"uid":"101","list":[]}]}"#)?;
+        app.select_home_account();
+        assert!(app.gacha_game().is_none());
+        app.lib.data.preview = None;
+        for path in [
+            "YuanShen.exe",
+            "other.exe",
+            "BH3.exe",
+            "StarRail.exe",
+            "GenshinImpact.exe",
+        ] {
+            let path = scratch.path().join(path);
+            if !path.ends_with("YuanShen.exe") {
+                std::fs::write(&path, [])?;
+            }
+            app.lib.data.games.push(Game {
+                name: crate::store::game_name(&path),
+                path,
+                ..Game::default()
+            });
+        }
+        app.gacha_view.installs = installed(candidates(&app.lib.data.games));
+        assert_eq!(app.gacha_view.installs, [3, 4]);
+        app.select_home_account();
+        assert!(app.gacha_account().is_none());
+        app.lib.data.selected = 4;
+        app.select_home_account();
+        assert_eq!(app.gacha_account().unwrap().game, Genshin);
         Ok(())
     }
 

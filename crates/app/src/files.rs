@@ -11,7 +11,7 @@ use std::{fs, path::PathBuf};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Pick {
     Game,
-    History(ninix_hoyo_sdk::gacha::History),
+    History(Option<ninix_hoyo_sdk::gacha::History>),
     Folder,
     Import,
     Beyond,

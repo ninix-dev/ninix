@@ -22,8 +22,7 @@ def main():
     profile = Path(mkdtemp(prefix='layout-qa-', dir=root))
     print('Profile', profile, flush=True)
     shots = profile / 'screens'
-    library = [dict(name=name, path=str(profile / str(i) / 'missing.exe'), seconds=621120, last_played=None)
-               for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
+    library = storage.gacha_games(profile, seconds=621120)
     storage.seed(profile, dict(games=library, selected=0, accounts=[], wallpaper=None))
     # 固定图片模式，避免视频回退提示覆盖待检查的下载状态区域。
     (storage.data(profile) / 'settings.json').write_text(json.dumps(dict(
@@ -80,7 +79,8 @@ def main():
             time.sleep(.2)
         raise AssertionError('Timed out loading the test poster')
 
-    steps = [wait_for_poster, 'home', hover(45, 135), 'rail-open', hover(125, 135), 'rail-label',
+    # 首帧时鼠标可能停在导航栏上，先收起导航再记录对照图。
+    steps = [wait_for_poster, leave_control, 'delay=.48', 'home', hover(45, 135), 'rail-open', hover(125, 135), 'rail-label',
              hover(125, 333), 'rail-gap', leave_control, 'delay=.48', 'rail-closed',
              '@daily', 'delay=.35', 'daily', '600,340', leave_control, 'delay=.35', 'daily-closed',
              '@menu', 'menu', '1122,606', leave_control, 'delay=.35', 'dismissed',

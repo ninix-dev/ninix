@@ -186,6 +186,7 @@ impl Ninix {
                 self.hovered = None;
             }
             Action::Preview(game) => {
+                ensure!(self.page == Page::Home, "请从首页预览未添加的游戏");
                 if let Some(i) = self
                     .lib
                     .data
@@ -197,7 +198,6 @@ impl Ninix {
                 }
                 if self.lib.data.preview != Some(game) {
                     self.lib.data.preview = Some(game);
-                    self.gacha_preview();
                     self.follow_game(cx);
                     self.enter_page(self.page, cx);
                 }

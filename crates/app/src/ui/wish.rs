@@ -202,10 +202,10 @@ impl Ninix {
         }
         if self.wish.gacha_progress().is_some()
             && (self.page != Page::Gacha
-                || !self.wish.matches_target(
-                    self.gacha_game(),
-                    self.gacha_account().map(|a| a.uid.as_str()),
-                ))
+                || !self.gacha_game().is_some_and(|game| {
+                    self.wish
+                        .matches_target(game, self.gacha_account().map(|a| a.uid.as_str()))
+                }))
         {
             self.wish.cancel_regular();
             cx.notify();
@@ -234,12 +234,10 @@ impl Ninix {
     fn begin_request(&mut self, beyond: bool, progress: String) -> u64 {
         self.wish.request_id += 1;
         self.wish.progress = Some((beyond, progress));
-        self.wish.target = (!beyond).then(|| {
-            (
-                self.gacha_game(),
-                self.gacha_account().map(|a| a.uid.clone()),
-            )
-        });
+        self.wish.target = self
+            .gacha_game()
+            .filter(|_| !beyond)
+            .map(|game| (game, self.gacha_account().map(|a| a.uid.clone())));
         self.wish.new_uid = false;
         self.wish.request_id
     }
@@ -257,6 +255,7 @@ impl Ninix {
             api::prepare(grant, History::Beyond, None, &[])?
         } else {
             ensure!(self.page == Page::Gacha, "请打开抽卡记录页");
+            let game = self.gacha_game().context("请先选择支持抽卡的游戏")?;
             let uid = match source {
                 Source::Saved | Source::CurrentUid => {
                     Some(self.gacha_account().context("请先选择 UID")?.uid.as_str())
@@ -269,7 +268,7 @@ impl Ninix {
             } else {
                 &self.lib.data.accounts[..]
             };
-            api::prepare(grant, hoyo::draws(self.gacha_game()), uid, accounts)?
+            api::prepare(grant, hoyo::draws(game), uid, accounts)?
         };
         let grant = pager.grant().clone();
         let id = self.begin_request(beyond, api::progress(&pager));

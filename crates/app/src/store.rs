@@ -83,8 +83,7 @@ impl Data {
     }
 
     pub fn selected_game(&self) -> Option<GameId> {
-        let name = self.current_name()?;
-        GameId::ALL.into_iter().find(|g| g.title() == name)
+        GameId::from_key(self.launcher_game()?.key())
     }
 
     fn validate(&self) -> Result<()> {

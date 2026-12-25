@@ -95,36 +95,62 @@ impl Render for DragAvatar {
 
 struct Games<'a> {
     data: &'a crate::store::Data,
+    indices: Option<&'a [usize]>,
     missing: Vec<LauncherGame>,
 }
 
 type Badge = (&'static str, &'static str);
 
 impl<'a> Games<'a> {
-    fn new(data: &'a crate::store::Data) -> Self {
-        let missing = LauncherGame::ALL
-            .into_iter()
-            .filter(|&id| !data.has_product(id))
-            .collect();
-        Self { data, missing }
+    fn menu(data: &'a crate::store::Data, page: Page, installs: &'a [usize]) -> Self {
+        let mut games = Self::added(data);
+        match page {
+            Page::Home => {
+                games.missing = LauncherGame::ALL
+                    .into_iter()
+                    .filter(|&id| !data.has_product(id))
+                    .collect();
+            }
+            Page::Gacha => games.indices = Some(installs),
+            _ => {}
+        }
+        games
     }
 
     fn added(data: &'a crate::store::Data) -> Self {
         Self {
             data,
+            indices: None,
             missing: Vec::new(),
         }
     }
 
     fn len(&self) -> usize {
-        self.data.games.len() + self.missing.len()
+        self.indices.map_or(self.data.games.len(), <[usize]>::len) + self.missing.len()
     }
 
-    fn selected(&self) -> usize {
-        self.data
-            .preview
-            .and_then(|id| self.missing.iter().position(|game| *game == id))
-            .map_or(self.data.selected, |i| self.data.games.len() + i)
+    // 列表位置用于布局，操作、路径和运行状态始终使用原游戏库下标。
+    fn install(&self, slot: usize) -> Option<(usize, &'a crate::store::Game)> {
+        let index = match self.indices {
+            Some(indices) => *indices.get(slot)?,
+            None => slot,
+        };
+        Some((index, self.data.games.get(index)?))
+    }
+
+    fn selected(&self) -> Option<usize> {
+        if let Some(id) = self.data.preview {
+            return self
+                .missing
+                .iter()
+                .position(|game| *game == id)
+                .map(|i| self.data.games.len() + i);
+        }
+        self.data.current()?;
+        match self.indices {
+            Some(indices) => indices.binary_search(&self.data.selected).ok(),
+            None => Some(self.data.selected),
+        }
     }
 
     fn item(
@@ -132,14 +158,16 @@ impl<'a> Games<'a> {
         index: usize,
         downloads: &downloads::Downloads,
     ) -> Option<(&str, Action, Option<Badge>)> {
-        if let Some(game) = self.data.games.get(index) {
+        if let Some((index, game)) = self.install(index) {
             return Some((
                 &game.name,
                 Action::ChangeGame(index),
                 downloads.badge(game.product(), Some(&game.path)),
             ));
         }
-        let id = *self.missing.get(index - self.data.games.len())?;
+        let id = *self
+            .missing
+            .get(index.checked_sub(self.data.games.len())?)?;
         let badge = downloads
             .badge(Some(id), None)
             .or(Some(if downloads.released(id) {
@@ -384,15 +412,25 @@ impl Ninix {
             )
     }
 
+    fn game_menu(&self) -> Games<'_> {
+        Games::menu(&self.lib.data, self.page, &self.gacha_view.installs)
+    }
+
     fn game_switcher(&self, cx: &Cx, extent: f32, home: bool) -> Div {
         let data = &self.lib.data;
         let games = if home {
             Games::added(data)
         } else {
-            Games::new(data)
+            self.game_menu()
         };
         let selected = games.selected();
-        let strip = Strip::new(games.len(), selected, extent, home, self.game_strip_start);
+        let strip = Strip::new(
+            games.len(),
+            selected.unwrap_or(0),
+            extent,
+            home,
+            self.game_strip_start,
+        );
         let sortable = home && games.len() > 1;
         let preview = self
             .game_rail
@@ -456,32 +494,33 @@ impl Ninix {
         }
         let mut selected_slot = None;
         for slot in strip.first..strip.first + strip.visible {
-            let i = preview.map_or(slot, |p| p.game_at(slot));
-            let lifted = preview.is_some_and(|p| p.from == i);
-            let Some((name, action, badge)) = games.item(i, &self.downloads) else {
+            let position = preview.map_or(slot, |p| p.game_at(slot));
+            let Some((i, game)) = games.install(position) else {
                 continue;
             };
+            let lifted = preview.is_some_and(|p| p.from == i);
+            let name = &game.name;
+            let action = Action::ChangeGame(i);
+            let badge = self.downloads.badge(game.product(), Some(&game.path));
             let mut tip =
                 badge.map_or_else(|| name.to_owned(), |(_, label)| format!("{name} · {label}"));
-            if let Some(game) = data.games.get(i) {
-                if let Some(region) = self.installs.label(&game.path) {
-                    tip.push_str(&format!(" · {region}"));
-                }
-                if data
-                    .games
-                    .iter()
-                    .filter(|g| g.name == game.name)
-                    .nth(1)
-                    .is_some()
-                {
-                    tip.push_str(&format!(" · {}", game.path.display()));
-                }
+            if let Some(region) = self.installs.label(&game.path) {
+                tip.push_str(&format!(" · {region}"));
+            }
+            if data
+                .games
+                .iter()
+                .filter(|g| g.name == game.name)
+                .nth(1)
+                .is_some()
+            {
+                tip.push_str(&format!(" · {}", game.path.display()));
             }
             if sortable {
                 tip.push_str(" · 拖动排序");
             }
             let hot = Hot::Avatar(i);
-            let active = selected == i && (!home || data.preview.is_none());
+            let active = selected == Some(position);
             if active && !lifted {
                 selected_slot = Some(slot);
             }
@@ -717,7 +756,7 @@ impl Ninix {
                         .size(px(36.))
                         .rounded(px(10.))
                         .hover(|s| s.bg(rgba(0xffffff20)))
-                        .tooltip(hint(format!("全部游戏 · {} 款", games.len())))
+                        .tooltip(hint(format!("已添加游戏 · {} 款", games.len())))
                         .child(icon("layout-grid", 19., 0xffffff)),
                 );
         }
@@ -725,8 +764,11 @@ impl Ninix {
     }
 
     pub(super) fn game_footer(&self, cx: &Cx, width: f32) -> Div {
-        let data = &self.lib.data;
-        let name = data.current_name().unwrap_or("游戏库");
+        let games = self.game_menu();
+        let name = games
+            .selected()
+            .and_then(|slot| games.install(slot))
+            .map_or("游戏库", |(_, game)| game.name.as_str());
         row()
             .h(px(FOOTER))
             .flex_none()
@@ -749,31 +791,33 @@ impl Ninix {
 
     pub(crate) fn reveal_selected_game(&self) {
         self.game_list_scroll.scroll_to_item_strict(
-            Games::new(&self.lib.data).selected() / MENU_COLS,
+            self.game_menu().selected().unwrap_or(0) / MENU_COLS,
             gpui::ScrollStrategy::Center,
         );
     }
 
     pub(super) fn game_list(&self, cx: &Cx) -> Div {
-        let count = Games::new(&self.lib.data).len();
+        let count = self.game_menu().len();
+        let title = if self.page == Page::Home {
+            "全部游戏"
+        } else {
+            "已添加游戏"
+        };
         let rows = count.div_ceil(MENU_COLS);
         let list = gpui::uniform_list(
             "all-games",
             rows,
             cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
-                let games = Games::new(&app.lib.data);
+                let games = app.game_menu();
                 range
                     .map(|r| {
                         let mut line = row().w_full().gap(px(6.)).h(px(MENU_ROW));
                         for i in r * MENU_COLS..(r + 1) * MENU_COLS {
                             if let Some((name, action, badge)) = games.item(i, &app.downloads) {
-                                let active = i == games.selected();
-                                let region = games
-                                    .data
-                                    .games
-                                    .get(i)
-                                    .and_then(|g| app.installs.label(&g.path));
-                                let detail = if let Some(g) = games.data.games.get(i) {
+                                let active = Some(i) == games.selected();
+                                let game = games.install(i).map(|(_, game)| game);
+                                let region = game.and_then(|g| app.installs.label(&g.path));
+                                let detail = if let Some(g) = game {
                                     let path = &g.path;
                                     let dir = path.parent().unwrap_or(path).display();
                                     if let Some(r) = region {
@@ -839,7 +883,7 @@ impl Ninix {
                 row()
                     .px(px(6.))
                     .gap(px(8.))
-                    .child(heading("layout-grid", "全部游戏", colors().primary))
+                    .child(heading("layout-grid", title, colors().primary))
                     .child(text(format!("{count} 款"), 13., colors().muted))
                     .when(rows > MENU_ROWS, |s| {
                         s.child(text("· 滚轮浏览", 13., colors().muted))
@@ -881,21 +925,45 @@ mod tests {
     }
 
     #[test]
-    fn switcher_appends_missing_games_without_duplicating_installed_copies() {
+    fn only_home_catalog_includes_previews_and_preserves_installed_copies() {
         let mut data = library(2, 1);
         data.games[0].name = "原神".into();
         data.games[1].name = "崩坏：星穹铁道".into();
-        assert_eq!(Games::new(&data).len(), 6);
+        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 6);
+        assert_eq!(Games::menu(&data, Page::Gacha, &[0, 1]).selected(), Some(1));
         data.preview = Some(LauncherGame::Zenless);
-        let games = Games::new(&data);
-        assert_eq!(games.selected(), 2);
+        let games = Games::menu(&data, Page::Home, &[]);
+        assert_eq!(games.selected(), Some(2));
         assert_eq!(games.missing[0], LauncherGame::Zenless);
         assert_eq!(data.selected, 1);
         data.games.push(data.games[0].clone());
-        assert_eq!(Games::new(&data).len(), 7);
-        assert_eq!(Games::new(&Data::default()).len(), 6);
+        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 7);
+        assert_eq!(Games::menu(&Data::default(), Page::Home, &[]).len(), 6);
+        for page in [Page::Gacha, Page::Album, Page::Battle] {
+            let games = Games::menu(&data, page, &[0, 1, 2]);
+            assert_eq!(games.len(), 3);
+            assert_eq!(games.selected(), None);
+            assert_eq!(Games::menu(&Data::default(), page, &[]).len(), 0);
+        }
         assert_eq!(Games::added(&data).len(), 3);
         assert_eq!(Games::added(&Data::default()).len(), 0);
+    }
+
+    #[test]
+    fn gacha_slots_keep_original_library_indices_and_selection() {
+        let mut data = library(7, 5);
+        let indices = [1, 3, 5, 6];
+        let games = Games::menu(&data, Page::Gacha, &indices);
+        assert_eq!(games.len(), 4);
+        assert_eq!(games.selected(), Some(2));
+        for (slot, index) in indices.into_iter().enumerate() {
+            assert_eq!(games.install(slot).unwrap().0, index);
+        }
+        assert!(games.install(4).is_none());
+        data.selected = 2;
+        assert_eq!(Games::menu(&data, Page::Gacha, &indices).selected(), None);
+        assert_eq!(Games::menu(&data, Page::Gacha, &[]).len(), 0);
+        assert_eq!(Games::menu(&data, Page::Album, &indices).len(), 7);
     }
 
     #[test]

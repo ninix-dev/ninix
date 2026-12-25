@@ -76,6 +76,9 @@ impl Ninix {
     }
 
     pub(in crate::ui) fn gacha_auto_refresh(&mut self, cx: &mut Cx) {
+        let Some(game) = self.gacha_game() else {
+            return;
+        };
         if self.page != Page::Gacha || self.media.offline() || self.wish.progress.is_some() {
             return;
         }
@@ -84,7 +87,7 @@ impl Ninix {
             Err(e) => self.message(e.to_string(), true, cx),
             Ok(false) => {
                 // 用户可能在浏览其他页面时打开了游戏内的历史记录。只在已获授权的安装目录中恢复查找。
-                let kind = hoyo::draws(self.gacha_game());
+                let kind = hoyo::draws(game);
                 // 已有 UID 缺少授权时，可能是用户主动撤销了授权。
                 if self.gacha_account().is_none()
                     && let Some(exe) = self.allowed_install(kind)
@@ -113,25 +116,48 @@ impl Ninix {
     fn on_history_page(&self, kind: History) -> bool {
         match kind {
             History::Beyond => self.page == Page::Beyond,
-            _ => self.page == Page::Gacha && kind == hoyo::draws(self.gacha_game()),
+            _ => self.page == Page::Gacha && self.gacha_game().map(hoyo::draws) == Some(kind),
         }
     }
 
     pub(crate) fn add_history_game(
         &mut self,
-        kind: History,
+        kind: Option<History>,
         path: PathBuf,
         cx: &mut Cx,
     ) -> Result<()> {
-        ensure!(self.on_history_page(kind), "已切换游戏或页面，请重新选择");
-        ensure!(
-            cache::matches_install(&path, kind),
-            "请选择{}的游戏主程序，不能使用启动器",
-            hoyo::game_id(kind.game()).title()
-        );
-        self.lib.add(path)?;
+        let kind = if let Some(kind) = kind {
+            ensure!(self.on_history_page(kind), "已切换游戏或页面，请重新选择");
+            ensure!(
+                cache::matches_install(&path, kind),
+                "请选择{}的游戏主程序，不能使用启动器",
+                hoyo::game_id(kind.game()).title()
+            );
+            kind
+        } else {
+            ensure!(
+                self.page == Page::Gacha && self.gacha_game().is_none(),
+                "已切换游戏或页面，请重新选择"
+            );
+            GameId::ALL
+                .into_iter()
+                .map(hoyo::draws)
+                .find(|&history| cache::matches_install(&path, history))
+                .context("请选择原神、崩坏：星穹铁道或绝区零的游戏主程序")?
+        };
+        let index = self.lib.add(path)?;
+        // add 已核对主程序存在，立即让本次授权使用这份安装。
+        if self.page == Page::Gacha
+            && let Err(pos) = self.gacha_view.installs.binary_search(&index)
+        {
+            self.gacha_view.installs.insert(pos, index);
+        }
         self.refresh_installations(cx);
         self.follow_game(cx);
+        if self.page == Page::Gacha {
+            // 选中的安装可能已有本地记录。这里由用户发起同步，不再触发自动更新。
+            self.load_selected_pulls(false, cx);
+        }
         if self.media.offline() {
             self.message("已添加游戏，请开启联网更新后同步", false, cx);
             return Ok(());
@@ -186,7 +212,12 @@ impl Ninix {
     // 自动续期已保存的授权时，仍须核对当前游戏所选的 UID。
     pub(super) fn retry_history(&mut self, source: Source, expired: &Grant, cx: &mut Cx) -> bool {
         let (kind, next) = match source {
-            Source::Saved => (hoyo::draws(self.gacha_game()), Source::CurrentUid),
+            Source::Saved => {
+                let Some(game) = self.gacha_game() else {
+                    return false;
+                };
+                (hoyo::draws(game), Source::CurrentUid)
+            }
             Source::Game(History::Beyond) => (History::Beyond, Source::Beyond),
             Source::Game(kind) => (kind, Source::NewUid),
             _ => return false,
@@ -306,7 +337,7 @@ impl Ninix {
             "已是最新记录".to_owned()
         } else {
             anyhow::ensure!(
-                accounts.len() == 1 && game == self.gacha_game(),
+                accounts.len() == 1 && Some(game) == self.gacha_game(),
                 "更新的游戏与当前游戏不符"
             );
             let update = self.lib.db.merge_gacha(accounts)?;

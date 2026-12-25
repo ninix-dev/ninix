@@ -95,8 +95,7 @@ def main():
     profile = Path(mkdtemp(prefix='pages-qa-', dir=root))
     print('Test profile', profile, flush=True)
     shots = profile / 'screens'
-    games = [dict(name=name, path=str(profile / str(i) / 'missing.exe'), seconds=0, last_played=None)
-             for i, name in enumerate(['原神', '崩坏：星穹铁道', '绝区零'])]
+    games = storage.gacha_games(profile)
     library = dict(games=games, selected=0, accounts=[], wallpaper=None)
     storage.seed(profile, library)
     (storage.data(profile) / 'settings.json').write_text(
@@ -154,8 +153,9 @@ def main():
     changed('expanded','native-abyss',box=(780,260,942,400))
     session('beyond', ['delay=3','odes','@gacha','wishes-back','@game2','delay=.6','rail',
                        '@game3','delay=.6','zzz','@game1','delay=.6'])
-    session('battle', ['delay=3','overview','152,234','note','152,274','diary','152,315','abyss',
-                       '152,356','theater','152,397','challenge','@game2','delay=.6','other',
+    # 使用与上面离线战绩相同的点击位置，避开窗口打开时可能展开的侧栏。
+    session('battle', ['delay=3','overview','212,234','note','212,274','diary','212,315','abyss',
+                       '212,356','theater','212,397','challenge','@game2','delay=.6','other',
                        '@game1','delay=.6','back'])
     session('demo', ['compact-wishes','@battle','compact-battle','@odes','compact-odes'],client=(960,620))
     for a,b in [('album','preview'), ('wishes-back','rail'), ('rail','zzz'),

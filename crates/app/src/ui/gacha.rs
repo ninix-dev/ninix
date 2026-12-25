@@ -1,6 +1,7 @@
 //! 抽卡页的游戏、账号与视图切换。单池分析和卡池对比共用记录筛选与时间线。
 use super::*;
-use crate::hoyo::{self, HistoryView};
+use crate::hoyo;
+use anyhow::Context as _;
 use gpui::{ScrollHandle, Transformation, deferred, radians};
 use ninix_core::{AccountAnalysis, PoolAnalysis};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,8 @@ const COLUMN_GAP: f32 = 12.;
 #[derive(Default)]
 pub(crate) struct GachaView {
     selection: scope::Selection,
+    // 按游戏库顺序保留通过主程序检查的原始下标，同名安装分别显示。
+    pub(super) installs: Vec<usize>,
     loading: Option<u64>,
     game: Option<GameId>,
     comparing: bool,
@@ -37,6 +40,7 @@ impl GachaView {
         let art = std::mem::take(&mut self.art);
         *self = Self {
             art,
+            installs: std::mem::take(&mut self.installs),
             selection: std::mem::take(&mut self.selection),
             ..Default::default()
         };
@@ -46,7 +50,6 @@ impl GachaView {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
-    Game(GameId),
     Accounts,
     Select(usize),
     Refresh,
@@ -83,10 +86,10 @@ fn remaining(pool: &PoolAnalysis) -> Option<usize> {
 impl Ninix {
     pub(crate) fn gacha_event(&mut self, event: Event, cx: &mut Cx) -> anyhow::Result<()> {
         match event {
-            Event::Game(game) => self.gacha_switch_game(game, cx)?,
             Event::Refresh => {
                 self.gacha_view.accounts_open = false;
-                self.history_refresh(hoyo::draws(self.gacha_game()), cx)?;
+                let game = self.gacha_game().context("请先选择支持抽卡的游戏")?;
+                self.history_refresh(hoyo::draws(game), cx)?;
             }
             Event::Authorize(new_uid) => {
                 self.gacha_view.accounts_open = false;
@@ -128,7 +131,7 @@ impl Ninix {
         Ok(())
     }
 
-    fn account_picker(&self, cx: &Cx) -> Div {
+    fn account_picker(&self, cx: &Cx, game: GameId) -> Div {
         let accounts = &self.lib.data.accounts;
         let label = self
             .gacha_account()
@@ -172,7 +175,7 @@ impl Ninix {
                     this.gacha_view.accounts_open = false;
                     cx.notify();
                 }));
-            for (i, account) in scope::choices(accounts, self.gacha_game()) {
+            for (i, account) in scope::choices(accounts, game) {
                 let active = i == self.account;
                 list = list.child(
                     press(cx, Action::Gacha(Event::Select(i)))
@@ -250,7 +253,7 @@ impl Ninix {
         }
         head = head.child(space());
         if self.gacha_account().is_some() {
-            head = head.child(self.account_picker(cx));
+            head = head.child(self.account_picker(cx, game));
         }
         if let Some(progress) = self.wish.gacha_progress() {
             head = head
@@ -277,11 +280,7 @@ impl Ninix {
                     true,
                 )
                 .tooltip(hint(
-                    if hoyo::draws(game).install(&self.lib.data).is_ok() {
-                        "打开游戏里的历史记录，按游戏返回的 UID 自动同步。换号后也可以在这里更新。"
-                    } else {
-                        "使用当前 UID 的已保存授权更新。首次同步请添加游戏主程序。"
-                    },
+                    "打开游戏里的历史记录，按游戏返回的 UID 自动同步。换号后也可以在这里更新。",
                 )),
             );
         }
@@ -322,6 +321,44 @@ impl Ninix {
         head
     }
 
+    fn gacha_no_game(&self, cx: &Cx) -> Div {
+        let (heading, help) = if self.gacha_view.installs.is_empty() {
+            (
+                "请先添加游戏",
+                "选择已安装的游戏主程序后，即可查看和更新抽卡记录。",
+            )
+        } else {
+            ("请选择游戏", "点击右下角的游戏头像，查看对应的抽卡记录。")
+        };
+        glass()
+            .flex_1()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .child(stars())
+            .child(strong(heading, 22., colors().text))
+            .child(subtitle(help))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(button(
+                        cx,
+                        Action::Pick(Pick::History(None)),
+                        "folder-open",
+                        "选择游戏程序",
+                        true,
+                    ))
+                    .child(button(
+                        cx,
+                        Action::Pick(Pick::Import),
+                        "upload",
+                        "导入备份",
+                        false,
+                    )),
+            )
+    }
+
     pub(crate) fn gacha(&self, cx: &Cx, width: f32, height: f32) -> Div {
         let width = (width - 2. * MARGIN).max(1.);
         if self.gacha_view.loading.is_some() {
@@ -331,52 +368,31 @@ impl Ninix {
                 .justify_center()
                 .child(subtitle("正在读取抽卡记录…"));
         }
-        let selected = self.gacha_analysis();
-        let game = self.gacha_game();
-        let history = hoyo::draws(game);
-        let installed = history.install(&self.lib.data).is_ok();
-        let pools = selected.map_or(0, |a| a.pools.len());
         let mut body = col()
             .w_full()
             .h(px(height))
             .px(px(MARGIN))
             .pb(px(20.))
             .gap(px(8.))
-            .overflow_hidden()
-            .child(self.gacha_header(cx, width, game, pools));
-        if self.gacha_home_game().is_none() {
-            let mut games = row().gap(px(8.)).flex_none();
-            for option in GameId::ALL {
-                games = games.child(chip(
-                    cx,
-                    Action::Gacha(Event::Game(option)),
-                    option.title(),
-                    option == game,
-                ));
-            }
-            if !installed && selected.is_some() {
-                games = games.child(space()).child(button(
-                    cx,
-                    Action::Pick(Pick::History(history)),
-                    "folder-open",
-                    "选择游戏程序",
-                    false,
-                ));
-            }
-            body = body.child(games);
-        }
+            .overflow_hidden();
+        let Some(game) = self.gacha_game() else {
+            return body
+                .child(
+                    row()
+                        .h(px(44.))
+                        .child(strong("抽卡记录", 23., colors().text)),
+                )
+                .child(self.gacha_no_game(cx));
+        };
+        let selected = self.gacha_analysis();
+        let pools = selected.map_or(0, |a| a.pools.len());
+        body = body.child(self.gacha_header(cx, width, game, pools));
         let Some(account) = selected.filter(|_| pools > 0) else {
             let progress = self.wish.gacha_progress();
             let (action, glyph, label) = if progress.is_some() {
                 (Action::Wish(super::wish::Event::Cancel), "x", "取消更新")
-            } else if installed {
-                (Action::Gacha(Event::Refresh), "refresh-cw", "从游戏更新")
             } else {
-                (
-                    Action::Pick(Pick::History(history)),
-                    "folder-open",
-                    "选择游戏程序",
-                )
+                (Action::Gacha(Event::Refresh), "refresh-cw", "从游戏更新")
             };
             return body.child(
                 glass()
@@ -391,13 +407,9 @@ impl Ninix {
                         22.,
                         colors().text,
                     ))
-                    .child(subtitle(if let Some(status) = progress {
-                        status
-                    } else if installed {
-                        "打开游戏内的抽卡历史，授权后即可同步。也可以直接拖入 UIGF 文件。"
-                    } else {
-                        "选择游戏主程序后，打开游戏内的抽卡历史。已有 UIGF 文件可直接拖入。"
-                    }))
+                    .child(subtitle(progress.unwrap_or(
+                        "打开游戏内的抽卡历史，授权后即可同步。也可以直接拖入 UIGF 文件。",
+                    )))
                     .child(
                         row()
                             .gap(px(10.))
@@ -411,17 +423,9 @@ impl Ninix {
                             ))
                             .child(button(
                                 cx,
-                                if installed {
-                                    Action::Standard
-                                } else {
-                                    Action::Gacha(Event::Authorize(false))
-                                },
+                                Action::Standard,
                                 "external-link",
-                                if installed {
-                                    "了解 UIGF 格式"
-                                } else {
-                                    "使用已有链接"
-                                },
+                                "了解 UIGF 格式",
                                 false,
                             )),
                     ),

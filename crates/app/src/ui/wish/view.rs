@@ -237,7 +237,10 @@ impl Ninix {
         let (update, update_label) = if History::Beyond.install(&self.lib.data).is_ok() {
             (Action::Wish(Event::UpdateBeyond), "更新记录")
         } else {
-            (Action::Pick(Pick::History(History::Beyond)), "选择原神程序")
+            (
+                Action::Pick(Pick::History(Some(History::Beyond))),
+                "选择原神程序",
+            )
         };
         let mut head = row()
             .w_full()

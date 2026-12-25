@@ -246,8 +246,12 @@ def first_update(root):
             click(hwnd,*toolbar(hwnd, 'gacha'))
             time.sleep(.55)
             capture(hwnd).save(profile/'before.png')
+            if variant == 'different-home':
+                # 选中其他游戏时不能借用原神的安装或授权，先在底栏明确切换到原神。
+                click(hwnd, *toolbar(hwnd, 'game1', games=1))
+                time.sleep(.55)
             if variant == 'select-game':
-                click(hwnd,568,480)
+                click(hwnd,618,468)
             elif variant == 'empty-button':
                 click(hwnd,551,458)
             else:
@@ -370,7 +374,9 @@ def exercise(root):
     game.write_bytes(b'not an executable')
 
     games = [dict(name=name,path=str(path),seconds=0,last_played=None) for name,path in
-             [('原神',game),('崩坏：星穹铁道',profile/'client/StarRail.exe')]]
+             [('原神',game),('崩坏：星穹铁道',profile/'client/StarRail.exe'),('崩坏3',profile/'client/BH3.exe')]]
+    for entry in games[1:]:
+        Path(entry['path']).touch()
     storage.seed(profile, dict(games=games,selected=0,accounts=[],wallpaper=None))
     case = profile / 'fixture-case'
     case.write_text('2')
@@ -453,12 +459,18 @@ def exercise(root):
         step(hwnd,730,450,'other')
         check({a:4,b:4})
         case.write_text('6')
-        step(hwnd,*toolbar(hwnd, 'game1'),'same')
+        step(hwnd,*toolbar(hwnd, 'game1', games=2),'same')
         step(hwnd,*toolbar(hwnd, 'home'),'home')
         click(hwnd,*toolbar(hwnd, 'gacha'))
-        click(hwnd,*toolbar(hwnd, 'game2'))
+        click(hwnd,*toolbar(hwnd, 'game2', games=2))
         check({a:4,b:4})
-        step(hwnd,*toolbar(hwnd, 'game1'),'return')
+        # 即使原神授权仍然有效，切换到不支持抽卡的游戏也不能更新其中任何一个 UID。
+        step(hwnd,*toolbar(hwnd, 'home'),'home-before-unsupported')
+        step(hwnd,*toolbar(hwnd, 'home-game3'),'unsupported-home')
+        step(hwnd,*toolbar(hwnd, 'gacha'),'unsupported')
+        assert storage.read(profile, records=False)['selected'] == 2
+        check({a:4,b:4})
+        step(hwnd,*toolbar(hwnd, 'game1', games=2),'return')
         check({a:4,b:6})
         case.write_text('mismatch')
         step(hwnd,761,90,'choose')

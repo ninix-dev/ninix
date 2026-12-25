@@ -674,11 +674,15 @@ impl Ninix {
                 d.remove_task(id);
                 if job.op == Op::Install {
                     match self.lib.finish_install(job.game, executable) {
-                        Ok(true) => {
-                            self.follow_game(cx);
-                            self.sync_playback(cx);
+                        Ok(selected) => {
+                            if selected {
+                                self.follow_game(cx);
+                                self.sync_playback(cx);
+                            }
+                            if self.page == Page::Gacha {
+                                self.gacha_enter(cx);
+                            }
                         }
-                        Ok(false) => (),
                         Err(e) => {
                             self.message(format!("已安装，请手动添加游戏 · {e}"), true, cx);
                             return;
