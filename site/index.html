@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Ninix 是一款开源的 Windows 游戏启动器，支持米哈游游戏安装与更新、实时便笺、游玩统计和抽卡记录分析。">
+<title>Ninix · 米哈游游戏启动器</title>
+<link rel="icon" href="/ninix.svg">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/home.js"></script>
+</head>
+<body>
+<header><nav class="wrap">
+  <a class="brand" href="/"><img src="/ninix.svg" width="34" height="34" alt="">Ninix</a>
+  <a href="#download">下载</a><a href="/guide.html">使用指南</a><a class="wide" href="#release">更新记录</a>
+  <select id="theme" aria-label="外观主题" title="外观主题">
+   <option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+  </select>
+  <a class="github" href="https://github.com/ninix-dev/ninix">GitHub <span>↗</span></a>
+</nav></header>
+<main>
+<section class="hero">
+<div class="wrap split">
+ <div class="copy">
+  <div class="eyebrow" data-mark="Ninix">NINIX <i></i> 开源游戏启动器</div>
+  <h1 data-mark="星轨">你的游戏，<br><em>从这里启程。</em></h1>
+  <p data-mark="旅人">在 Ninix 里安装和更新米哈游游戏。出发前看一眼体力，回来后翻翻抽卡记录，看看这段旅程走了多久。</p>
+  <div class="panel" id="download" data-mark="补给">
+    <div class="os"><svg viewBox="0 0 19 19" width="18" aria-hidden="true"><path fill="currentColor" d="M0 0h9v9H0zm10 0h9v9h-9zM0 10h9v9H0zm10 0h9v9h-9z"/></svg>Windows x64 <small>v$version · $channel</small></div>
+    <div class="choices">
+     <label><input type="radio" name="format" value="setup" checked>安装版<span>从开始菜单启动</span></label>
+     <label><input type="radio" name="format" value="portable">便携版<span>解压后直接运行</span></label>
+    </div>
+    <a id="get" class="button" download href="$setup" data-setup="$setup" data-portable="$portable" data-size-setup="$setup_size" data-size-portable="$portable_size"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><b>下载安装版</b><small>$setup_size</small></a>
+    <div class="extras"><a href="$checks">SHA-256 校验</a><a href="$source">源码包</a><a href="#release">版本说明 ↓</a></div>
+  </div>
+ </div>
+ <div class="visual">
+  <a class="screen" data-mark="领航" href="/home.png" title="查看原图"><img src="/home.png" width="1186" height="669" alt="Ninix 游戏主页，显示实时便笺、游戏列表和版本预下载"></a>
+  <div class="caption"><span>游戏主页</span><button id="replay" type="button">↻ 重播入场动画</button></div>
+ </div>
+</div>
+</section>
+<section class="wrap features">
+ <article><h2>管理游戏</h2><p>添加已有安装，分别保存国服和国际服的启动偏好。更新和预下载可以暂停，也能继续。</p></article>
+ <article><h2>查看实时便笺</h2><p>在首页查看体力和预计回满时间，打开米游社工具箱，查看派遣、战绩和月报。</p></article>
+ <article><h2>回顾抽卡记录</h2><p>按游戏、账号和卡池切换记录，对比不同卡池的出货情况，再把当前进度带入保底规划。</p></article>
+</section>
+<section class="wrap release" id="release">
+ <h2>更新记录</h2>
+ $history
+ <div class="endlinks"><a href="/guide.html">阅读使用指南 →</a><a href="https://github.com/ninix-dev/ninix/releases">GitHub 发行页 ↗</a></div>
+</section>
+</main>
+<footer class="wrap"><span>Ninix · GPL-3.0-only</span><span>非官方项目，游戏及相关素材归各权利人所有。</span><a href="https://beian.miit.gov.cn/">辽ICP备19016520号-4</a></footer>
+</body>
+</html>

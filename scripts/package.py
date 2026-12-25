@@ -152,6 +152,9 @@ def package(meta, stage):
             source_files[item] = item.relative_to(ROOT)
     for item in (ROOT / 'scripts').glob('*.py'):
         source_files[item] = item.relative_to(ROOT)
+    for page in ['index.html', 'style.css', 'theme.js', 'home.js']:
+        item = ROOT / 'site' / page
+        source_files[item] = item.relative_to(ROOT)
     source_files = {file: Path('ninix') / relative for file, relative in source_files.items()}
     source_files.update(sdk_files(ROOT))
     src_zip = archive(stage, f'{name}-source', source_files)
