@@ -143,10 +143,19 @@ fn timing_only_updates_one_game_and_session() -> Result<()> {
     )?;
     assert_eq!((count, elapsed), (1, 20));
     assert!(db.play_sessions(&state.games[0].path)?.is_empty());
+    assert!(db.last_play_session(&state.games[0].path)?.is_none());
     let history = db.play_sessions(&row.path)?;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].seconds, 20);
     assert!(history[0].finished);
+    row.id = "two".into();
+    row.seconds = 0;
+    row.finished = false;
+    let current = db.library()?;
+    db.save_library(&current, &current, &[row])?;
+    let last = db.last_play_session(&state.games[1].path)?.unwrap();
+    assert_eq!(last.id, "two");
+    assert!(!last.finished);
     Ok(())
 }
 

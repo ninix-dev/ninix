@@ -382,6 +382,7 @@ fn open_main(
             app.tray = tray::Tray::attach(window, app.media.close_to_tray());
             app.setup_media(window, cx);
             app.listen_for_shortcuts(cx);
+            app.watch_games(cx);
             app.check_launcher_on_start(cx);
             app.refresh_installations(cx);
             app.profile_avatar(cx);

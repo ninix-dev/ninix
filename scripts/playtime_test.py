@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import date, timedelta
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -12,6 +13,58 @@ from types import SimpleNamespace
 from PIL import Image, ImageChops
 import storage_fixture as storage
 from window_test import run, user
+
+
+def external_games(root, games, session):
+    # 甲先于 Ninix 启动，乙在窗口打开后启动。重开 Ninix 时甲仍是同一进程。
+    first, second = [Path(g['path']) for g in games]
+    first.parent.mkdir()
+    shutil.copyfile(second, first)
+    storage.seed(root, dict(games=games, selected=1))
+
+    def records():
+        with closing(sqlite3.connect(storage.database(root))) as db:
+            return db.execute('SELECT id,path_key,seconds,finished FROM play_sessions ORDER BY path_key').fetchall()
+
+    def wait_until(condition):
+        deadline = time.monotonic() + 5
+        while not condition(records()):
+            assert time.monotonic() < deadline, records()
+            time.sleep(.1)
+
+    def detected(*_):
+        wait_until(lambda rows: len(rows) == 1 and rows[0][2] >= 2)
+        assert records()[0][1] == str(first).lower()
+        assert storage.read(root)['selected'] == 1
+
+    def resumed(_, hwnd):
+        wait_until(lambda rows: len(rows) == 1 and rows[0][2] > saved[2])
+        assert records()[0][0] == saved[0]
+        user.PostMessageW(hwnd, 0x8362, 0, 0)
+        wait_until(lambda _: not user.IsWindowVisible(hwnd))
+        with subprocess.Popen([second]) as other:
+            wait_until(lambda rows: len(rows) == 2 and not rows[1][3])
+            assert not user.IsWindowVisible(hwnd)
+            game.terminate()
+            game.wait(timeout=5)
+            other.wait(timeout=10)
+        wait_until(lambda rows: len(rows) == 2 and all(row[3] for row in rows))
+        user.PostMessageW(hwnd, 0x8361, 1, 0x202)
+        wait_until(lambda _: user.IsWindowVisible(hwnd))
+
+    with subprocess.Popen([first]) as game:
+        time.sleep(2.1)
+        session([detected])
+        saved, = records()
+        assert game.poll() is None and not saved[3]
+        time.sleep(1.1)
+        session([resumed])
+    rows = records()
+    assert rows[0][0] == saved[0] and rows[0][2] >= saved[2] + 1, rows
+    assert 6 <= rows[1][2] <= 8, rows
+    for base, now, row in zip(games, storage.read(root)['games'], rows, strict=True):
+        assert row[1] == base['path'].lower() and now['seconds'] == base['seconds'] + row[2], rows
+    print('外部启动、重开接管、托盘检测、同名安装独立计时与去重通过')
 
 
 def main():
@@ -65,7 +118,10 @@ def main():
         helper.parent.mkdir()
         source = root / 'fixture.rs'
         source.write_text('''#![windows_subsystem = "windows"]
-fn main() { std::thread::sleep(std::time::Duration::from_secs(6)); }
+fn main() {
+    let first = std::env::current_exe().unwrap().parent().unwrap().ends_with("A");
+    std::thread::sleep(std::time::Duration::from_secs(if first { 20 } else { 6 }));
+}
 ''', encoding='utf8')
         subprocess.run(['rustc', source, '-o', helper], check=True)
         session(['@home-game2', 'delay=.6', '675,558', leave, 'delay=.4', 'empty',
@@ -103,6 +159,7 @@ fn main() { std::thread::sleep(std::time::Duration::from_secs(6)); }
         assert len(rows) == 1 and rows[0][1] == 1 and 6 <= rows[0][0] <= 8, rows
         assert storage.read(root)['games'][1]['seconds'] == 600 + rows[0][0]
         print('游玩统计、实时计时、切换时间范围和下载设置通过')
+        external_games(root, games, session)
 
 
 if __name__ == '__main__':

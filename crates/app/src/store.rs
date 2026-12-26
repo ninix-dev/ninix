@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use chrono::Local;
+use chrono::{DateTime, Local, NaiveDateTime};
 use ninix_core::{GachaAccount, GameId};
 use ninix_hoyo_sdk::catalog::LauncherGame;
 pub use ninix_storage::Game;
@@ -22,6 +22,7 @@ use crate::game_login::{Authorization, Login};
 use crate::launch_options::{After, Options};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
+const PLAY_TIME: &str = "%Y-%m-%d %H:%M:%S";
 
 #[derive(Clone, Debug, Default)]
 pub struct Data {
@@ -111,15 +112,89 @@ pub struct Session {
     id: String,
     started_at: String,
     path: PathBuf,
-    child: Process,
+    process: Process,
     after: After,
     free_cursor: bool,
     started: Instant,
+    elapsed: Duration,
     pub executable: String,
     pub pid: Option<u32>,
 }
 
+pub(crate) struct Detected {
+    session: Session,
+    saved: u64,
+}
+
 impl Session {
+    fn new(path: &Path, target: &Path, process: Process) -> Self {
+        use sha2::{Digest, Sha256};
+        let pid = process.id();
+        let created = match &process {
+            Process::Direct(child) => process::created(child),
+            Process::Handle(handle) => process::created(handle),
+        };
+        // 同一进程在重开 Ninix 后仍对应原记录。PID 可能复用，需同时核对创建时间和安装路径。
+        let id = match (
+            pid,
+            created.and_then(|time| time.duration_since(UNIX_EPOCH).ok()),
+        ) {
+            (Some(pid), Some(time)) => Sha256::new()
+                .chain_update(pid.to_le_bytes())
+                .chain_update(time.as_nanos().to_le_bytes())
+                .chain_update(path_key(path).as_os_str().as_encoded_bytes())
+                .finalize()[..16]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            _ => format!("{:032x}", rand::random::<u128>()),
+        };
+        let now = SystemTime::now();
+        let start = created.unwrap_or(now).min(now);
+        Self {
+            id,
+            started_at: DateTime::<Local>::from(start).format(PLAY_TIME).to_string(),
+            path: path.to_owned(),
+            process,
+            after: After::Keep,
+            free_cursor: false,
+            started: Instant::now(),
+            elapsed: now.duration_since(start).unwrap_or_default(),
+            executable: target
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            pid,
+        }
+    }
+
+    /// 同一进程复用会话并返回已入库的秒数。若同一安装有多个进程，只补计未覆盖的时间。
+    fn resume(&mut self, previous: &PlaySession) -> u64 {
+        let same = self.id == previous.id;
+        let saved = if same { previous.seconds } else { 0 };
+        if let (Ok(start), Ok(last)) = (
+            NaiveDateTime::parse_from_str(&self.started_at, PLAY_TIME),
+            NaiveDateTime::parse_from_str(&previous.started_at, PLAY_TIME),
+        ) {
+            let boundary = if same { 0 } else { previous.seconds };
+            let covered = (last - start)
+                .num_seconds()
+                .saturating_add_unsigned(boundary)
+                .clamp(0, self.elapsed.as_secs() as i64);
+            if covered > 0 {
+                self.elapsed = self
+                    .elapsed
+                    .saturating_sub(Duration::from_secs(covered as u64));
+                self.started_at = (start + chrono::Duration::seconds(covered))
+                    .format(PLAY_TIME)
+                    .to_string();
+            }
+        }
+        self.elapsed = self.elapsed.max(Duration::from_secs(saved));
+        saved
+    }
+
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
@@ -134,7 +209,9 @@ impl Session {
     }
 
     pub fn seconds(&self) -> u64 {
-        self.started.elapsed().as_secs()
+        self.elapsed
+            .saturating_add(self.started.elapsed())
+            .as_secs()
     }
 }
 
@@ -175,7 +252,7 @@ impl Launch {
 enum Process {
     Direct(Child),
     #[cfg(windows)]
-    Shell(std::os::windows::io::OwnedHandle),
+    Handle(std::os::windows::io::OwnedHandle),
 }
 
 impl Process {
@@ -257,7 +334,7 @@ impl Process {
         }
         ensure!(!info.hProcess.is_null(), "系统未返回进程句柄，无法计时");
         // 指定 SEE_MASK_NOCLOSEPROCESS 后，调用方接管返回的进程句柄。
-        Ok(Self::Shell(unsafe {
+        Ok(Self::Handle(unsafe {
             std::os::windows::io::OwnedHandle::from_raw_handle(info.hProcess)
         }))
     }
@@ -266,7 +343,7 @@ impl Process {
         match self {
             Self::Direct(child) => Some(child.id()),
             #[cfg(windows)]
-            Self::Shell(handle) => {
+            Self::Handle(handle) => {
                 use std::os::windows::io::AsRawHandle;
                 use windows_sys::Win32::System::Threading::GetProcessId;
                 // 提权后的子进程可能允许等待退出，却不允许查询进程 ID。
@@ -280,7 +357,7 @@ impl Process {
         match self {
             Self::Direct(child) => Ok(child.try_wait()?.is_some()),
             #[cfg(windows)]
-            Self::Shell(handle) => {
+            Self::Handle(handle) => {
                 use std::os::windows::io::AsRawHandle;
                 use windows_sys::Win32::{
                     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -301,7 +378,7 @@ impl Process {
         match self {
             Self::Direct(child) => child.stdin.take(),
             #[cfg(windows)]
-            Self::Shell(_) => panic!("test executable unexpectedly required elevation"),
+            Self::Handle(_) => panic!("该进程没有可用的标准输入"),
         }
     }
 }
@@ -667,6 +744,12 @@ impl Library {
                                 "自定义程序已在运行"
                             );
                         }
+                    } else {
+                        // 点击可能早于首次检测。只拦截已核对的安装，忽略刚退出的同名进程。
+                        ensure!(
+                            process::find_games(vec![original.clone()])?.is_empty(),
+                            "游戏已在运行"
+                        );
                     }
                     let (target, auth) = if let Some(program) = &options.program {
                         (executable(program)?, None)
@@ -693,21 +776,10 @@ impl Library {
                     if let Some(changes) = changes {
                         changes.commit();
                     }
-                    Ok(Session {
-                        id: format!("{:032x}", rand::random::<u128>()),
-                        started_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                        path: original,
-                        started: Instant::now(),
-                        after: options.after,
-                        free_cursor: options.free_cursor && options.program.is_none(),
-                        executable: target
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                        pid: child.id(),
-                        child,
-                    })
+                    let mut session = Session::new(&original, &target, child);
+                    session.after = options.after;
+                    session.free_cursor = options.free_cursor && options.program.is_none();
+                    Ok(session)
                 });
                 let _ = tx.try_send(result);
             })
@@ -720,15 +792,59 @@ impl Library {
         // 等待 Windows 启动游戏期间，用户可能切换或移除其他游戏，因此按路径查找。
         ensure!(self.starting.remove(&outcome.path), "启动请求已结束");
         let session = outcome.result?;
-        let game = self
+        self.begin_session(session, 0).context("游戏已移除")?;
+        self.checkpoint().context("游戏已启动，但无法保存启动记录")
+    }
+
+    fn begin_session(&mut self, session: Session, saved: u64) -> Option<usize> {
+        let index = self
             .data
             .games
-            .iter_mut()
-            .find(|g| g.path == session.path)
-            .context("游戏已移除")?;
+            .iter()
+            .position(|g| g.path == session.path)?;
+        let game = &mut self.data.games[index];
+        // 保存和展示时会再加上完整的实时会话，先从内存基数中扣除上次快照。
+        game.seconds = game.seconds.saturating_sub(saved);
         game.last_played = Some(session.started_at.clone());
         self.sessions.push(session);
-        self.checkpoint().context("游戏已启动，但无法保存启动记录")
+        Some(index)
+    }
+
+    pub(crate) fn idle_paths(&self) -> Vec<PathBuf> {
+        self.data
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.starting(*i) && !self.running(*i))
+            .map(|(_, game)| game.path.clone())
+            .collect()
+    }
+
+    pub(crate) fn detect(paths: Vec<PathBuf>, db: &Database) -> Result<Vec<Detected>> {
+        process::find_games(paths)?
+            .into_iter()
+            .map(|mut session| {
+                let previous = db.last_play_session(&session.path)?;
+                let saved = previous.map_or(0, |row| session.resume(&row));
+                Ok(Detected { session, saved })
+            })
+            .collect()
+    }
+
+    pub(crate) fn attach(&mut self, detected: Detected) -> Option<usize> {
+        let Detected { mut session, saved } = detected;
+        // 快照返回时安装可能已移除、重新定位或通过 Ninix 启动。
+        if self.restored
+            || self.starting.contains(&session.path)
+            || self
+                .sessions
+                .iter()
+                .any(|s| s.path == session.path || s.pid.is_some() && s.pid == session.pid)
+            || session.process.exited().ok()?
+        {
+            return None;
+        }
+        self.begin_session(session, saved)
     }
 
     pub fn session(&self, index: usize) -> Option<&Session> {
@@ -773,7 +889,7 @@ impl Library {
                     }
                 }
             }
-            if session.child.exited().context("无法检查游戏进程")? {
+            if session.process.exited().context("无法检查游戏进程")? {
                 let record = session.record(true);
                 if let Some(game) = self.data.games.iter_mut().find(|g| g.path == session.path) {
                     game.seconds = game.seconds.saturating_add(record.seconds);
@@ -791,7 +907,7 @@ impl Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
-        // 释放 Child 只会关闭启动器持有的句柄，不会等待或终止游戏进程。
+        // 释放进程句柄不会等待或终止游戏。
         if !self.restored {
             let _ = self.save();
         }
@@ -968,11 +1084,12 @@ mod tests {
         fn reader(&self) -> Result<PathBuf> {
             #[cfg(windows)]
             {
-                Ok(
+                let program =
                     PathBuf::from(env::var_os("SystemRoot").context("SystemRoot 未设置")?)
-                        .join("System32")
-                        .join("sort.exe"),
-                )
+                        .join("System32/sort.exe");
+                let path = self.0.join("reader.exe");
+                fs::copy(program, &path)?;
+                Ok(path)
             }
             #[cfg(unix)]
             {
@@ -1217,7 +1334,7 @@ mod tests {
                 .is_ok()
         );
         let current = library.session(0).unwrap();
-        if let Process::Direct(child) = &current.child {
+        if let Process::Direct(child) = &current.process {
             assert_eq!(current.pid, Some(child.id()));
         }
         assert_eq!(
@@ -1226,7 +1343,7 @@ mod tests {
         );
         assert!(library.session(1).is_none());
         assert!(dir.saved()?.games[0].last_played.is_some());
-        drop(library.sessions[0].child.take_stdin());
+        drop(library.sessions[0].process.take_stdin());
         Ok(())
     }
 
@@ -1332,7 +1449,7 @@ mod tests {
         assert!(checkpoint > base && library.seconds(0) >= checkpoint);
         assert!(library.session(0).unwrap().seconds() < library.seconds(0));
 
-        drop(library.sessions[0].child.take_stdin());
+        drop(library.sessions[0].process.take_stdin());
         let deadline = Instant::now() + Duration::from_secs(10);
         while library.active() {
             assert!(Instant::now() < deadline, "子进程未按预期退出");
@@ -1352,13 +1469,120 @@ mod tests {
     }
 
     #[test]
+    fn external_process_follows_its_path_and_rejects_stale_detection() -> Result<()> {
+        let dir = TestDir::new()?;
+        let mut library = Library::open(dir.0.clone())?;
+        let path = dir.reader()?;
+        library.add(path.clone())?;
+        fs::create_dir(dir.0.join("副本"))?;
+        library.add(dir.file("副本/reader.exe")?)?;
+        let mut child = Command::new(&path).stdin(Stdio::piped()).spawn()?;
+        let scan = |lib: &Library| -> Result<_> {
+            let mut found = Library::detect(lib.idle_paths(), &lib.db)?;
+            assert_eq!(found.len(), 1);
+            Ok(found.pop().unwrap())
+        };
+        let stale = scan(&library)?;
+        library.remove(0)?;
+        assert!(library.attach(stale).is_none());
+        assert!(Library::detect(library.idle_paths(), &library.db)?.is_empty());
+        library.add(path.clone())?;
+        let session = scan(&library)?;
+        let launch = library.launch(1)?;
+        assert!(library.attach(session).is_none());
+        assert!(
+            finish(&mut library, launch)
+                .unwrap_err()
+                .to_string()
+                .contains("已在运行")
+        );
+        let session = scan(&library)?;
+        let duplicate = scan(&library)?;
+        library.move_game(1, 0)?;
+        assert_eq!(library.attach(session), Some(0));
+        assert!(library.attach(duplicate).is_none());
+        assert_eq!(library.session(0).unwrap().pid, Some(child.id()));
+        assert!(!library.running(1));
+        assert!(library.launch(0).is_err() && library.remove(0).is_err());
+        library.save()?;
+        child.wait()?;
+        library.tick()?.unwrap().wait_blocking()?;
+        assert!(!library.active());
+        let rows = library.db.play_sessions(&path)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].finished);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_instances_only_add_time_after_the_previous_session() -> Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.reader()?;
+        let mut child = Command::new(&path).stdin(Stdio::piped()).spawn()?;
+        let mut session = process::find_games(vec![path.clone()])?.pop().unwrap();
+        let previous = PlaySession {
+            path,
+            id: "first".into(),
+            started_at: "2026-05-01 23:59:40".into(),
+            seconds: 30,
+            finished: true,
+        };
+        session.started_at = "2026-05-01 23:59:55".into();
+        session.elapsed = Duration::from_secs(20);
+        assert_eq!(session.resume(&previous), 0);
+        assert_eq!(session.started_at, "2026-05-02 00:00:10");
+        assert_eq!(session.elapsed, Duration::from_secs(5));
+        // 重开时仍从扣除重叠区间后的起点续计。
+        let snapshot = session.record(false);
+        session.started_at = "2026-05-01 23:59:55".into();
+        session.elapsed = Duration::from_secs(23);
+        assert_eq!(session.resume(&snapshot), snapshot.seconds);
+        assert_eq!(session.started_at, snapshot.started_at);
+        assert_eq!(session.elapsed, Duration::from_secs(8));
+        child.wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn restart_resumes_a_direct_launch_without_adding_its_checkpoint_twice() -> Result<()> {
+        let dir = TestDir::new()?;
+        let mut library = Library::open(dir.0.clone())?;
+        let path = dir.reader()?;
+        library.add(path.clone())?;
+        library.data.games[0].seconds = 123;
+        let launch = library.launch_with_stdin(0, Stdio::piped())?;
+        finish(&mut library, launch)?;
+        let session = &mut library.sessions[0];
+        let input = session.process.take_stdin();
+        let id = session.id.clone();
+        session.started -= Duration::from_secs(5);
+        drop(library);
+
+        let mut reopened = Library::open(dir.0.clone())?;
+        let mut found = Library::detect(reopened.idle_paths(), &reopened.db)?
+            .pop()
+            .unwrap();
+        assert_eq!(found.session.id, id);
+        assert_eq!(found.session.after, After::Keep);
+        assert!(!found.session.free_cursor);
+        found.session.elapsed = Duration::from_secs(12);
+        assert_eq!(reopened.attach(found), Some(0));
+        assert_eq!(reopened.data.games[0].seconds, 123);
+        reopened.save()?;
+        assert_eq!(dir.saved()?.games[0].seconds, 135);
+        assert_eq!(reopened.db.play_sessions(&path)?.len(), 1);
+        drop(input);
+        Ok(())
+    }
+
+    #[test]
     fn dropping_the_launcher_saves_an_active_session() -> Result<()> {
         let dir = TestDir::new()?;
         let mut library = Library::open(dir.0.clone())?;
         library.add(dir.reader()?)?;
         let launch = library.launch_with_stdin(0, Stdio::piped())?;
         finish(&mut library, launch)?;
-        let input = library.sessions[0].child.take_stdin();
+        let input = library.sessions[0].process.take_stdin();
         library.sessions[0].started -= Duration::from_secs(3);
         drop(library);
         assert!(dir.saved()?.games[0].seconds >= 3);

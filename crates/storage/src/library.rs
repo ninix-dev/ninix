@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::{Database, text};
 
@@ -38,21 +38,26 @@ pub fn path_key(path: &Path) -> PathBuf {
 }
 
 impl Database {
+    /// 接管仍在运行的游戏时，只读取这份安装最近一次游玩的快照。
+    pub fn last_play_session(&self, path: &Path) -> Result<Option<PlaySession>> {
+        let db = self.lock()?;
+        Ok(db
+            .query_row(
+                "SELECT id,started_at,seconds,finished FROM play_sessions WHERE path_key=?1
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                [text(&path_key(path))?],
+                |r| play_session(path, r),
+            )
+            .optional()?)
+    }
+
     /// 返回这份安装的游玩明细。未正常结束的会话只使用最后保存的秒数。
     pub fn play_sessions(&self, path: &Path) -> Result<Vec<PlaySession>> {
         let db = self.lock()?;
         let mut query = db.prepare(
             "SELECT id,started_at,seconds,finished FROM play_sessions WHERE path_key=?1 ORDER BY started_at",
         )?;
-        let rows = query.query_map([text(&path_key(path))?], |r| {
-            Ok(PlaySession {
-                id: r.get(0)?,
-                path: path.to_owned(),
-                started_at: r.get(1)?,
-                seconds: r.get::<_, i64>(2)?.max(0) as u64,
-                finished: r.get(3)?,
-            })
-        })?;
+        let rows = query.query_map([text(&path_key(path))?], |r| play_session(path, r))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -189,4 +194,14 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn play_session(path: &Path, r: &rusqlite::Row<'_>) -> rusqlite::Result<PlaySession> {
+    Ok(PlaySession {
+        id: r.get(0)?,
+        path: path.to_owned(),
+        started_at: r.get(1)?,
+        seconds: r.get::<_, i64>(2)?.max(0) as u64,
+        finished: r.get(3)?,
+    })
 }

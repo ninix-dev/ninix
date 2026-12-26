@@ -94,6 +94,7 @@ flowchart LR
 | 米游社签到 | SDK 的 `src/checkin.rs` 负责国服活动、会话筛选和先查后签。桌面端 `ui/battle/checkin.rs` 按账号、游戏、区服、UID 和北京时间日期检查请求，`checkin/view.rs` 显示累计奖励。离开页面使待发送的请求失效。仅用模拟传输测试提交，不把签到状态写入战绩备份 |
 | 游戏库排序与定位 | `ui/library.rs` 和 `ui/library/location.rs` 负责排序、后台核对与预览，`store.rs` 排队保存。`store/relocate.rs` 在数据库提交前暂存新旧路径的设置，启动时依据数据库状态恢复。`storage/src/library.rs` 在同一事务中迁移游玩明细，避免删除旧路径触发级联丢失。定位前用 `store/process.rs` 核对同名进程的实际路径。`game-channels.json` 记录最近一次识别的区服，随数据目录迁移 |
 | 数据目录或表结构 | `crates/storage/src/schema.sql`、数据库版本识别、恢复校验、`scripts/storage_fixture.py` 和 `crates/app/src/profile.rs` |
+| 游戏进程与计时 | `play.rs` 在主窗口初始化后定期检查尚未启动或计时的安装。`store/process.rs` 在后台用一次快照按名称筛选，在当前 Windows 会话核对完整路径并保留进程句柄。`store.rs` 用安装路径、PID 和进程创建时间生成会话 ID。接管前复查游戏库和进程状态，恢复同一会话时从累计基数扣除已保存的秒数，再叠加实时会话 |
 | 游玩统计 | `storage/src/library.rs` 以路径键读取 `play_sessions`。`ui/playtime.rs` 等待保存完成后在后台汇总，回写前核对弹窗、请求和安装路径。实时会话按 ID 排除已有快照，再叠加本次时长。`play/history.rs` 用本地日期和整点起始时间分日，周一换周 |
 | 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
 | SDK | 分别检查两个仓库，在 SDK 目录跑 `cargo test --locked` 和 `cargo test --locked --no-default-features --features uigf`。发布时先提供匹配的 SDK 版本 |
@@ -155,7 +156,7 @@ cargo build --workspace --release --locked
 | 快捷方式与版本检查 | `python scripts/launcher_test.py` 用隔离的模拟安装验证启动、转交、唤醒、下载冲突、移除更新任务后的启动保护、暂停预下载、失效链接和防重复。加 `--probe` 编译临时副本，在临时桌面生成真实链接，模拟发行页查询和跳转，验证离线、自动检查、测试版开关、重启后偏好和下载地址 |
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入、数据库备份和缓存上限。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
 | Windows 安装包 | `python scripts/setup_test.py` 需要 NSIS 3，使用独立应用标识、临时目录和离线数据验证安装、取消更新、托盘退出、静默保护和同名便携版隔离 |
-| 游玩统计与下载设置 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、同名安装隔离，以及下载设置的预设、小数输入、错误纠正、保存和取消 |
+| 游玩统计与下载设置 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、外部启动、重开后续计、托盘检测、同名安装隔离，以及下载设置的预设、小数输入、错误纠正、保存和取消 |
 | 多任务限速 | `python scripts/download_limit_test.py` 从任务列表打开下载设置，用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。可用 `--exe` 指定离线测试副本，不会获取真实游戏资源 |
 | 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传，以及热更新开关、首页提示、确认下载和完成后复查 |
 | 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传 |

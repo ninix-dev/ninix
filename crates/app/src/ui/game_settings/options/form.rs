@@ -242,7 +242,7 @@ impl Editor {
             })
             .child(
                 button(cx, edit(Edit::Pick), "folder-open", "选择程序", false).tooltip(hint(
-                    "选择其他 EXE 后，只启动并计时该程序，跳过账号登录和画面选项。",
+                    "通过 Ninix 启动时为所选程序计时，跳过账号登录和画面选项。",
                 )),
             );
         let arguments = row()
