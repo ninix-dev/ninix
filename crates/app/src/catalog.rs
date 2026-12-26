@@ -52,25 +52,16 @@ impl Product {
         }
     }
 
-    pub fn local_executable(self) -> Option<&'static str> {
+    pub const WUWA: Self = Self::Kuro(KuroGame::WutheringWaves);
+    pub fn key(self) -> &'static str {
         match self {
-            Self::Hoyo(_) => None,
-            Self::Kuro(game) => Some(game.executable()),
+            Self::Hoyo(id) => id.key(),
+            Self::WUWA => "wuwa",
         }
     }
 
-    pub fn feed(self) -> Option<LauncherGame> {
-        match self {
-            Self::Hoyo(id) => Some(id),
-            Self::Kuro(_) => None,
-        }
-    }
-
-    pub fn installer(self) -> Option<LauncherGame> {
-        match self {
-            Self::Hoyo(id) => Some(id),
-            Self::Kuro(_) => None,
-        }
+    pub fn separate_audio(self) -> bool {
+        matches!(self, Self::Hoyo(id) if id != LauncherGame::Honkai3)
     }
 
     pub fn records(self) -> Option<GameId> {
@@ -120,4 +111,25 @@ pub(crate) fn hoyo_exe(path: &Path) -> Option<LauncherGame> {
     names
         .iter()
         .find_map(|(name, game)| stem.eq_ignore_ascii_case(name).then_some(*game))
+}
+
+// 序列化使用历史游戏键，兼容已有偏好、下载任务和首页缓存。
+impl serde::Serialize for Product {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.key())
+    }
+}
+impl<'de> serde::Deserialize<'de> for Product {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let key = <String as serde::Deserialize>::deserialize(d)?;
+        Product::all()
+            .find(|p| p.key() == key)
+            .ok_or_else(|| serde::de::Error::custom("未知游戏"))
+    }
+}
+
+pub fn install_root(exe: &Path) -> Option<&Path> {
+    install::identify(exe)
+        .map(|i| i.root)
+        .or_else(|| exe.parent())
 }

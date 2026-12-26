@@ -173,8 +173,9 @@ pub(crate) fn apply(exe: &Path, opt: &Options) -> Result<Option<Changes>> {
         return Ok(None);
     }
     let job = crate::download::Job::installed(exe)?;
+    let game = crate::catalog::hoyo_exe(exe).context("该游戏不支持此画面设置")?;
     ensure!(
-        Some(job.game) == crate::catalog::hoyo_exe(exe),
+        job.game == crate::catalog::Product::Hoyo(game),
         "游戏区服与程序不匹配"
     );
     let key = Key::open(match job.biz() {
@@ -202,7 +203,7 @@ pub(crate) fn apply(exe: &Path, opt: &Options) -> Result<Option<Changes>> {
     let dword = |n: u32| Data(REG_DWORD, n.to_le_bytes().to_vec());
     if screen {
         // 崩坏3 和星铁还有一份独立的 JSON。两个来源都准备好后再一起写入。
-        let name = match job.game {
+        let name = match game {
             LauncherGame::Honkai3 => Some(BH3_SCREEN),
             LauncherGame::StarRail => Some(RAIL_SCREEN),
             _ => None,
@@ -217,14 +218,14 @@ pub(crate) fn apply(exe: &Path, opt: &Options) -> Result<Option<Changes>> {
         }
         if opt.display != Display::Game {
             let full = opt.display == Display::Full;
-            let (name, value) = match job.game {
+            let (name, value) = match game {
                 LauncherGame::StarRail | LauncherGame::Zenless => (MODE, if full { 1 } else { 3 }),
                 _ => (FULL, u32::from(full)),
             };
             stage(name, dword(value), key.read(name)?)?;
         }
     }
-    if job.game == LauncherGame::StarRail {
+    if game == LauncherGame::StarRail {
         if let Some(fps) = opt.fps {
             let old = key.read(MODEL)?;
             stage(
@@ -241,7 +242,7 @@ pub(crate) fn apply(exe: &Path, opt: &Options) -> Result<Option<Changes>> {
                 key.read(AUDIO)?,
             )?;
         }
-    } else if job.game == LauncherGame::Genshin {
+    } else if game == LauncherGame::Genshin {
         if let Some(hdr) = opt.hdr {
             stage(HDR, dword(hdr as u32), key.read(HDR)?)?;
         }

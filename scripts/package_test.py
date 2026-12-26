@@ -174,6 +174,8 @@ class PackageTest(unittest.TestCase):
                              'ninix-hoyo-sdk/src/records/notes.rs', 'ninix/crates/app/src/catalog.rs',
                              'ninix-kuro-sdk/Cargo.toml', 'ninix-kuro-sdk/Cargo.lock', 'ninix-kuro-sdk/README.md',
                              'ninix-kuro-sdk/src/lib.rs', 'ninix-kuro-sdk/src/catalog.rs', 'ninix-kuro-sdk/src/install.rs',
+                             'ninix-kuro-sdk/src/launcher.rs', 'ninix-kuro-sdk/src/resources.rs',
+                             'ninix/crates/installer/src/kuro.rs', 'ninix/crates/installer/src/tests/kuro.rs',
                              'ninix-kuro-sdk/LICENSE', 'ninix-kuro-sdk/LICENSE-Starward', 'ninix-kuro-sdk/NOTICE']:
                     project, relative = name.split('/', 1)
                     root = package.ROOT if project == 'ninix' else package.ROOT.parent / project

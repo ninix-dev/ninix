@@ -274,8 +274,7 @@ pub fn media_cache(dir: &Path, limit: Option<u64>) -> Result<(u64, u64)> {
             if info.is_dir() {
                 if (folder == dir && matches!(&*name, "official-feed" | "record-avatars"))
                     || (folder == dir.join("official-feed")
-                        && ninix_hoyo_sdk::catalog::LauncherGame::ALL
-                            .iter()
+                        && crate::catalog::Product::all()
                             .any(|g| g.key().replace('_', "-") == name))
                 {
                     folders.push(path);
@@ -294,8 +293,7 @@ pub fn media_cache(dir: &Path, limit: Option<u64>) -> Result<(u64, u64)> {
                             && matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "mp4" | "webm")
                     })
                     || name == "directory.json"
-                    || ninix_hoyo_sdk::catalog::LauncherGame::ALL
-                        .iter()
+                    || crate::catalog::Product::all()
                         .any(|g| format!("{}.json", g.key().replace('_', "-")) == name)
             };
             if known && info.is_file() {

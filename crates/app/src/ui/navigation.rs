@@ -313,7 +313,7 @@ impl Ninix {
                     .child(text(label, 14., colors().text)),
             );
         }
-        if self.lib.data.feed_game().is_some() {
+        if self.lib.data.product().is_some() {
             items = items.child(
                 press(cx, Action::Refresh)
                     .justify_start()

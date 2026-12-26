@@ -104,7 +104,7 @@ impl Ninix {
             Action::Menu(menu) => {
                 self.menu = (self.menu != Some(menu)).then_some(menu);
                 if self.menu == Some(Menu::Games) {
-                    if self.page == Page::Home && self.lib.data.feed_game().is_none() {
+                    if self.page == Page::Home {
                         self.load_game_icons(cx);
                     }
                     self.reveal_selected_game();

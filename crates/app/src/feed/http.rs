@@ -90,8 +90,12 @@ impl Client {
         ensure!(
             matches!(
                 host,
-                super::API_HOST | super::CDN_HOST | super::GLOBAL_CDN_HOST
-            ),
+                super::API_HOST
+                    | super::CDN_HOST
+                    | super::GLOBAL_CDN_HOST
+                    | "prod-cn-alicdn-gamestarter.kurogame.com"
+            ) || super::kuro::media_ext(url, false).is_some()
+                || super::kuro::media_ext(url, true).is_some(),
             "未知资源域名"
         );
         self.download(host, path, &[], limit, out)

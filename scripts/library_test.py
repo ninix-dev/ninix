@@ -171,7 +171,7 @@ def main():
             for path in [other, wuwa]:
                 if args.mock_dialogs:
                     (data / 'fixture-path').write_text(str(path), encoding='utf8')
-                click(hwnd, 1030, 606)
+                click(hwnd, 890, 606)
                 if not args.mock_dialogs:
                     choose(proc, path)
                 time.sleep(.6)

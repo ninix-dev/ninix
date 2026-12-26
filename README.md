@@ -4,7 +4,7 @@
 
 <h1 align="center">Ninix</h1>
 
-<p align="center">Windows 游戏启动器，支持安装和更新米哈游游戏、查看实时便笺与管理抽卡记录。</p>
+<p align="center">Windows 游戏启动器，支持游戏安装与更新、游玩计时、实时便笺和抽卡记录管理。</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-x64-326BA8?style=flat" alt="Windows x64">
@@ -26,8 +26,9 @@
 
 ## 主要功能
 
-- 查找本机游戏，创建桌面快捷方式，按日、周或月查看游玩时长。开发版可从首页[定位《鸣潮》](docs/usage.md#添加鸣潮)并查看本机截图。
+- 查找本机游戏，创建桌面快捷方式，按日、周或月查看游玩时长。
 - 并行下载、更新或预下载多款米哈游游戏，支持暂停、续传和文件修复。
+- 开发版支持[安装和更新《鸣潮》](docs/usage.md#添加鸣潮)国服与国际服，展示官方公告、图标和动态背景。
 - 查看原神、崩坏：星穹铁道和绝区零国服角色的体力回满时间、派遣进度、挑战战绩和月报。
 - 按游戏、UID 和卡池统计抽卡记录，支持 UIGF 导入导出和保底规划。
 
@@ -44,9 +45,12 @@
 
 安装 Git、Rustup 和 Visual Studio Build Tools，选择「使用 C++ 的桌面开发」工作负载和 Windows SDK。Rustup 会按 [rust-toolchain.toml](https://github.com/ninix-dev/ninix/blob/main/rust-toolchain.toml) 选择工具链，使用 MSVC 目标。
 
-开发版依赖两个独立的 Rust 仓库。将 `ninix`、[ninix-hoyo-sdk](https://github.com/ninix-dev/ninix-hoyo-sdk) 和 `ninix-kuro-sdk` 放在同一父目录。使用配套源码包时保留解压后的目录结构。进入父目录，在 PowerShell 中运行以下命令。
+开发版依赖独立的 [ninix-hoyo-sdk](https://github.com/ninix-dev/ninix-hoyo-sdk) 和 [ninix-kuro-sdk](https://github.com/ninix-dev/ninix-kuro-sdk)。在同一父目录打开 PowerShell，依次运行以下命令。使用配套源码包时，保留解压后的目录结构，从 `Set-Location ninix` 开始。
 
 ```powershell
+git clone https://github.com/ninix-dev/ninix-hoyo-sdk.git
+git clone https://github.com/ninix-dev/ninix-kuro-sdk.git
+git clone https://github.com/ninix-dev/ninix.git
 Set-Location ninix
 cargo build --workspace --release --locked
 .\target\release\ninix.exe

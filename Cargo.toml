@@ -12,7 +12,7 @@ repository = "https://github.com/ninix-dev/ninix"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dirs = "6"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
 ninix-kuro-sdk = { version = "0.1.0", path = "../ninix-kuro-sdk" }
 ninix-hoyo-sdk = { version = "0.1.0", path = "../ninix-hoyo-sdk", default-features = false, features = ["uigf"] }
 serde = { version = "1", features = ["derive"] }

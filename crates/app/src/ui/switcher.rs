@@ -167,10 +167,10 @@ impl<'a> Games<'a> {
             .get(index.checked_sub(self.data.games.len())?)?;
         let badge = downloads
             .badge(Some(id), None)
-            .or(Some(match id.installer() {
-                Some(game) if downloads.released(game) => ("download", "未安装"),
-                Some(_) => ("clock", "暂未开放下载"),
-                None => ("folder-open", "定位游戏"),
+            .or(Some(if downloads.released(id) {
+                ("download", "未安装")
+            } else {
+                ("clock", "暂未开放下载")
             }));
         Some((id.title(), Action::Preview(id), badge))
     }

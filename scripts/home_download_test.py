@@ -62,7 +62,12 @@ fn main() {
                 fs::remove_file("hot").unwrap();
                 fs::write("hot-done", []).unwrap();
             }
-            let exe = std::env::current_dir().unwrap().join("ZenlessZoneZero.exe");
+            let exe = if request.contains(r#""game":"wuwa""#) {
+                fs::write("launcherDownloadConfig.json",r#"{"version":"3.4.0","appId":"10003"}"#).unwrap();
+                std::env::current_dir().unwrap().join("Wuthering Waves.exe")
+            } else {
+                std::env::current_dir().unwrap().join("ZenlessZoneZero.exe")
+            };
             fs::write(&exe, []).unwrap();
             println!(r#"{{"kind":"done","executable":{:?}}}"#, exe.to_str().unwrap());
             break;
@@ -88,6 +93,7 @@ def leave(_, hwnd):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--kuro', action='store_true', help='只验证鸣潮安装和更新')
     parser.add_argument('--output', type=Path, default=Path('target/home-download-qa'))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -161,6 +167,46 @@ def main():
         def session(steps):
             run(SimpleNamespace(exe=exe, profile=profile, output=args.output,
                                 client=(1184, 668), reference=None, delay=2, open=[], steps=steps))
+
+        if args.kuro:
+            settings = storage.data(profile) / 'settings.json'
+            modes[str(worker / 'Wuthering Waves.exe')] = 'Picture'
+            settings.write_text(json.dumps(dict(modes=modes, preview_modes={'wuwa': 'Picture'})), encoding='utf8')
+
+            def kuro_confirm(op):
+                fresh = op == 'install'
+
+                def check(_, hwnd):
+                    result = worker / ('info.json' if fresh else 'check.json')
+                    wait_for(result.is_file, '未收到鸣潮版本请求')
+                    query = json.loads(result.read_text())
+                    assert query['biz'] == 'wuwa_cn' and query['fresh'] == fresh and query['audio'] == 0
+                    assert not storage.downloads(profile)
+                    shot = capture(hwnd)
+                    shot.save(args.output / f'kuro-{op}.png')
+                    rows = [y for y in range(350, 540) if shot.getpixel((841, y)) == (167, 139, 250)]
+                    assert len(rows) > 12, '未找到鸣潮任务确认按钮'
+                    click(hwnd, 810, rows[len(rows) // 2])
+                    request = worker / 'request.json'
+                    wait_for(request.is_file, '未收到鸣潮下载请求')
+                    sent = json.loads(request.read_text())
+                    task = storage.download(profile)
+                    assert sent['op'] == task['op'] == op and sent['game'] == task['game'] == 'wuwa'
+                    assert sent['target'] == ('3.4.0' if fresh else '3.10.0')
+                    assert len(storage.read(profile)['games']) == (2 if fresh else 3)
+                    (worker / 'finish').touch()
+                    wait_for(lambda: not storage.downloads(profile), '鸣潮任务未完成')
+                    state = storage.read(profile)
+                    assert len(state['games']) == 3 and state['selected'] == 2
+                    assert state['games'][2]['name'] == '鸣潮'
+                    (worker / 'finish').unlink()
+                    request.unlink()
+                return check
+
+            session(['@home-add2', '@catalog7', 'delay=1', '1045,606', leave, 'delay=.7', kuro_confirm('install')])
+            session(['delay=1', 'kuro-update-home', '1045,606', leave, 'delay=.7', kuro_confirm('update')])
+            print('鸣潮安装、完成入库和更新检查通过')
+            return
 
         session(['delay=1', 'home', '@home-add2', '@catalog3', 'delay=3', 'preview', '1045,606', leave, options,
                  leave, transfer, '@home-game1', 'delay=1', 'background',

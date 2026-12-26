@@ -10,7 +10,9 @@
 ninix-dev/
 ├─ ninix-hoyo-sdk/                 服务接口、传输协议、响应字段
 │  └─ src/records/                角色识别、便笺解析与测试
-├─ ninix-kuro-sdk/                 库洛产品目录与本机安装规则
+├─ ninix-kuro-sdk/                 库洛产品目录、官方内容与资源清单
+│  ├─ src/launcher.rs             公告、图标与背景地址和解析
+│  ├─ src/resources.rs            区服、版本、画质档位和完整文件索引
 │  └─ src/install.rs              鸣潮目录提示、启动外壳、客户端与截图路径
 └─ ninix/
    ├─ crates/
@@ -63,8 +65,8 @@ ninix-dev/
 ### 接入游戏厂商
 
 - `catalog::Product` 表示目录中的游戏。首页「＋」从 `Product::all` 读取目录，预览只保存在内存中。已安装的游戏按主程序完整路径区分，原有数据库、下载任务和媒体缓存的键保持不变。
-- 在对应 SDK 内定义厂商特有的路径和协议。库洛 SDK 只分析传入路径。Ninix 在后台读取注册表、扫描本机文件和匹配进程。扫描同时找到《鸣潮》启动外壳与同一安装的客户端时保留外壳，单独添加的客户端仍按原路径计时。
-- 通过 `Product::feed`、`installer`、`records` 和 `screenshots` 分别判断产品支持的功能。当前只有米哈游产品能进入 HoYoPlay 下载和资讯流程，卸载还需核对主程序、区服及资源目录。不要用游戏名称或预览下标构造安装任务。
+- 在对应 SDK 内定义厂商特有的路径和协议。库洛 SDK 解析路径与公开接口的响应，网络请求和文件读写由宿主负责。Ninix 在后台读取注册表、扫描本机文件和匹配进程。扫描同时找到《鸣潮》启动外壳与同一安装的客户端时保留外壳，单独添加的客户端仍按原路径计时。
+- 首页内容与下载任务以 `Product` 区分厂商，`Product::key` 保持原有米哈游键，鸣潮使用 `wuwa`。`records` 和 `screenshots` 分别提供角色记录与截图目录。卸载仍限米哈游产品，还需核对主程序、区服及资源目录。不要用游戏名称或预览下标构造安装任务。
 - 新增 SDK 后同步检查 `scripts/workspace.py` 的源码清单、`scripts/package.py` 的依赖归属和 `scripts/package_test.py` 的源码包断言。桌面回归的源码副本与发行源码包使用同一份 SDK 清单。
 
 ### 修改便笺
@@ -111,7 +113,9 @@ flowchart LR
 | 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
 | SDK | 在涉及的 SDK 仓库运行 `cargo test --locked`。米哈游 SDK 另测 `cargo test --locked --no-default-features --features uigf`。再验证主项目，发布时先提供匹配的 SDK 版本 |
 
-`info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
+《鸣潮》在 `crates/installer/src/kuro.rs` 分派 `wuwa_cn` 和 `wuwa_global`，支持 `info`、`install`、`update`，语音字段为 0。新安装选 HD，更新读取已有分级。安装器校验官方文件索引并按路径去重，复用 `assets.rs` 的分段续传和原子替换，所有文件校验通过后才写 `launcherDownloadConfig.json`。首页的公告、背景和图标在 `feed.rs` 读取，图片模式和仅用缓存模式沿用 `media.rs` 的视频下载限制。
+
+米哈游游戏的 `info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
 
 安装器在游戏目录持有临时锁 `.ninix-lock`。新安装用 `.ninix-install` 记录续传信息。已有安装在正式更新或修复时，先在 `.ninix-update` 中写入目标版本，再合并补丁或校验文件。文件替换、附加包处理和版本配置写入全部成功后才清除标记。预下载和独立插件任务不改变这些标记。启动线程在申请登录票据前和启动前核对目录状态，移除任务、切换数据目录或重启都不会解除保护。
 
@@ -172,8 +176,8 @@ cargo build --workspace --release --locked
 | Windows 安装包 | `python scripts/setup_test.py` 需要 NSIS 3，使用独立应用标识、临时目录和离线数据验证安装、取消更新、托盘退出、静默保护和同名便携版隔离 |
 | 游玩统计与下载设置 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、外部启动、重开后续计、托盘检测、同名安装隔离，以及下载设置的预设、小数输入、错误纠正、保存和取消 |
 | 多任务限速 | `python scripts/download_limit_test.py` 从任务列表打开下载设置，用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。可用 `--exe` 指定离线测试副本，不会获取真实游戏资源 |
-| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传，以及热更新开关、首页提示、确认下载和完成后复查 |
-| 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传 |
+| 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传，以及热更新开关、首页提示、确认下载和完成后复查。加 `--kuro` 检查鸣潮安装确认、完成入库和后续更新 |
+| 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传。`python scripts/installer_test.py --kuro` 检查鸣潮两区服的资源清单和模拟旧版本，可加 `--transfer` 测试国服暂停与续传 |
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
 | 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启，再从首页定位模拟的《鸣潮》并验证截图相册。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
@@ -190,7 +194,7 @@ cargo build --workspace --release --locked
 | 首页游戏排序 | `python scripts/rail_sort_test.py`，采集模拟头像的让位和回落帧，按 Windows 动画设置检查过渡与最终位置。验证抓取点、序号提示、松手前不写库、同名安装、取消、跨页排序和重启 |
 | 动效 | `python scripts/motion_test.py` 检查中间帧和静止状态，按当前 Windows 动画开关选择断言。需要逐帧查看时加 `--frames` |
 | 页面或主题 | 业务页面用 `python scripts/pages_test.py`，覆盖抽卡页切池、切换稀有度、卡池对比和带入保底规划。主题配色用 `python scripts/theme_test.py` |
-| 官方背景 | `python scripts/media_test.py --preview-only` 联网检查空库首次播放、背景切换和离线重启。去掉参数可继续验证多游戏切换、视频播放和缓存复用 |
+| 官方背景 | `python scripts/media_test.py --preview-only` 联网检查空库首次播放、背景切换和离线重启。去掉参数可继续验证多游戏切换、视频播放和缓存复用。`python scripts/media_test.py --kuro` 验证鸣潮公告、图标、图片模式、视频播放与离线重启 |
 | 视频连续性 | `python scripts/continuity_test.py` 使用 FFmpeg 生成测试视频 |
 | 固定窗口与标题栏 | `python scripts/titlebar_test.py` 用 FFmpeg 生成视频，跨帧检查各页标题栏命中，并验证禁止最大化、最小化、退出与托盘恢复。首页模拟鼠标移入关闭按钮和内容区后回到拖动区。仅当命中异常且系统光标在查询期间移动时补采一次。其他布局测试可用 `SetWindowPos` 主动模拟不同尺寸 |
 | 显示器缩放 | `cargo test --locked -p ninix -- --ignored fixed_window::tests::dpi_changes_keep_the_same_viewport --test-threads=1` 在独立窗口中模拟 125%、150%、200% 和 100% 的 DPI 切换，检查 GPUI 的逻辑尺寸，不修改系统设置 |

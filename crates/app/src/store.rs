@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, NaiveDateTime};
 use ninix_core::{GachaAccount, GameId};
+#[cfg(test)]
 use ninix_hoyo_sdk::catalog::LauncherGame;
 pub use ninix_storage::Game;
 use ninix_storage::{Database, LibraryState, PlaySession, path_key};
@@ -55,10 +56,6 @@ impl Data {
 
     pub fn product(&self) -> Option<Product> {
         self.preview.or_else(|| self.current()?.product())
-    }
-
-    pub fn feed_game(&self) -> Option<LauncherGame> {
-        self.product()?.feed()
     }
 
     pub fn current_name(&self) -> Option<&str> {
@@ -258,6 +255,19 @@ enum Process {
 impl Process {
     fn spawn(path: &Path, stdin: Stdio, auth: Option<&Authorization>, args: &str) -> Result<Self> {
         let dir = path.parent().context("无法确定游戏目录")?;
+        // 画质资源分级后，鸣潮客户端需要选择已安装的档位。用户明确指定的启动参数优先。
+        let tier_args;
+        let args = if let Some(i) = ninix_kuro_sdk::install::identify(path)
+            && !args.to_ascii_lowercase().contains("-krqlv=")
+            && let Some(tier) = ninix_kuro_sdk::resources::TIERS
+                .iter()
+                .find(|tier| i.root.join("Client/Content").join(tier).is_dir())
+        {
+            tier_args = format!("-krqlv={} {args}", tier.to_ascii_lowercase());
+            tier_args.trim_end()
+        } else {
+            args
+        };
         let mut command = Command::new(path);
         if let Some(auth) = auth {
             command.arg(auth.argument()?);
@@ -970,12 +980,16 @@ pub(crate) fn is_exe(path: &Path) -> bool {
 
 fn check_installation(exe: &Path) -> Result<()> {
     use crate::install_state::{INSTALL, LOCK, UPDATE};
-    let root = exe.parent().context("找不到游戏目录")?;
+    let root = crate::catalog::install_root(exe).context("找不到游戏目录")?;
     for (name, message) in [
         (LOCK, "安装组件正在使用游戏目录，请稍后再试"),
         (
             UPDATE,
-            "游戏更新或修复未完成，请继续任务或在游戏设置中选择「修复游戏」",
+            if ninix_kuro_sdk::install::identify(exe).is_some() {
+                "鸣潮更新未完成，请继续任务或在游戏设置中选择「检查更新」"
+            } else {
+                "游戏更新或修复未完成，请继续任务或在游戏设置中选择「修复游戏」"
+            },
         ),
         (INSTALL, "游戏尚未安装完成，请继续下载或修复游戏"),
     ] {
@@ -1143,7 +1157,7 @@ mod tests {
         lib.data.preview = Some(wuwa);
         assert_eq!(lib.data.current_name(), Some("鸣潮"));
         assert!(lib.data.current().is_none() && lib.data.cover().is_none());
-        assert!(lib.data.selected_game().is_none() && lib.data.feed_game().is_none());
+        assert!(lib.data.selected_game().is_none() && lib.data.product() == Some(wuwa));
         assert!(lib.locate(wuwa, star).is_err());
         assert_eq!(dir.saved()?.games.len(), 1);
         assert!(!lib.finish_install(
@@ -1155,10 +1169,8 @@ mod tests {
         lib.locate(wuwa, exe)?;
         let saved = dir.saved()?;
         assert_eq!(saved.current_name(), Some("鸣潮"));
-        assert_eq!(saved.product(), Some(wuwa));
-        assert!(saved.product().unwrap().installer().is_none());
         assert!(!uninstall::supported(&saved.current().unwrap().path));
-        assert!(saved.selected_game().is_none() && saved.feed_game().is_none());
+        assert!(saved.selected_game().is_none() && saved.product() == Some(wuwa));
         assert!(saved.has_product(Product::Hoyo(LauncherGame::StarRail)));
         Ok(())
     }

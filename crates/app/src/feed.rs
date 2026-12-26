@@ -1,12 +1,14 @@
 //! 国服启动器的首页内容。网络请求会阻塞，需在工作线程上执行。
 
+use crate::catalog::Product;
 use anyhow::{Context, Result, ensure};
 use ninix_hoyo_sdk::catalog::LauncherGame;
 use ninix_hoyo_sdk::catalog::{
-    self, LAUNCHER_JSON_LIMIT as JSON_LIMIT, Launcher, PostKind, media_ext, split_https as https,
+    self, LAUNCHER_JSON_LIMIT as JSON_LIMIT, Launcher, PostKind, split_https as https,
 };
 #[cfg(windows)]
 use ninix_hoyo_sdk::catalog::{API_HOST, CDN_HOST, GLOBAL_CDN_HOST};
+use ninix_kuro_sdk::launcher::{self as kuro, Server};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -78,9 +80,9 @@ pub struct Feed {
     #[serde(default)]
     pub backgrounds: Vec<Background>,
     pub logo: Option<PathBuf>,
-    pub icons: Vec<(LauncherGame, PathBuf)>,
+    pub icons: Vec<(Product, PathBuf)>,
     #[serde(default)]
-    pub releases: Vec<(LauncherGame, bool)>,
+    pub releases: Vec<(Product, bool)>,
     #[serde(default)]
     pub shortcuts: Vec<Banner>,
     pub banners: Vec<Banner>,
@@ -138,7 +140,79 @@ impl Feed {
         }
     }
 
-    fn current_icon(&self, game: LauncherGame) -> Option<PathBuf> {
+    fn kuro_icon(&mut self, client: &Client, root: &Path) {
+        if let Some(path) = image_file(client, root, kuro::ICON) {
+            self.icons.retain(|(id, _)| *id != Product::WUWA);
+            self.icons.push((Product::WUWA, path));
+        }
+    }
+
+    fn kuro(&mut self, client: &Client, root: &Path) -> Result<()> {
+        let get = |url: &str| -> Result<Vec<u8>> {
+            let mut data = vec![];
+            client.get(url, JSON_LIMIT, &mut data)?;
+            // 库洛 CDN 也会向未声明压缩支持的 WinHTTP 请求返回 gzip。
+            if data.starts_with(&[0x1f, 0x8b]) {
+                let mut decoded = Vec::new();
+                flate2::read::GzDecoder::new(data.as_slice())
+                    .take(JSON_LIMIT + 1)
+                    .read_to_end(&mut decoded)?;
+                ensure!(decoded.len() as u64 <= JSON_LIMIT, "鸣潮启动器内容过大");
+                return Ok(decoded);
+            }
+            Ok(data)
+        };
+        let server = Server::China;
+        // 背景与公告单独刷新，任一服务不可用时保留对应缓存。
+        let background = get(&server.index())
+            .and_then(|index| server.background(&index))
+            .and_then(|url| get(&url))
+            .and_then(|v| kuro::background(&v));
+        let news = get(&server.information()).and_then(|v| kuro::news(&v));
+        if let (Err(bg), Err(info)) = (&background, &news) {
+            anyhow::bail!("鸣潮背景加载失败（{bg}），公告加载失败（{info}）")
+        }
+        let image = |url: &str| image_file(client, root, url);
+        if let Ok(bg) = background
+            && let Some(poster) = image(&bg.poster)
+        {
+            self.backgrounds = vec![Background {
+                image: poster,
+                theme: bg.slogan.as_deref().and_then(image),
+                video_url: bg.video,
+                highlight: None,
+            }];
+        }
+        if let Ok(info) = news {
+            self.posts = info
+                .posts
+                .into_iter()
+                .map(|p| Post {
+                    title: p.title,
+                    url: p.link,
+                    date: p.date,
+                    category: p.category.into(),
+                })
+                .collect();
+            let banners: Vec<_> = info
+                .slides
+                .iter()
+                .filter_map(|s| {
+                    Some(Banner {
+                        title: s.title.clone(),
+                        url: s.link.clone(),
+                        image: image(&s.image)?,
+                    })
+                })
+                .collect();
+            if !banners.is_empty() || info.slides.is_empty() {
+                self.banners = banners;
+            }
+        }
+        Ok(())
+    }
+
+    fn current_icon(&self, game: Product) -> Option<PathBuf> {
         self.icons
             .iter()
             .find(|(id, _)| *id == game)
@@ -153,14 +227,15 @@ impl Feed {
         self.icons = LauncherGame::ALL
             .into_iter()
             .filter_map(|id| {
-                let path = image(launcher.display(id).icon).or_else(|| self.current_icon(id))?;
-                Some((id, path))
+                let path = image(launcher.display(id).icon)
+                    .or_else(|| self.current_icon(Product::Hoyo(id)))?;
+                Some((Product::Hoyo(id), path))
             })
             .collect();
         for id in LauncherGame::ALL {
             if let Some(available) = launcher.available(id) {
-                self.releases.retain(|(game, _)| *game != id);
-                self.releases.push((id, available));
+                self.releases.retain(|(game, _)| *game != Product::Hoyo(id));
+                self.releases.push((Product::Hoyo(id), available));
             }
         }
     }
@@ -260,9 +335,16 @@ impl Feed {
     }
 }
 
+fn media_ext(url: &str, video: bool) -> Option<&str> {
+    catalog::media_ext(url, video).or_else(|| kuro::media_ext(url, video))
+}
+
 fn media_path(root: &Path, url: &str, video: bool) -> Option<PathBuf> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let ext = media_ext(url, video)?;
+    let ext = match media_ext(url, video)? {
+        "ico" => "png",
+        other => other,
+    };
     let mut hash = DefaultHasher::new();
     url.hash(&mut hash);
     // 用 URL 的哈希值命名，避免把远程路径片段当作本地文件名。
@@ -319,19 +401,26 @@ fn publish(path: &Path, write: impl FnOnce(&mut File, &Path) -> Result<()>) -> R
 fn download(client: &Client, url: &str, path: &Path, video: bool) -> Result<()> {
     let limit = if video { VIDEO_LIMIT } else { IMAGE_LIMIT };
     publish(path, |file, temp| {
-        client.get(url, limit, file)?;
+        if url == kuro::ICON {
+            let mut bytes = vec![];
+            client.get(url, 1 << 20, &mut bytes)?;
+            let icon = image::load_from_memory_with_format(&bytes, image::ImageFormat::Ico)?;
+            icon.write_to(&mut *file, image::ImageFormat::Png)?;
+        } else {
+            client.get(url, limit, file)?;
+        }
         ensure!(valid_media(temp, video), "启动器资源格式无效");
         Ok(())
     })
 }
 
-fn manifest(root: &Path, game: LauncherGame) -> PathBuf {
+fn manifest(root: &Path, game: Product) -> PathBuf {
     root.join(format!("{}.json", game.key().replace('_', "-")))
 }
 
 /// 仅读取本地缓存。按清单中的文件名在当前缓存目录查找资源，
 /// 避免游戏库迁移或清单被篡改后读到目录外的文件。
-pub fn cached(dir: &Path, game: LauncherGame) -> Option<Feed> {
+pub fn cached(dir: &Path, game: Product) -> Option<Feed> {
     let root = dir.join("official-feed");
     read_feed(&root, manifest(&root, game))
 }
@@ -440,9 +529,12 @@ pub fn directory(dir: &Path) -> Result<Feed> {
     let root = dir.join("official-feed");
     fs::create_dir_all(&root)?;
     let client = Client::new(Instant::now() + Duration::from_secs(25))?;
-    let launcher = Launcher::directory(&client)?;
     let mut feed = cached_directory(dir).unwrap_or_default();
-    feed.update_directory(&launcher, |url| image_file(&client, &root, url));
+    if let Ok(launcher) = Launcher::directory(&client) {
+        feed.update_directory(&launcher, |url| image_file(&client, &root, url));
+    }
+    feed.kuro_icon(&client, &root);
+    ensure!(!feed.icons.is_empty(), "未能获取游戏图标");
     publish(&root.join("directory.json"), |file, _| {
         serde_json::to_writer(file, &feed)?;
         Ok(())
@@ -452,13 +544,19 @@ pub fn directory(dir: &Path) -> Result<Feed> {
 
 /// 只刷新当前游戏的首页。切换游戏用的图标来自共享游戏列表，
 /// 无需下载其他游戏的横幅和资讯。
-pub fn refresh(dir: &Path, game: LauncherGame) -> Result<Feed> {
+pub fn refresh(dir: &Path, game: Product) -> Result<Feed> {
     let root = dir.join("official-feed");
     fs::create_dir_all(&root)?;
     let client = Client::new(Instant::now() + Duration::from_secs(45))?;
-    let launcher = catalog::launcher(&client, game)?;
     let mut feed = cached(dir, game).unwrap_or_default();
-    feed.update(game, &launcher, |url| image_file(&client, &root, url));
+    match game {
+        Product::Hoyo(id) => {
+            let launcher = catalog::launcher(&client, id)?;
+            feed.update(id, &launcher, |url| image_file(&client, &root, url));
+        }
+        Product::WUWA => feed.kuro(&client, &root)?,
+    }
+    feed.kuro_icon(&client, &root);
     ensure!(
         !feed.backgrounds.is_empty() || !feed.banners.is_empty() || !feed.posts.is_empty(),
         "未能获取启动器首页内容"
@@ -470,14 +568,14 @@ pub fn refresh(dir: &Path, game: LauncherGame) -> Result<Feed> {
     Ok(feed)
 }
 
-pub fn cached_video(dir: &Path, game: LauncherGame, url: &str) -> Option<PathBuf> {
+pub fn cached_video(dir: &Path, game: Product, url: &str) -> Option<PathBuf> {
     let root = dir.join("official-feed").join(game.key().replace('_', "-"));
     let path = media_path(&root, url, true)?;
     valid_media(&path, true).then_some(path)
 }
 
 /// 背景视频可能有数十 MiB，按需单独下载，不在 `refresh` 中获取。
-pub fn video(dir: &Path, game: LauncherGame, url: &str) -> Result<PathBuf> {
+pub fn video(dir: &Path, game: Product, url: &str) -> Result<PathBuf> {
     if let Some(path) = cached_video(dir, game, url) {
         return Ok(path);
     }

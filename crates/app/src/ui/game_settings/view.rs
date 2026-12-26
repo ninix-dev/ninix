@@ -227,7 +227,7 @@ impl Dialog {
 
     fn background_panel(&self, app: &Ninix, cx: &Cx) -> Div {
         let data = &app.lib.data;
-        let official = data.feed_game().is_some();
+        let official = data.product().is_some();
         let mut header = heading("image", "游戏背景", colors().primary).child(space());
         if official {
             let selected = app.mode();
@@ -290,11 +290,9 @@ impl Dialog {
         let i = app.lib.data.selected;
         let game = &app.lib.data.games[i];
         let recent = game.last_played.as_deref().unwrap_or("尚未启动");
-        let path = game.path.parent().unwrap_or(&game.path);
-        let maintenance = game
-            .product()
-            .and_then(crate::catalog::Product::installer)
-            .is_some_and(|id| app.downloads.released(id));
+        let path = crate::catalog::install_root(&game.path).unwrap_or(&game.path);
+        let kuro = matches!(game.product(), Some(crate::catalog::Product::Kuro(_)));
+        let maintenance = game.product().is_some_and(|id| app.downloads.released(id));
         let stats = row()
             .relative()
             .rounded(px(11.))
@@ -374,7 +372,16 @@ impl Dialog {
                         .tooltip(hint("通过 Ninix 启动这份安装，沿用账号和启动设置")),
                     ),
             )
-            .when(maintenance, |s| {
+            .when(maintenance && kuro, |s| {
+                s.child(separator()).child(button(
+                    cx,
+                    Action::Download(downloads::Event::Manage(i)),
+                    "download",
+                    "检查更新",
+                    true,
+                ))
+            })
+            .when(maintenance && !kuro, |s| {
                 s.child(separator()).child(
                     row()
                         .gap(px(8.))

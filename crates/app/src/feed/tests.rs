@@ -3,6 +3,43 @@ use serde_json::json;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+#[test]
+#[ignore = "需联网核对鸣潮公告、图标和动态背景地址，不下载视频"]
+fn kuro_homepage() -> Result<()> {
+    let temp = Temp::new()?;
+    let feed = refresh(&temp.0, Product::WUWA)?;
+    assert!(
+        feed.posts
+            .iter()
+            .any(|p| p.category == "公告" && !p.date.is_empty())
+    );
+    assert!(!feed.banners.is_empty());
+    assert!(feed.current_icon(Product::WUWA).is_some());
+    let offline = cached(&temp.0, Product::WUWA).unwrap();
+    let bg = offline.background(None, true).unwrap();
+    let url = bg.video_url.as_deref().unwrap();
+    assert!(bg.image.is_file() && cached_video(&temp.0, Product::WUWA, url).is_none());
+    assert_eq!(offline.posts.len(), feed.posts.len());
+    Ok(())
+}
+
+#[test]
+fn product_cache_keys() {
+    for p in Product::all() {
+        assert_eq!(
+            serde_json::from_value::<Product>(json!(p.key())).unwrap(),
+            p
+        );
+        if let Product::Hoyo(g) = p {
+            assert_eq!(
+                serde_json::to_value(p).unwrap(),
+                serde_json::to_value(g).unwrap()
+            );
+        }
+    }
+}
+
 const IMAGE: &str = "https://launcher-webstatic.mihoyo.com/launcher-public/cover.png";
 const VIDEO: &str = "https://launcher-webstatic.mihoyo.com/launcher-public/background.webm";
 
@@ -103,7 +140,10 @@ fn launcher_content_keeps_related_assets_together() {
             .as_deref(),
         Some(VIDEO)
     );
-    assert_eq!(feed.current_icon(game), path(&format!("{IMAGE}?icon")));
+    assert_eq!(
+        feed.current_icon(Product::Hoyo(game)),
+        path(&format!("{IMAGE}?icon"))
+    );
     assert_eq!(feed.logo, path(&format!("{IMAGE}?logo")));
     assert_eq!(feed.icons.len(), 2);
     assert_eq!(
@@ -123,7 +163,7 @@ fn launcher_content_keeps_related_assets_together() {
 #[test]
 fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     let temp = Temp::new()?;
-    let game = LauncherGame::Genshin;
+    let game = Product::Hoyo(LauncherGame::Genshin);
     let root = temp.0.join("official-feed");
     fs::create_dir(&root)?;
     let image = media_path(&root, IMAGE, false).unwrap();
@@ -172,7 +212,7 @@ fn offline_cache_rejects_foreign_files_and_unsafe_links() -> Result<()> {
     assert_eq!(read.current_icon(game).as_ref(), Some(&image));
     assert!(read.logo.is_none() && bg.video_url.is_none());
     assert!(read.posts.is_empty() && read.banners[0].url.is_empty());
-    assert!(cached(&temp.0, LauncherGame::StarRail).is_none());
+    assert!(cached(&temp.0, Product::Hoyo(LauncherGame::StarRail)).is_none());
     fs::write(image, b"bad image")?;
     let read = cached(&temp.0, game).unwrap();
     assert!(read.backgrounds.is_empty() && read.banners.is_empty() && read.icons.is_empty());
@@ -199,7 +239,7 @@ fn interrupted_download_preserves_previous_file() -> Result<()> {
 #[test]
 fn cached_video_is_scoped_to_game_and_url() -> Result<()> {
     let temp = Temp::new()?;
-    let game = LauncherGame::Zenless;
+    let game = Product::Hoyo(LauncherGame::Zenless);
     let root = temp.0.join("official-feed").join(game.key());
     fs::create_dir_all(&root)?;
     let path = media_path(&root, VIDEO, true).unwrap();
@@ -209,7 +249,7 @@ fn cached_video_is_scoped_to_game_and_url() -> Result<()> {
     data[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
     fs::write(&path, data)?;
     assert_eq!(video(&temp.0, game, VIDEO)?, path);
-    assert!(cached_video(&temp.0, LauncherGame::StarRail, VIDEO).is_none());
+    assert!(cached_video(&temp.0, Product::Hoyo(LauncherGame::StarRail), VIDEO).is_none());
     assert!(cached_video(&temp.0, game, &format!("{VIDEO}?new")).is_none());
     Ok(())
 }
@@ -242,7 +282,7 @@ fn official_feeds() -> Result<()> {
     let url = catalog::LauncherRequest::Games.url();
     let err = client.get(&url, 1, &mut bytes).unwrap_err();
     assert!(err.to_string().contains("过大") && bytes.len() <= 1);
-    for game in LauncherGame::ALL {
+    for game in LauncherGame::ALL.map(Product::Hoyo) {
         let feed = refresh(&temp.0, game)?;
         let bg = feed.background(None, true).unwrap();
         println!(
@@ -258,8 +298,14 @@ fn official_feeds() -> Result<()> {
             let overlay = crate::art::Overlay::load(theme)?;
             assert!(overlay.bounds.iter().all(|x| (0.0..=1.0).contains(x)));
         }
-        assert_eq!(feed.icons.len(), LauncherGame::ALL.len());
-        if game != LauncherGame::NexusAnima {
+        assert_eq!(
+            feed.icons
+                .iter()
+                .filter(|(id, _)| matches!(id, Product::Hoyo(_)))
+                .count(),
+            LauncherGame::ALL.len()
+        );
+        if game != Product::Hoyo(LauncherGame::NexusAnima) {
             assert!(!feed.banners.is_empty() && !feed.posts.is_empty());
             assert!(!feed.shortcuts.is_empty());
             assert!(
@@ -290,7 +336,7 @@ fn official_feeds() -> Result<()> {
 #[ignore = "需联网下载《原神》官方背景视频"]
 fn official_video() -> Result<()> {
     let temp = Temp::new()?;
-    let game = LauncherGame::Genshin;
+    let game = Product::Hoyo(LauncherGame::Genshin);
     let feed = refresh(&temp.0, game)?;
     let url = feed
         .background(None, true)

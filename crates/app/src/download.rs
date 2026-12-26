@@ -1,9 +1,11 @@
 //! 每个下载任务独占安装器管道。进度和续传记录按安装目录隔离。
 mod bandwidth;
+use crate::catalog::Product;
 use crate::store;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use bandwidth::{Bandwidth, Tuning};
 use ninix_hoyo_sdk::catalog::LauncherGame;
+use ninix_kuro_sdk::{launcher::Server, resources};
 use ninix_storage::{Database, Download};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -51,7 +53,7 @@ impl Op {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub(crate) struct Job {
-    pub game: LauncherGame,
+    pub game: Product,
     pub global: bool,
     pub audio: u8,
     pub path: PathBuf,
@@ -63,7 +65,7 @@ pub(crate) struct Job {
 impl Default for Job {
     fn default() -> Self {
         Self {
-            game: LauncherGame::Genshin,
+            game: Product::Hoyo(LauncherGame::Genshin),
             global: false,
             audio: 1,
             path: PathBuf::new(),
@@ -84,12 +86,20 @@ impl Job {
     }
 
     pub fn biz(&self) -> &'static str {
-        self.game.biz(self.global)
+        match self.game {
+            Product::Hoyo(id) => id.biz(self.global),
+            Product::WUWA => if self.global {
+                Server::Global
+            } else {
+                Server::China
+            }
+            .biz(),
+        }
     }
 
-    pub fn select_game(&mut self, game: LauncherGame) {
+    pub fn select_game(&mut self, game: Product) {
         self.game = game;
-        if game == LauncherGame::Honkai3 {
+        if !game.separate_audio() {
             self.audio = 0;
         } else if self.audio == 0 {
             self.audio = 1;
@@ -99,25 +109,42 @@ impl Job {
     pub fn server_label(&self, global: bool) -> &'static str {
         match (self.game, global) {
             (_, false) => "国服",
-            (LauncherGame::Honkai3, true) => "欧美服",
+            (Product::Hoyo(LauncherGame::Honkai3), true) => "欧美服",
             (_, true) => "国际服",
         }
     }
 
     pub fn select_folder(&mut self, parent: &Path) {
         let name = match self.game {
-            LauncherGame::Genshin => "Genshin Impact Game",
-            LauncherGame::StarRail => "Star Rail Game",
-            LauncherGame::Zenless => "ZenlessZoneZero Game",
-            LauncherGame::Honkai3 => "Honkai Impact 3rd Game",
-            LauncherGame::PetitPlanet => "PetitPlanet Game",
-            LauncherGame::NexusAnima => "NexusAnima Game",
+            Product::WUWA => "Wuthering Waves Game",
+            Product::Hoyo(LauncherGame::Genshin) => "Genshin Impact Game",
+            Product::Hoyo(LauncherGame::StarRail) => "Star Rail Game",
+            Product::Hoyo(LauncherGame::Zenless) => "ZenlessZoneZero Game",
+            Product::Hoyo(LauncherGame::Honkai3) => "Honkai Impact 3rd Game",
+            Product::Hoyo(LauncherGame::PetitPlanet) => "PetitPlanet Game",
+            Product::Hoyo(LauncherGame::NexusAnima) => "NexusAnima Game",
         };
         let suffix = if self.global { " OS" } else { "" };
         self.path = parent.join(format!("{name}{suffix}"));
     }
 
     pub fn installed(exe: &Path) -> Result<Self> {
+        if let Some(game) = ninix_kuro_sdk::install::identify(exe) {
+            let config = game.root.join(resources::VERSION_FILE);
+            ensure!(
+                config.metadata().is_ok_and(|m| m.len() <= 65536),
+                "请检查鸣潮游戏目录中的 launcherDownloadConfig.json"
+            );
+            let (server, _) = resources::installed(&fs::read_to_string(config)?)?;
+            return Ok(Self {
+                game: Product::Kuro(game.game),
+                global: server == Server::Global,
+                audio: 0,
+                path: game.root.into(),
+                fresh: false,
+                ..Self::default()
+            });
+        }
         let path = exe.parent().context("找不到游戏目录")?;
         let config = path.join("config.ini");
         ensure!(
@@ -133,7 +160,7 @@ impl Job {
             .context("没有识别到区服")?;
         for game in LauncherGame::ALL {
             let job = Job {
-                game,
+                game: Product::Hoyo(game),
                 global: biz.ends_with("_global"),
                 path: path.into(),
                 fresh: false,
@@ -165,14 +192,14 @@ impl Job {
     pub fn validate_new(&self, data: &store::Data) -> Result<()> {
         ensure!(self.fresh, "当前任务不是全新安装");
         ensure!(
-            !data.has_product(crate::catalog::Product::Hoyo(self.game)),
+            !data.has_product(self.game),
             "这款游戏已安装，请在游戏设置中检查更新"
         );
         Ok(())
     }
 
     pub fn matches(&self, exe: &Path) -> bool {
-        exe.parent().is_some_and(|p| {
+        crate::catalog::install_root(exe).is_some_and(|p| {
             p.to_string_lossy()
                 .eq_ignore_ascii_case(&self.path.to_string_lossy())
         })
@@ -194,8 +221,7 @@ impl Job {
     }
 
     pub fn restore(task: Download) -> Result<Self> {
-        let game = LauncherGame::ALL
-            .into_iter()
+        let game = Product::all()
             .find(|g| g.key() == task.game)
             .context("未知的下载游戏")?;
         ensure!(
@@ -321,14 +347,18 @@ impl Control {
         ensure!(exe.is_file(), "缺少 ninix-install.exe，请使用完整安装包");
         let mut request = serde_json::to_value(job)?;
         request["biz"] = job.biz().into();
-        if check_hot && job.op == Op::Info && !job.fresh && job.game == LauncherGame::Genshin {
+        if check_hot
+            && job.op == Op::Info
+            && !job.fresh
+            && job.game == Product::Hoyo(LauncherGame::Genshin)
+        {
             request["check_hot"] = true.into();
         }
         Ok((exe, request))
     }
 
     /// 仅供后台检查使用。复用安装协议，不持有数据库或前台任务的控制管道。
-    pub fn inspect(&self, path: &Path, game: LauncherGame, check_hot: bool) -> Result<Info> {
+    pub fn inspect(&self, path: &Path, game: Product, check_hot: bool) -> Result<Info> {
         let job = Job::installed(path)?;
         ensure!(job.game == game, "游戏与配置不匹配");
         let (exe, request) = Self::request(&job, check_hot)?;
@@ -462,14 +492,14 @@ mod tests {
     fn separate_installations_and_resume() {
         let dir = tempfile::tempdir().unwrap();
         let mut paths = std::collections::HashSet::new();
-        for game in LauncherGame::ALL {
+        for game in Product::all() {
             for global in [true, false] {
                 let mut job = Job {
                     game,
                     global,
                     op: Op::Install,
                     target: "3.2.1".into(),
-                    audio: 5,
+                    audio: if game.separate_audio() { 5 } else { 0 },
                     ..Job::default()
                 };
                 job.select_folder(dir.path());
@@ -479,7 +509,7 @@ mod tests {
                 let (task, _) = db.downloads().unwrap().pop().unwrap();
                 let restored = Job::restore(task).unwrap();
                 assert_eq!(restored.biz(), job.biz());
-                assert_eq!(restored.audio, 5);
+                assert_eq!(restored.audio, job.audio);
                 assert_eq!(restored.op, Op::Install);
                 assert!(restored.matches(&job.path.join("Game.exe")));
                 assert!(!restored.matches(&dir.path().join("Game.exe")));
@@ -494,6 +524,27 @@ mod tests {
     }
 
     #[test]
+    fn kuro_client_and_wrapper_share_a_task_and_reject_other_channels() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("Wuthering Waves Game");
+        fs::create_dir(&root)?;
+        let config = root.join(resources::VERSION_FILE);
+        let client = root.join(ninix_kuro_sdk::install::CLIENT);
+        let exe = root.join("Wuthering Waves.exe");
+        for server in [Server::China, Server::Global] {
+            fs::write(&config, resources::version_file(server, "1.0.0", None)?)?;
+            let job = Job::installed(&client)?;
+            assert_eq!(job.biz(), server.biz());
+            assert_eq!(job.game, Product::WUWA);
+            assert!(job.matches(&exe) && job.matches(&client));
+            assert_eq!(job.audio, 0);
+        }
+        fs::write(&config, br#"{"appId":"10004","version":"1.0.0"}"#)?;
+        assert!(Job::installed(&exe).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn reads_exact_channel_without_guessing_server_from_the_exe() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("StarRail.exe");
@@ -501,7 +552,7 @@ mod tests {
         fs::write(&ini, "[General]\ngame_biz = hkrpg_global\r\n").unwrap();
         let job = Job::installed(&exe).unwrap();
         assert!(job.global && !job.fresh);
-        assert_eq!(job.game, LauncherGame::StarRail);
+        assert_eq!(job.game, Product::Hoyo(LauncherGame::StarRail));
         fs::write(&ini, "[General]\ngame_biz=hk4e_global").unwrap();
         assert!(Job::installed(&dir.path().join("YuanShen.exe")).is_err());
         assert!(Job::installed(&dir.path().join("GenshinImpact.exe")).is_ok());
@@ -533,7 +584,7 @@ mod tests {
             ),
         ] {
             let mut job = Job::default();
-            job.select_game(game);
+            job.select_game(Product::Hoyo(game));
             job.select_folder(dir.path());
             assert_eq!(job.path, dir.path().join(folder));
             fs::create_dir(&job.path).unwrap();
@@ -552,7 +603,7 @@ mod tests {
             );
             let installed = Job::installed(&exe).unwrap();
             assert!(!installed.fresh);
-            assert_eq!(installed.game, game);
+            assert_eq!(installed.game, Product::Hoyo(game));
             assert_eq!(installed.biz(), biz);
             let mut lib = store::Library::open(job.path.join("profile")).unwrap();
             lib.add(exe).unwrap();

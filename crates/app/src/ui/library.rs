@@ -138,9 +138,7 @@ impl Ninix {
                 );
             line = line
                 .when(
-                    game.product()
-                        .and_then(crate::catalog::Product::installer)
-                        .is_some_and(|id| self.downloads.released(id)),
+                    game.product().is_some_and(|id| self.downloads.released(id)),
                     |s| {
                         s.child(
                             small(
@@ -148,7 +146,13 @@ impl Ninix {
                                 Action::Download(downloads::Event::Manage(i)),
                                 "refresh-cw",
                             )
-                            .tooltip(hint("检查更新与预下载")),
+                            .tooltip(hint(
+                                if game.product() == Some(crate::catalog::Product::WUWA) {
+                                    "检查更新"
+                                } else {
+                                    "检查更新与预下载"
+                                },
+                            )),
                         )
                     },
                 )

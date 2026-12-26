@@ -17,6 +17,7 @@ from window_test import run
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=Path('target/release/ninix.exe'))
+    parser.add_argument('--kuro', action='store_true', help='只验证鸣潮公告、图标、静态和动态背景')
     parser.add_argument('--preview-only', action='store_true')
     parser.add_argument('--delay', type=float, default=7, help='time allowed per game for network transfers')
     args = parser.parse_args()
@@ -43,17 +44,47 @@ def main():
 
     # 首次打开不预填游戏库。验证下载的仅是首组视频，切换静态封面后离线重启。
     cache = profile / 'cache/official-feed'
-    def wait_video(count):
+    def wait_video(count, game='genshin'):
         def ready(_, hwnd):
             start = time.monotonic()
             while time.monotonic() - start < 65:
-                videos = [p for p in (cache / 'genshin').glob('media-*') if p.suffix in ('.webm', '.mp4')]
+                videos = [p for p in (cache / game).glob('media-*') if p.suffix in ('.webm', '.mp4')]
                 if len(videos) >= count:
                     time.sleep(1.8)
                     return
                 time.sleep(.25)
             raise AssertionError(f'Expected {count} official videos in an empty library')
         return ready
+
+    if args.kuro:
+        path = str(profile / 'Wuthering Waves.exe')
+        storage.seed(profile, dict(games=[dict(name='鸣潮', path=path, seconds=0, last_played=None)],
+                                   selected=0, accounts=[]))
+        settings = storage.data(profile) / 'settings.json'
+        settings.write_text(json.dumps(dict(modes={path: 'Picture'})), encoding='utf8')
+
+        def wait_feed(_, hwnd):
+            for _ in range(180):
+                if (cache / 'wuwa.json').is_file():
+                    time.sleep(1)
+                    return
+                time.sleep(.25)
+            raise AssertionError('未收到鸣潮公告')
+
+        session(1, [wait_feed, 'poster', 'delay=1', 'poster2'])
+        feed = json.loads((cache / 'wuwa.json').read_text('utf8'))
+        assert any(p['category'] == '公告' for p in feed['posts'])
+        assert any(game == 'wuwa' and Path(icon).is_file() for game, icon in feed['icons'])
+        assert feed['banners'] and feed['backgrounds'][0]['video_url']
+        assert not (cache / 'wuwa').exists()
+        assert diff('poster', 'poster2') == 0
+        settings.write_text(json.dumps(dict(modes={path: 'Video'})), encoding='utf8')
+        session(1, [wait_video(1, 'wuwa'), 'kuro', 'delay=1.2', 'kuro2'])
+        assert diff('kuro', 'kuro2') > .2
+        settings.write_text(json.dumps(dict(offline=True, modes={path: 'Video'})), encoding='utf8')
+        session(3, ['offline', 'delay=1.2', 'offline2'])
+        assert diff('offline', 'offline2') > .2
+        return
 
     session(1, [wait_video(1), 'first', 'delay=1.2', 'first-motion', '@home-add0', 'catalog',
                 '432,325', '@menu', '112,160', 'delay=1.4', 'gallery-first'])

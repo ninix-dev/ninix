@@ -138,23 +138,22 @@ impl Downloads {
         }
     }
 
-    pub(super) fn released(&self, game: LauncherGame) -> bool {
+    pub(super) fn released(&self, game: Product) -> bool {
         self.directory
             .releases
             .iter()
             .find(|(id, _)| *id == game)
-            .map_or(game != LauncherGame::NexusAnima, |(_, available)| {
-                *available
-            })
+            .map_or(
+                game != Product::Hoyo(LauncherGame::NexusAnima),
+                |(_, available)| *available,
+            )
     }
 
     pub(crate) fn initial_game(&self) -> Product {
-        Product::Hoyo(
-            self.tasks
-                .iter()
-                .find(|t| t.job.fresh)
-                .map_or(LauncherGame::Genshin, |t| t.job.game),
-        )
+        self.tasks
+            .iter()
+            .find(|t| t.job.fresh)
+            .map_or(Product::Hoyo(LauncherGame::Genshin), |t| t.job.game)
     }
 
     pub(crate) fn close_dialog(&mut self) {
@@ -194,9 +193,9 @@ impl Downloads {
         })
     }
 
-    pub(super) fn install_button(&self, cx: &Cx, game: LauncherGame, glass: Div) -> Div {
+    pub(super) fn install_button(&self, cx: &Cx, game: Product, glass: Div) -> Div {
         let (event, label) = if !self.released(game) {
-            if game == LauncherGame::NexusAnima {
+            if game == Product::Hoyo(LauncherGame::NexusAnima) {
                 (Event::Reservation, "官网预约")
             } else {
                 (Event::Reservation, "暂未开放下载")
@@ -209,15 +208,23 @@ impl Downloads {
             .gap(px(10.))
             .child(
                 glass.child(
-                    press_named(cx, Action::Pick(Pick::Game), "locate-exe")
-                        .h_full()
-                        .px(px(16.))
-                        .gap(px(7.))
-                        .rounded_full()
-                        .tooltip(hint("选择已安装的游戏主程序"))
-                        .hover(|s| s.bg(rgba(0xffffff20)))
-                        .child(icon("folder-open", 16., 0xffffff))
-                        .child(text("定位游戏", 14., 0xffffff)),
+                    press_named(
+                        cx,
+                        Action::Pick(if game == Product::WUWA {
+                            Pick::Locate(game)
+                        } else {
+                            Pick::Game
+                        }),
+                        "locate-exe",
+                    )
+                    .h_full()
+                    .px(px(16.))
+                    .gap(px(7.))
+                    .rounded_full()
+                    .tooltip(hint("选择已安装的游戏主程序"))
+                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .child(icon("folder-open", 16., 0xffffff))
+                    .child(text("定位游戏", 14., 0xffffff)),
                 ),
             )
             .child(
@@ -336,8 +343,17 @@ impl Transfer {
 impl Ninix {
     pub(crate) fn load_game_icons(&mut self, cx: &mut Cx) {
         if self.downloads.loading_directory
-            || !self.downloads.directory.icons.is_empty()
-            || !self.media.feeds.is_empty()
+            || self
+                .downloads
+                .directory
+                .icons
+                .iter()
+                .any(|(p, _)| matches!(p, Product::Hoyo(_)))
+            || self
+                .media
+                .feeds
+                .values()
+                .any(|f| f.icons.iter().any(|(p, _)| matches!(p, Product::Hoyo(_))))
         {
             return;
         }
@@ -412,10 +428,7 @@ impl Ninix {
                 let job = match e {
                     Event::Manage(i) | Event::Repair(i) | Event::Plugins(i) => {
                         let game = self.lib.data.games.get(i).context("找不到游戏")?;
-                        let product = game
-                            .product()
-                            .and_then(Product::installer)
-                            .context("该游戏仅支持本地启动")?;
+                        let product = game.product().context("该游戏仅支持本地启动")?;
                         let mut job = Job::installed(&game.path)?;
                         ensure!(product == job.game, "游戏与配置不匹配");
                         if matches!(e, Event::Plugins(_)) {
@@ -431,13 +444,7 @@ impl Ninix {
                         job
                     }
                     _ => {
-                        let game = self
-                            .lib
-                            .data
-                            .preview
-                            .context("该游戏已安装")?
-                            .installer()
-                            .context("请定位已安装的游戏主程序")?;
+                        let game = self.lib.data.preview.context("该游戏已安装")?;
                         ensure!(self.downloads.released(game), "此游戏暂未开放下载");
                         let mut job = self.downloads.draft.job.clone();
                         if job.game != game || !job.fresh {
@@ -509,7 +516,7 @@ impl Ninix {
                     Event::Region(global) => d.job.global = global,
                     Event::Audio(bit) => {
                         ensure!(
-                            d.job.game != LauncherGame::Honkai3 && matches!(bit, 1 | 2 | 4 | 8),
+                            d.job.game.separate_audio() && matches!(bit, 1 | 2 | 4 | 8),
                             "不支持此语音包"
                         );
                         ensure!(d.job.audio != bit, "请至少保留一种语音");
@@ -527,7 +534,7 @@ impl Ninix {
             }
             Event::Audio(bit) if d.job.op == Op::RepairInfo => {
                 ensure!(
-                    matches!(bit, 1 | 2 | 4 | 8) && d.job.game != LauncherGame::Honkai3,
+                    matches!(bit, 1 | 2 | 4 | 8) && d.job.game.separate_audio(),
                     "不支持此语音包"
                 );
                 if d.info.as_ref().is_some_and(|info| info.audio & bit == 0) {
@@ -589,7 +596,7 @@ impl Ninix {
         job.op = op;
         let check_hot =
             op == Op::Info
-                && job.game == LauncherGame::Genshin
+                && job.game == Product::Hoyo(LauncherGame::Genshin)
                 && !job.fresh
                 && self.lib.data.current().is_some_and(|g| {
                     job.matches(&g.path) && self.media.checks_hot_updates(&g.path)
@@ -686,7 +693,7 @@ impl Ninix {
                 let cleared = self.lib.db.clear_download(&job.path);
                 d.remove_task(id);
                 if job.op == Op::Install {
-                    match self.lib.finish_install(Product::Hoyo(job.game), executable) {
+                    match self.lib.finish_install(job.game, executable) {
                         Ok(selected) => {
                             if selected {
                                 self.follow_game(cx);
@@ -798,6 +805,8 @@ impl Ninix {
             job.op.title()
         } else if job.fresh {
             "安装游戏"
+        } else if job.game == Product::WUWA {
+            "检查更新"
         } else {
             "更新与预下载"
         };
@@ -830,7 +839,9 @@ impl Ninix {
                 ));
             }
             opts = opts.child(space());
-            if job.game == LauncherGame::Honkai3 {
+            if job.game == Product::WUWA {
+                opts = opts.child(subtitle("高清资源 · 游戏内管理语音"));
+            } else if job.game == Product::Hoyo(LauncherGame::Honkai3) {
                 opts = opts.child(subtitle("语音随游戏安装"));
             } else {
                 opts = opts.child(subtitle("语音包"));
@@ -1068,22 +1079,24 @@ impl Transfer {
                     .filter_map(|(bit, label)| (info.audio & bit != 0).then_some(label))
                     .collect::<Vec<_>>()
                     .join(" ");
-                stats = stats.child(stat(
-                    "已安装语音",
-                    if langs.is_empty() {
-                        "默认".into()
-                    } else {
-                        langs
-                    },
-                    colors().text,
-                ));
+                if self.job.game != Product::WUWA {
+                    stats = stats.child(stat(
+                        "已安装语音",
+                        if langs.is_empty() {
+                            "默认".into()
+                        } else {
+                            langs
+                        },
+                        colors().text,
+                    ));
+                }
                 if info.update().is_some() {
                     line = line
                         .child(subtitle("将按需下载并校验游戏文件"))
                         .child(space())
                         .child(run(Op::Update));
                 } else if self.job.op == Op::RepairInfo {
-                    if self.job.game != LauncherGame::Honkai3 {
+                    if self.job.game.separate_audio() {
                         let mut voices = row().gap(px(7.)).child(subtitle("校验语音"));
                         for (bit, label) in [(1, "中文"), (2, "英语"), (4, "日语"), (8, "韩语")]
                         {
@@ -1104,7 +1117,7 @@ impl Transfer {
                         }
                         body = body.child(voices);
                     }
-                    let note = if self.job.game == LauncherGame::Honkai3 {
+                    let note = if self.job.game == Product::Hoyo(LauncherGame::Honkai3) {
                         "按官方清单校验并补齐损坏或缺失的游戏文件。"
                     } else {
                         "按官方清单补齐损坏或缺失的文件。保留已装语音，额外勾选的语音将一并下载。"
@@ -1115,14 +1128,17 @@ impl Transfer {
                         .child(space())
                         .child(run(Op::Repair));
                 } else {
-                    let state = if info.pre.is_empty() {
+                    let state = if self.job.game == Product::WUWA {
+                        String::new()
+                    } else if info.pre.is_empty() {
                         "暂未开放预下载".into()
                     } else if info.cached {
                         format!("{} 已预下载", info.pre)
                     } else {
                         format!("{} 可预下载", info.pre)
                     };
-                    let hot = self.job.game == LauncherGame::Genshin && info.hot_available();
+                    let hot = self.job.game == Product::Hoyo(LauncherGame::Genshin)
+                        && info.hot_available();
                     if info.hot_check_failed {
                         body = body.child(subtitle("热更新检查失败，可点击「热更新」重试。"));
                     }
@@ -1138,7 +1154,7 @@ impl Transfer {
                         ))
                         .child(subtitle(&state))
                         .child(space());
-                    if self.job.game == LauncherGame::Genshin {
+                    if self.job.game == Product::Hoyo(LauncherGame::Genshin) {
                         line = line.child(button(
                             cx,
                             action(Event::Run(Op::Hot)),
@@ -1212,7 +1228,7 @@ mod tests {
             ..Default::default()
         });
         let mut job = Job::default();
-        job.select_game(LauncherGame::Zenless);
+        job.select_game(Product::Hoyo(LauncherGame::Zenless));
         job.op = Op::Install;
         job.select_folder(profile.path());
         d.tasks.push(Transfer::new(job, None));
@@ -1232,18 +1248,24 @@ mod tests {
         data.preview = Some(Product::Hoyo(LauncherGame::Genshin));
         assert!(Job::default().validate_new(&data).is_err());
         assert!(d.selected_task(&data).is_none());
-        d.draft.job.select_game(LauncherGame::Honkai3);
+        d.draft
+            .job
+            .select_game(Product::Hoyo(LauncherGame::Honkai3));
         assert_eq!(d.draft.job.audio, 0);
-        d.draft.job.select_game(LauncherGame::PetitPlanet);
+        d.draft
+            .job
+            .select_game(Product::Hoyo(LauncherGame::PetitPlanet));
         assert_eq!(d.draft.job.audio, 1);
         let wuwa = Product::Kuro(ninix_kuro_sdk::catalog::Game::WutheringWaves);
         data.preview = Some(wuwa);
         assert!(d.selected_task(&data).is_none() && d.has_other_tasks(&data));
         let local = d.tasks[0].job.path.join("Wuthering Waves.exe");
         assert!(d.badge(Some(wuwa), Some(&local)).is_none());
-        assert!(!d.released(LauncherGame::NexusAnima));
-        d.directory.releases.push((LauncherGame::NexusAnima, true));
-        assert!(d.released(LauncherGame::NexusAnima));
+        assert!(!d.released(Product::Hoyo(LauncherGame::NexusAnima)));
+        d.directory
+            .releases
+            .push((Product::Hoyo(LauncherGame::NexusAnima), true));
+        assert!(d.released(Product::Hoyo(LauncherGame::NexusAnima)));
     }
 
     #[test]
@@ -1264,7 +1286,7 @@ mod tests {
         );
         let b = Transfer::new(
             Job {
-                game: LauncherGame::StarRail,
+                game: Product::Hoyo(LauncherGame::StarRail),
                 path: other.parent().unwrap().into(),
                 op: Op::Pre,
                 fresh: false,

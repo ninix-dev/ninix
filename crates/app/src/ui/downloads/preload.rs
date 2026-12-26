@@ -69,7 +69,7 @@ impl Offer {
 
 impl Preloads {
     pub(super) fn forget(&mut self, exe: &std::path::Path) {
-        if let Some(root) = exe.parent()
+        if let Some(root) = crate::catalog::install_root(exe)
             && let Some(check) = self.by_dir.remove(root)
             && let Some(probe) = check.probe
         {
@@ -135,15 +135,16 @@ impl Ninix {
             return None;
         }
         let game = data.current()?;
-        let product = game.product()?.installer()?;
+        let product = game.product()?;
         let result = self
             .downloads
             .preloads
             .by_dir
-            .get(game.path.parent()?)?
+            .get(crate::catalog::install_root(&game.path)?)?
             .next()?;
         if result == HomeUpdate::Hot
-            && (product != LauncherGame::Genshin || !self.media.checks_hot_updates(&game.path))
+            && (product != Product::Hoyo(LauncherGame::Genshin)
+                || !self.media.checks_hot_updates(&game.path))
         {
             return None;
         }
@@ -169,10 +170,10 @@ impl Ninix {
         let Some(game) = self.lib.data.current() else {
             return;
         };
-        let Some(product) = game.product().and_then(Product::installer) else {
+        let Some(product) = game.product() else {
             return;
         };
-        let Some(root) = game.path.parent() else {
+        let Some(root) = crate::catalog::install_root(&game.path) else {
             return;
         };
         if d.preloads
@@ -185,7 +186,8 @@ impl Ninix {
 
         let root = root.to_owned();
         let exe = game.path.clone();
-        let check_hot = product == LauncherGame::Genshin && self.media.checks_hot_updates(&exe);
+        let check_hot =
+            product == Product::Hoyo(LauncherGame::Genshin) && self.media.checks_hot_updates(&exe);
         let at = Instant::now();
         let probe = Control::default();
         let check = d
@@ -213,7 +215,13 @@ impl Ninix {
                 let manual_plugin = state.plugin_update;
                 *state = Check::from_info(at, info.as_ref());
                 state.plugin_update |= manual_plugin;
-                if app.lib.data.current().and_then(|g| g.path.parent()) == Some(root.as_path()) {
+                if app
+                    .lib
+                    .data
+                    .current()
+                    .and_then(|g| crate::catalog::install_root(&g.path))
+                    == Some(root.as_path())
+                {
                     if check_hot
                         && info.is_some_and(|i| i.hot_check_failed)
                         && app.page == Page::Home
@@ -230,7 +238,7 @@ impl Ninix {
     pub(in crate::ui) fn preload_card(&self, cx: &Cx, poster: Bounds<Pixels>) -> Option<Div> {
         let data = &self.lib.data;
         let game = data.current()?;
-        game.product()?.installer()?;
+        game.product()?;
         let exe = &game.path;
         let d = &self.downloads;
         if self.lib.running(data.selected) || self.lib.starting(data.selected) {
@@ -249,7 +257,12 @@ impl Ninix {
             if self.media.offline() || d.selected_task(data).is_some() {
                 return None;
             }
-            let offer = d.preloads.by_dir.get(exe.parent()?)?.offer.as_ref()?;
+            let offer = d
+                .preloads
+                .by_dir
+                .get(crate::catalog::install_root(exe)?)?
+                .offer
+                .as_ref()?;
             let review = action(Event::Manage(data.selected));
             let (title, note, glyph, accent) = if offer.cached {
                 (

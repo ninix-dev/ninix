@@ -85,22 +85,7 @@ impl Ninix {
             return controls.child(task.home_progress(cx, glass()));
         }
         if let Some(product) = data.preview {
-            if let Some(game) = product.installer() {
-                return controls.child(self.downloads.install_button(cx, game, glass()));
-            }
-            return controls.child(
-                press_named(cx, Action::Pick(Pick::Locate(product)), "locate-local")
-                    .w(px(LAUNCH_WIDTH))
-                    .h(px(LAUNCH_HEIGHT))
-                    .gap(px(8.))
-                    .rounded_full()
-                    .shadow_md()
-                    .bg(rgb(colors().primary))
-                    .hover(|s| s.bg(rgb(crate::theme::blend(colors().primary, 0xffffff, 0.15))))
-                    .tooltip(hint(format!("选择已安装的《{}》主程序", product.title())))
-                    .child(icon("folder-open", 17., colors().on_primary()))
-                    .child(strong("定位游戏", 15., colors().on_primary())),
-            );
+            return controls.child(self.downloads.install_button(cx, product, glass()));
         }
 
         let i = data.selected;
@@ -304,7 +289,7 @@ impl Ninix {
 
     pub(super) fn home(&self, cx: &Cx, width: f32, height: f32, poster: Bounds<Pixels>) -> Div {
         let data = &self.lib.data;
-        let game = data.feed_game();
+        let game = data.product();
         let panel = || frosted_panel(self.artwork(cx), poster, 0.80);
         let mut scene = col()
             .relative()
@@ -362,28 +347,6 @@ impl Ninix {
         }
         let left = if game.is_some() {
             self.news(cx, panel())
-        } else if let Some(product) = data.preview {
-            panel()
-                .gap(px(12.))
-                .p(px(12.))
-                .child(self.game_icon(product.title(), 40.))
-                .child(
-                    col()
-                        .gap(px(3.))
-                        .child(strong(
-                            format!("{} · {}", product.title(), product.vendor()),
-                            15.,
-                            0xffffff,
-                        ))
-                        .child(text(
-                            format!(
-                                "选择游戏目录中的 {}",
-                                product.local_executable().unwrap_or("主程序")
-                            ),
-                            13.,
-                            0xe3e5eb,
-                        )),
-                )
         } else {
             panel()
                 .p(px(8.))

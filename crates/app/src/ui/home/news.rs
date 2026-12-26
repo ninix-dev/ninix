@@ -30,7 +30,7 @@ impl Ninix {
             );
         }
         let feed = self.current_feed();
-        let game = self.lib.data.feed_game();
+        let game = self.lib.data.product();
         let busy = game.is_some_and(|g| self.media.refreshing.contains(&g));
         let offline = self.media.offline() || game.is_some_and(|g| self.media.failed.contains(&g));
         if feed.is_none_or(|f| f.banners.is_empty() && f.posts.is_empty()) {

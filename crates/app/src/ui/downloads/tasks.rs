@@ -43,8 +43,7 @@ impl Transfer {
     }
 
     pub(super) fn applies_to(&self, product: Option<Product>, exe: Option<&Path>) -> bool {
-        product.and_then(Product::installer) == Some(self.job.game)
-            && exe.map_or(self.job.fresh, |path| self.job.matches(path))
+        product == Some(self.job.game) && exe.map_or(self.job.fresh, |path| self.job.matches(path))
     }
 
     pub(super) fn conflicts(&self, other: &Job) -> bool {
@@ -93,7 +92,7 @@ impl Downloads {
     }
 
     pub(crate) fn has_task_in(&self, exe: &Path) -> bool {
-        exe.parent().is_some_and(|dir| {
+        crate::catalog::install_root(exe).is_some_and(|dir| {
             let dir = ninix_storage::path_key(dir);
             self.tasks.iter().any(|t| {
                 let root = ninix_storage::path_key(&t.job.path);
