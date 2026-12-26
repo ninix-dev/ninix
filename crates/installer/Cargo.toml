@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+ninix-kuro-sdk.workspace = true
 base64 = "0.22"
 md5 = "0.8"
 prost = "0.14"

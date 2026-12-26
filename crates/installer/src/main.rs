@@ -7,6 +7,7 @@ mod hdiff;
 mod hot;
 #[path = "../../install_state.rs"]
 mod install_state;
+mod kuro;
 mod network;
 mod packages;
 mod sophon;
@@ -91,6 +92,9 @@ impl Request {
 mod tests;
 
 fn execute(r: Request, run: Run) -> Result<Value> {
+    if let Some(server) = ninix_kuro_sdk::launcher::Server::from_biz(&r.biz) {
+        return kuro::execute(r, run, server);
+    }
     let exe = r.validate()?;
     let root = disk::root(&r.path)?;
     let executable = root.join(exe);

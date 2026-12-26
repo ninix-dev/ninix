@@ -3,6 +3,8 @@ use prost::Message;
 use std::{collections::HashMap, fs, io::Cursor, path::Path};
 use tempfile::tempdir;
 
+mod kuro;
+
 fn worker() -> Result<Run> {
     Run::new(Arc::new(AtomicBool::new(false)))
 }

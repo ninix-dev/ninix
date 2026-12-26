@@ -119,6 +119,12 @@ pub fn fetch_file(run: &Run, url: &str, path: &Path, len: u64, md5: &str) -> Res
     if disk::matches(path, len, md5, run)? {
         return Ok(());
     }
+    fetch_missing(run, url, path, len, md5)
+}
+
+/// 调用方已确认文件缺失或损坏。复用相同的分段续传、校验和原子替换流程。
+pub fn fetch_missing(run: &Run, url: &str, path: &Path, len: u64, md5: &str) -> Result<()> {
+    ensure!(sophon::valid_hash(md5), "缺少文件校验信息");
     let marker = format!(
         ".ninix-{:x}-{md5}.part",
         md5::compute(path.to_string_lossy().as_bytes())

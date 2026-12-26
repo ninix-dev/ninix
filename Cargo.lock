@@ -3444,6 +3444,7 @@ dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "md5",
+ "ninix-kuro-sdk",
  "prost",
  "reqwest",
  "rsa",
@@ -3461,6 +3462,12 @@ dependencies = [
 [[package]]
 name = "ninix-kuro-sdk"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "md5",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ninix-records"

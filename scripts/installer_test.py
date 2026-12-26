@@ -71,13 +71,39 @@ def test(args, base):
     sentinel = folder / 'preserve.txt'
     sentinel.write_text('preserve')
     assert '线程' in query(threads=17)['message']
-    for changes in [{}, dict(biz='unsupported'), dict(op='repair'), dict(op='repairinfo'),
+    for changes in [dict(biz='wuwa_cn', audio=0), dict(biz='wuwa_global', audio=0, fresh=False),
+                    dict(biz='wuwa_cn', op='plugininfo', fresh=False, audio=0), {}, dict(biz='unsupported'), dict(op='repair'), dict(op='repairinfo'),
                     dict(op='plugin'), dict(op='plugininfo'), dict(op='plugininfo', fresh=False),
                     dict(op='plugin', fresh=False), dict(audio=0), dict(op='hot', biz='nap_cn'),
                     dict(path=str(base.anchor)), dict(op='update', fresh=False)]:
         assert query(**changes)['kind'] == 'error'
     assert list(folder.iterdir()) == [sentinel] and sentinel.read_text() == 'preserve'
     print('Directory, operation and channel guards passed')
+    if args.kuro:
+        for biz, app_id in [('wuwa_cn', '10003'), ('wuwa_global', '50004')]:
+            root = base / biz
+            setup = dict(path=str(root), biz=biz, audio=0)
+            info = query(**setup)
+            assert info['kind'] == 'info' and info['bytes'] == info['disk'] > 0 and not root.exists(), info
+            print(biz, info['latest'], info['bytes'], flush=True)
+            root.mkdir()
+            (root / 'Wuthering Waves.exe').touch()
+            config = root / 'launcherDownloadConfig.json'
+            original = json.dumps(dict(appId=app_id, version='1.0.0'))
+            config.write_text(original)
+            existing = query(**setup, fresh=False)
+            assert existing['local'] == '1.0.0' and existing['latest'] == info['latest'], existing
+            assert config.read_text() == original
+            if args.transfer and biz == 'wuwa_cn':
+                setup['path'] = str(base / 'download')
+                for attempt in range(2):
+                    assert query(**setup)['resume'] == bool(attempt)
+                    request(args.exe, {**data, **setup, 'op': 'install', 'target': info['latest'],
+                                       'threads': 1, 'metered': True}, pause=True)
+                    assert (base / 'download/.ninix-install').is_file()
+                    assert not (base / 'download/launcherDownloadConfig.json').exists()
+                    assert not (base / 'download/.ninix-lock').exists()
+        return
     if not args.online and not args.transfer:
         return
     data['path'] = str(base / 'empty')
@@ -143,6 +169,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, default=DEFAULT)
     parser.add_argument('--online', action='store_true')
+    parser.add_argument('--kuro', action='store_true', help='联网检查鸣潮两区服，配合 --transfer 测试短暂传输')
     parser.add_argument('--transfer', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT/'target') as tmp:
