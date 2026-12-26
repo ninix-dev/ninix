@@ -4,6 +4,7 @@
 
 mod actions;
 mod art;
+mod catalog;
 mod cutscenes;
 mod download;
 mod feed;

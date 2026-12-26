@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::Product;
 use crate::download::{Control, Info, Job, Op, Progress, Reply};
 use anyhow::{Context as _, Result, ensure};
 use ninix_hoyo_sdk::catalog::LauncherGame;
@@ -147,11 +148,13 @@ impl Downloads {
             })
     }
 
-    pub(crate) fn initial_game(&self) -> LauncherGame {
-        self.tasks
-            .iter()
-            .find(|t| t.job.fresh)
-            .map_or(LauncherGame::Genshin, |t| t.job.game)
+    pub(crate) fn initial_game(&self) -> Product {
+        Product::Hoyo(
+            self.tasks
+                .iter()
+                .find(|t| t.job.fresh)
+                .map_or(LauncherGame::Genshin, |t| t.job.game),
+        )
     }
 
     pub(crate) fn close_dialog(&mut self) {
@@ -176,7 +179,7 @@ impl Downloads {
 
     pub(super) fn badge(
         &self,
-        game: Option<LauncherGame>,
+        game: Option<Product>,
         exe: Option<&Path>,
     ) -> Option<(&'static str, &'static str)> {
         let task = self.tasks.iter().find(|t| t.applies_to(game, exe))?;
@@ -409,8 +412,12 @@ impl Ninix {
                 let job = match e {
                     Event::Manage(i) | Event::Repair(i) | Event::Plugins(i) => {
                         let game = self.lib.data.games.get(i).context("找不到游戏")?;
+                        let product = game
+                            .product()
+                            .and_then(Product::installer)
+                            .context("该游戏仅支持本地启动")?;
                         let mut job = Job::installed(&game.path)?;
-                        ensure!(game.product() == Some(job.game), "游戏与配置不匹配");
+                        ensure!(product == job.game, "游戏与配置不匹配");
                         if matches!(e, Event::Plugins(_)) {
                             job.op = Op::PluginInfo;
                             job.audio = 0;
@@ -424,7 +431,13 @@ impl Ninix {
                         job
                     }
                     _ => {
-                        let game = self.lib.data.preview.context("该游戏已安装")?;
+                        let game = self
+                            .lib
+                            .data
+                            .preview
+                            .context("该游戏已安装")?
+                            .installer()
+                            .context("请定位已安装的游戏主程序")?;
                         ensure!(self.downloads.released(game), "此游戏暂未开放下载");
                         let mut job = self.downloads.draft.job.clone();
                         if job.game != game || !job.fresh {
@@ -474,7 +487,7 @@ impl Ninix {
                 return self.start_download(task.job.op, Some(id), cx);
             }
             Event::Reservation => {
-                if self.lib.data.preview == Some(LauncherGame::NexusAnima) {
+                if self.lib.data.preview == Some(Product::Hoyo(LauncherGame::NexusAnima)) {
                     cx.open_url("https://yyjl.mihoyo.com/");
                     return Ok(());
                 }
@@ -673,7 +686,7 @@ impl Ninix {
                 let cleared = self.lib.db.clear_download(&job.path);
                 d.remove_task(id);
                 if job.op == Op::Install {
-                    match self.lib.finish_install(job.game, executable) {
+                    match self.lib.finish_install(Product::Hoyo(job.game), executable) {
                         Ok(selected) => {
                             if selected {
                                 self.follow_game(cx);
@@ -1204,25 +1217,30 @@ mod tests {
         job.select_folder(profile.path());
         d.tasks.push(Transfer::new(job, None));
         assert!(d.selected_task(&data).is_none());
-        data.preview = Some(LauncherGame::Zenless);
+        data.preview = Some(Product::Hoyo(LauncherGame::Zenless));
         assert!(d.selected_task(&data).is_some());
-        assert_eq!(d.initial_game(), LauncherGame::Zenless);
+        assert_eq!(d.initial_game(), Product::Hoyo(LauncherGame::Zenless));
         assert!(data.current().is_none() && data.cover().is_none());
         assert_eq!(data.current_name(), Some("绝区零"));
         assert_eq!(data.selected_game(), Some(GameId::Zenless));
-        assert!(!data.has_product(LauncherGame::Zenless));
+        assert!(!data.has_product(Product::Hoyo(LauncherGame::Zenless)));
         let saved = Data {
             preview: None,
             ..data.clone()
         };
         assert_eq!(saved.current_name(), Some("原神"));
-        data.preview = Some(LauncherGame::Genshin);
+        data.preview = Some(Product::Hoyo(LauncherGame::Genshin));
         assert!(Job::default().validate_new(&data).is_err());
         assert!(d.selected_task(&data).is_none());
         d.draft.job.select_game(LauncherGame::Honkai3);
         assert_eq!(d.draft.job.audio, 0);
         d.draft.job.select_game(LauncherGame::PetitPlanet);
         assert_eq!(d.draft.job.audio, 1);
+        let wuwa = Product::Kuro(ninix_kuro_sdk::catalog::Game::WutheringWaves);
+        data.preview = Some(wuwa);
+        assert!(d.selected_task(&data).is_none() && d.has_other_tasks(&data));
+        let local = d.tasks[0].job.path.join("Wuthering Waves.exe");
+        assert!(d.badge(Some(wuwa), Some(&local)).is_none());
         assert!(!d.released(LauncherGame::NexusAnima));
         d.directory.releases.push((LauncherGame::NexusAnima, true));
         assert!(d.released(LauncherGame::NexusAnima));

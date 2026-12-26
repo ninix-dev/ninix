@@ -3388,6 +3388,7 @@ dependencies = [
  "md5",
  "ninix-core",
  "ninix-hoyo-sdk",
+ "ninix-kuro-sdk",
  "ninix-records",
  "ninix-storage",
  "prost",
@@ -3456,6 +3457,10 @@ dependencies = [
  "zip",
  "zstd",
 ]
+
+[[package]]
+name = "ninix-kuro-sdk"
+version = "0.1.0"
 
 [[package]]
 name = "ninix-records"

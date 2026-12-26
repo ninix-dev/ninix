@@ -1,9 +1,8 @@
 //! 重新登记已移动的主程序。只写 Ninix 的数据目录，不改游戏文件。
 use super::{
-    Game, Library, LibraryWrite, Options, PendingSave, executable, launcher_exe, path_key,
-    replace_file,
+    Game, Library, LibraryWrite, Options, PendingSave, executable, path_key, replace_file,
 };
-use crate::vault;
+use crate::{catalog::hoyo_exe, vault};
 use anyhow::{Context, Result, ensure};
 use ninix_hoyo_sdk::catalog::LauncherGame;
 use serde::{Deserialize, Serialize};
@@ -52,7 +51,7 @@ impl Channel {
 
 // 配置缺失时保留最近一次确认的区服，不按应用语言或文件夹名称猜测。
 pub(crate) fn channel(exe: &Path) -> Result<Option<Channel>> {
-    let Some(product) = launcher_exe(exe) else {
+    let Some(product) = hoyo_exe(exe) else {
         return Ok(None);
     };
     let path = exe.with_file_name("config.ini");

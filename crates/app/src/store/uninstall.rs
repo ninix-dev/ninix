@@ -10,6 +10,11 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
+/// 只有已实现文件清单校验和卸载规则的厂商才显示此入口。
+pub(crate) fn supported(exe: &Path) -> bool {
+    crate::catalog::hoyo_exe(exe).is_some()
+}
+
 pub(crate) struct Target {
     pub exe: PathBuf,
     pub profile: PathBuf,
@@ -172,6 +177,7 @@ impl Target {
 
     fn scan<'a>(&self, albums: &'a HashSet<PathBuf>) -> Result<Scan<'a>> {
         let exe = &self.exe;
+        ensure!(supported(exe), "此游戏仅支持从游戏库移除");
         let root = exe.parent().context("无效的安装位置")?;
         let program = Stamp::read(exe.symlink_metadata().context("找不到游戏主程序")?)?;
         let config = Stamp::read(

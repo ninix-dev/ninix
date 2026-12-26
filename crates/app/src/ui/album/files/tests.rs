@@ -1,4 +1,5 @@
 use super::*;
+use ninix_hoyo_sdk::catalog::LauncherGame;
 use std::{
     env,
     sync::atomic::{AtomicUsize, Ordering},
@@ -28,6 +29,29 @@ impl Drop for Temp {
 }
 
 #[test]
+fn kuro_album_uses_local_client_folder_for_both_entry_points() -> Result<()> {
+    let Temp(ref dir) = Temp::new()?;
+    let root = dir.join("Wuthering Waves Game");
+    let folder = root.join("Client/Saved/ScreenShot");
+    fs::create_dir_all(&folder)?;
+    let picture = folder.join("合影.png");
+    File::create_new(&picture)?;
+    for exe in [
+        root.join("Wuthering Waves.exe"),
+        root.join("Client/Binaries/Win64/Client-Win64-Shipping.exe"),
+    ] {
+        let game = Product::from_exe(&exe);
+        let album = scan(dir, &exe, game);
+        assert_eq!(album.shots.len(), 1);
+        assert_eq!(album.shots[0].path, picture);
+        assert!(album.folders[0].builtin);
+        assert!(update_folder(dir, &exe, game, &folder, true).is_err());
+        assert!(protected_folders(dir, &exe)?.contains(&folder_key(&folder)));
+    }
+    Ok(())
+}
+
+#[test]
 fn follows_the_selected_installation_and_preserves_both_same_named_shots() -> Result<()> {
     let Temp(ref dir) = Temp::new()?;
     for (exe, game, relative) in [
@@ -54,9 +78,12 @@ fn follows_the_selected_installation_and_preserves_both_same_named_shots() -> Re
         File::create_new(&exe)?;
         let first = folder.join("20240301093000.JPG");
         File::create_new(&first)?;
-        assert_eq!(scan(dir, &exe, Some(game)).shots[0].path, first);
+        assert_eq!(
+            scan(dir, &exe, Some(Product::Hoyo(game))).shots[0].path,
+            first
+        );
         assert!(scan(dir, &exe, None).shots.is_empty());
-        assert!(update_folder(dir, &exe, Some(game), &folder, true).is_err());
+        assert!(update_folder(dir, &exe, Some(Product::Hoyo(game)), &folder, true).is_err());
     }
     let a = dir.join("YuanShen.exe-install/YuanShen.exe");
     let b = dir.join("GenshinImpact.exe-install/GenshinImpact.exe");
@@ -71,7 +98,7 @@ fn follows_the_selected_installation_and_preserves_both_same_named_shots() -> Re
         File::create_new(extra.join(name))?;
     }
     fs::create_dir(extra.join("ignored.png"))?;
-    let game = Some(LauncherGame::Genshin);
+    let game = Some(Product::Hoyo(LauncherGame::Genshin));
     update_folder(dir, &a, game, &extra, true)?;
     assert!(update_folder(dir, &a, game, &extra.join("."), true).is_err());
     let album = scan(dir, &a, game);
@@ -108,7 +135,7 @@ fn parses_capture_time_before_falling_back_to_file_metadata() {
 fn corrupt_config_is_preserved_and_builtin_folder_still_works() -> Result<()> {
     let Temp(ref dir) = Temp::new()?;
     let exe = dir.join("StarRail.exe");
-    let game = Some(LauncherGame::StarRail);
+    let game = Some(Product::Hoyo(LauncherGame::StarRail));
     let folder = default_folder(&exe, game).unwrap();
     assert!(!scan(dir, &exe, game).folders[0].available);
     assert!(!folder.exists());

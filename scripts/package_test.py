@@ -171,7 +171,10 @@ class PackageTest(unittest.TestCase):
                              'ninix/crates/app/src/self_update.rs', 'ninix/scripts/site.py',
                              'ninix/crates/app/src/setup.rs', 'ninix/crates/app/src/ui/setup.rs',
                              'ninix/crates/app/src/ui/components/onboarding.rs', 'ninix/scripts/setup_test.py',
-                             'ninix-hoyo-sdk/src/records/notes.rs']:
+                             'ninix-hoyo-sdk/src/records/notes.rs', 'ninix/crates/app/src/catalog.rs',
+                             'ninix-kuro-sdk/Cargo.toml', 'ninix-kuro-sdk/Cargo.lock', 'ninix-kuro-sdk/README.md',
+                             'ninix-kuro-sdk/src/lib.rs', 'ninix-kuro-sdk/src/catalog.rs', 'ninix-kuro-sdk/src/install.rs',
+                             'ninix-kuro-sdk/LICENSE', 'ninix-kuro-sdk/LICENSE-Starward', 'ninix-kuro-sdk/NOTICE']:
                     project, relative = name.split('/', 1)
                     root = package.ROOT if project == 'ninix' else package.ROOT.parent / project
                     self.assertEqual(archive.read(f'{label}-source/{name}'), (root / relative).read_bytes())

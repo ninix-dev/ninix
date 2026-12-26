@@ -138,7 +138,9 @@ impl Ninix {
                 );
             line = line
                 .when(
-                    game.product().is_some_and(|id| self.downloads.released(id)),
+                    game.product()
+                        .and_then(crate::catalog::Product::installer)
+                        .is_some_and(|id| self.downloads.released(id)),
                     |s| {
                         s.child(
                             small(
@@ -174,7 +176,7 @@ impl Ninix {
                     .child(button(cx, Action::Launch(i), "play", "启动游戏", true))
                     .child(
                         small(cx, Action::Removal(RemovalEvent::Only(i)), "trash").tooltip(hint(
-                            if crate::store::launcher_exe(&game.path).is_some() {
+                            if crate::store::uninstall::supported(&game.path) {
                                 "从游戏库移除或卸载游戏"
                             } else {
                                 "仅从游戏库移除"

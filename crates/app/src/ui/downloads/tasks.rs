@@ -42,11 +42,9 @@ impl Transfer {
         }
     }
 
-    pub(super) fn applies_to(&self, game: Option<LauncherGame>, exe: Option<&Path>) -> bool {
-        match exe {
-            Some(exe) => self.job.matches(exe),
-            None => self.job.fresh && game == Some(self.job.game),
-        }
+    pub(super) fn applies_to(&self, product: Option<Product>, exe: Option<&Path>) -> bool {
+        product.and_then(Product::installer) == Some(self.job.game)
+            && exe.map_or(self.job.fresh, |path| self.job.matches(path))
     }
 
     pub(super) fn conflicts(&self, other: &Job) -> bool {
@@ -75,7 +73,7 @@ impl Downloads {
     pub(in crate::ui) fn selected_task(&self, data: &crate::store::Data) -> Option<&Transfer> {
         self.tasks
             .iter()
-            .find(|t| t.applies_to(data.preview, data.current().map(|g| g.path.as_path())))
+            .find(|t| t.applies_to(data.product(), data.current().map(|g| g.path.as_path())))
     }
 
     pub(in crate::ui) fn inline_task(&self, data: &crate::store::Data) -> Option<&Transfer> {

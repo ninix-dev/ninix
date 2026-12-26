@@ -121,6 +121,13 @@ fn walk(
             }
         }
     }
+    // 同一次扫描可能同时命中启动外壳和客户端。只合并同一路径下的配对结果。
+    let clients: HashSet<_> = found
+        .iter()
+        .filter_map(|path| crate::catalog::game_client(path))
+        .map(|path| path_key(&path))
+        .collect();
+    found.retain(|path| !clients.contains(&path_key(path)));
     // 保留自动查找的来源顺序，优先展示程序旁的 Games 和启动器登记的路径。
     if !automatic {
         found.sort();

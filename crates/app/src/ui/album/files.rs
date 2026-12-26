@@ -1,3 +1,4 @@
+use crate::catalog::Product;
 use crate::{art, store};
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Local, NaiveDateTime};
@@ -5,7 +6,6 @@ use image::{
     DynamicImage,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
-use ninix_hoyo_sdk::catalog::LauncherGame;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -36,16 +36,8 @@ pub(super) struct Index {
     pub warning: Option<String>,
 }
 
-fn default_folder(exe: &Path, game: Option<LauncherGame>) -> Option<PathBuf> {
-    let root = exe.parent()?;
-    Some(match game? {
-        LauncherGame::Honkai3 | LauncherGame::Genshin | LauncherGame::Zenless => {
-            root.join("ScreenShot")
-        }
-        LauncherGame::PetitPlanet => root.join("PhotoAlbum"),
-        LauncherGame::NexusAnima => root.join("NexusAnima_Data").join("Screenshots"),
-        LauncherGame::StarRail => root.join("StarRail_Data").join("ScreenShots"),
-    })
+fn default_folder(exe: &Path, game: Option<Product>) -> Option<PathBuf> {
+    game?.screenshots(exe)
 }
 
 fn preferences(dir: &Path) -> Result<Folders> {
@@ -78,7 +70,7 @@ pub(in crate::ui) fn protected_folders(dir: &Path, exe: &Path) -> Result<HashSet
     Ok(preferences(dir)?
         .into_values()
         .flatten()
-        .chain(default_folder(exe, store::launcher_exe(exe)))
+        .chain(default_folder(exe, Product::from_exe(exe)))
         .map(|p| folder_key(&p))
         .collect())
 }
@@ -88,7 +80,7 @@ pub(in crate::ui) fn protected_folders(dir: &Path, exe: &Path) -> Result<HashSet
 pub(super) fn update_folder(
     dir: &Path,
     exe: &Path,
-    game: Option<LauncherGame>,
+    game: Option<Product>,
     path: &Path,
     add: bool,
 ) -> Result<()> {
@@ -172,7 +164,7 @@ fn shot(entry: fs::DirEntry) -> std::io::Result<Option<Shot>> {
     Ok(Some(Shot { path, time }))
 }
 
-pub(super) fn scan(dir: &Path, exe: &Path, game: Option<LauncherGame>) -> Index {
+pub(super) fn scan(dir: &Path, exe: &Path, game: Option<Product>) -> Index {
     let mut index = Index::default();
     let custom = match preferences(dir) {
         Ok(mut data) => data.remove(exe).unwrap_or_default(),

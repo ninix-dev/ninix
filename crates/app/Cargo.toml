@@ -27,6 +27,7 @@ ninix-records = { path = "../records" }
 ninix-storage = { path = "../storage" }
 ninix-core = { path = "../core" }
 ninix-hoyo-sdk.workspace = true
+ninix-kuro-sdk.workspace = true
 prost = "0.14"
 rand = "0.9"
 raw-window-handle = "0.6.2"

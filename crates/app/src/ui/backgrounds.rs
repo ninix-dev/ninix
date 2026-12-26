@@ -69,7 +69,7 @@ impl Ninix {
         let busy = self
             .lib
             .data
-            .launcher_game()
+            .feed_game()
             .is_some_and(|game| self.media.refreshing.contains(&game));
         panel()
             .child(
@@ -97,7 +97,7 @@ impl Ninix {
         let data = &self.lib.data;
         let current = data.current_name().unwrap_or("本地游戏");
         let mut modes = row().gap(px(10.)).flex_wrap();
-        if data.launcher_game().is_some() {
+        if data.feed_game().is_some() {
             for (mode, label) in [(Mode::Video, "官方视频"), (Mode::Picture, "官方图片")] {
                 modes = modes.child(chip(cx, Action::Mode(mode), label, self.mode() == mode));
             }
@@ -149,7 +149,7 @@ impl Ninix {
             .child(panel().child(row().gap(px(25.))
                 .child(img(self.artwork(cx).poster.clone()).w(px(304.)).h(px(171.)).rounded(px(13.)).object_fit(ObjectFit::Cover))
                 .child(detail.child(actions))))
-            .when(data.launcher_game().is_some(), |s| s.child(self.official_gallery(cx, width)))
+            .when(data.feed_game().is_some(), |s| s.child(self.official_gallery(cx, width)))
             .child(panel().child(heading("video","播放与缓存",colors().primary))
                 .child(subtitle("官方视频首次播放时下载，后续从本地缓存读取。静态模式保留版本背景和公告，不请求新视频。"))
                 .child(subtitle("解码使用 Windows Media Foundation。若系统未安装 VP9 视频扩展，可使用图片模式。"))

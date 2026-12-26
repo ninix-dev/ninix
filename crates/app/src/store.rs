@@ -19,6 +19,7 @@ use ninix_hoyo_sdk::catalog::LauncherGame;
 pub use ninix_storage::Game;
 use ninix_storage::{Database, LibraryState, PlaySession, path_key};
 
+use crate::catalog::Product;
 use crate::game_login::{Authorization, Login};
 use crate::launch_options::{After, Options};
 
@@ -30,24 +31,18 @@ pub struct Data {
     pub games: Vec<Game>,
     pub selected: usize,
     /// 预览尚未安装的游戏。持久化的索引只指向有主程序的游戏。
-    pub preview: Option<LauncherGame>,
+    pub preview: Option<Product>,
     pub accounts: Vec<GachaAccount>,
     pub wallpaper: Option<PathBuf>,
 }
 
 pub trait GameExt {
-    fn product(&self) -> Option<LauncherGame>;
+    fn product(&self) -> Option<Product>;
 }
 
 impl GameExt for Game {
-    fn product(&self) -> Option<LauncherGame> {
-        if self.name == "崩坏因缘精灵" {
-            return Some(LauncherGame::NexusAnima);
-        }
-        LauncherGame::ALL
-            .into_iter()
-            .find(|id| id.title() == self.name)
-            .or_else(|| launcher_exe(&self.path))
+    fn product(&self) -> Option<Product> {
+        Product::installed(&self.path, &self.name)
     }
 }
 
@@ -58,17 +53,21 @@ impl Data {
             .filter(|_| self.preview.is_none())
     }
 
-    pub fn launcher_game(&self) -> Option<LauncherGame> {
+    pub fn product(&self) -> Option<Product> {
         self.preview.or_else(|| self.current()?.product())
+    }
+
+    pub fn feed_game(&self) -> Option<LauncherGame> {
+        self.product()?.feed()
     }
 
     pub fn current_name(&self) -> Option<&str> {
         self.preview
-            .map(LauncherGame::title)
+            .map(Product::title)
             .or_else(|| self.current().map(|g| g.name.as_str()))
     }
 
-    pub fn has_product(&self, product: LauncherGame) -> bool {
+    pub fn has_product(&self, product: Product) -> bool {
         self.games
             .iter()
             .any(|game| game.product() == Some(product))
@@ -85,7 +84,7 @@ impl Data {
     }
 
     pub fn selected_game(&self) -> Option<GameId> {
-        GameId::from_key(self.launcher_game()?.key())
+        self.product()?.records()
     }
 
     fn validate(&self) -> Result<()> {
@@ -533,7 +532,24 @@ impl Library {
     }
 
     pub fn add(&mut self, path: PathBuf) -> Result<usize> {
+        self.select_executable(executable(&path)?)
+    }
+
+    pub fn locate(&mut self, product: Product, path: PathBuf) -> Result<usize> {
+        ensure!(
+            self.data.preview == Some(product),
+            "当前游戏已切换，请重新选择"
+        );
         let path = executable(&path)?;
+        ensure!(
+            Product::from_exe(&path) == Some(product),
+            "请选择《{}》的游戏主程序",
+            product.title()
+        );
+        self.select_executable(path)
+    }
+
+    fn select_executable(&mut self, path: PathBuf) -> Result<usize> {
         let previous = self.data.selected;
         let (index, added) = self.register(path);
         self.data.selected = index;
@@ -549,7 +565,7 @@ impl Library {
     }
 
     /// 在后台完成的安装只登记到游戏库，避免打断用户已经切换到的游戏。
-    pub fn finish_install(&mut self, game: LauncherGame, path: PathBuf) -> Result<bool> {
+    pub fn finish_install(&mut self, game: Product, path: PathBuf) -> Result<bool> {
         let select = self.data.preview == Some(game)
             || (self.data.preview.is_none() && self.data.games.is_empty());
         if select {
@@ -995,40 +1011,12 @@ pub(crate) fn game_name(path: &Path) -> String {
     recognized(path).unwrap_or(&stem).to_owned()
 }
 
-pub(crate) fn launcher_exe(path: &Path) -> Option<LauncherGame> {
-    let stem = path.file_stem()?.to_str()?;
-    let names: &[(&str, LauncherGame)] = &[
-        ("YuanShen", LauncherGame::Genshin),
-        ("GenshinImpact", LauncherGame::Genshin),
-        ("StarRail", LauncherGame::StarRail),
-        ("HonkaiStarRail", LauncherGame::StarRail),
-        ("ZenlessZoneZero", LauncherGame::Zenless),
-        ("BH3", LauncherGame::Honkai3),
-        ("BH3Oversea", LauncherGame::Honkai3),
-        ("HonkaiImpact3rd", LauncherGame::Honkai3),
-        ("PetitPlanet", LauncherGame::PetitPlanet),
-        ("NexusAnima", LauncherGame::NexusAnima),
-    ];
-    names
-        .iter()
-        .find_map(|(name, game)| stem.eq_ignore_ascii_case(name).then_some(*game))
-}
-
 fn recognized(path: &Path) -> Option<&'static str> {
-    if let Some(game) = launcher_exe(path) {
+    if let Some(game) = Product::from_exe(path) {
         return Some(game.title());
     }
     let stem = path.file_stem()?.to_string_lossy();
     Some(match stem.to_ascii_lowercase().as_str() {
-        "wuthering waves" | "wutheringwaves" => "鸣潮",
-        "client-win64-shipping"
-            if path
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .contains("wuthering waves") =>
-        {
-            "鸣潮"
-        }
         "endfield" => "明日方舟：终末地",
         "pgr" | "punishing gray raven" => "战双帕弥什",
         "snowbreak" => "尘白禁区",
@@ -1144,18 +1132,93 @@ mod tests {
     }
 
     #[test]
+    fn kuro_preview_and_locating_are_scoped_to_the_requested_product() -> Result<()> {
+        let dir = TestDir::new()?;
+        let mut lib = Library::open(dir.0.clone())?;
+        let star = dir.file("StarRail.exe")?;
+        lib.add(star.clone())?;
+        let exe = dir.file("Wuthering Waves.exe")?;
+        let wuwa = Product::Kuro(ninix_kuro_sdk::catalog::Game::WutheringWaves);
+        assert!(lib.locate(wuwa, exe.clone()).is_err());
+        lib.data.preview = Some(wuwa);
+        assert_eq!(lib.data.current_name(), Some("鸣潮"));
+        assert!(lib.data.current().is_none() && lib.data.cover().is_none());
+        assert!(lib.data.selected_game().is_none() && lib.data.feed_game().is_none());
+        assert!(lib.locate(wuwa, star).is_err());
+        assert_eq!(dir.saved()?.games.len(), 1);
+        assert!(!lib.finish_install(
+            Product::Hoyo(LauncherGame::Zenless),
+            dir.file("ZenlessZoneZero.exe")?
+        )?);
+        assert_eq!(lib.data.preview, Some(wuwa));
+        assert_eq!(dir.saved()?.selected, 0);
+        lib.locate(wuwa, exe)?;
+        let saved = dir.saved()?;
+        assert_eq!(saved.current_name(), Some("鸣潮"));
+        assert_eq!(saved.product(), Some(wuwa));
+        assert!(saved.product().unwrap().installer().is_none());
+        assert!(!uninstall::supported(&saved.current().unwrap().path));
+        assert!(saved.selected_game().is_none() && saved.feed_game().is_none());
+        assert!(saved.has_product(Product::Hoyo(LauncherGame::StarRail)));
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_pairs_kuro_processes_without_merging_installations() -> Result<()> {
+        let dir = TestDir::new()?;
+        let root = dir.0.join("Wuthering Waves Game");
+        fs::create_dir_all(root.join("Client/Binaries/Win64"))?;
+        let client = root.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
+        fs::write(&client, [])?;
+        let first = root.join("Wuthering Waves.exe");
+        fs::write(&first, [])?;
+        let second = dir.file("WutheringWaves.exe")?;
+        let star = dir.file("StarRail.exe")?;
+        let mut found = discover(&root)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(path_key(&found[0]), path_key(&first));
+        found = discover(&dir.0)?;
+        assert_eq!(found.len(), 3);
+        let mut lib = Library::open(dir.0.clone())?;
+        lib.add_folder(found)?;
+        for exe in [first, second, star] {
+            assert!(
+                lib.data
+                    .games
+                    .iter()
+                    .any(|g| path_key(&g.path) == path_key(&exe))
+            );
+        }
+        assert_eq!(
+            lib.data.games.iter().filter(|g| g.name == "鸣潮").count(),
+            2
+        );
+        assert_eq!(
+            Product::from_exe(&client),
+            Product::from_exe(&root.join("Wuthering Waves.exe"))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn finishing_install_only_selects_the_previewed_game() -> Result<()> {
         let dir = TestDir::new()?;
         let mut lib = Library::open(dir.0.clone())?;
         lib.add(dir.file("YuanShen.exe")?)?;
         let zenless = dir.file("ZenlessZoneZero.exe")?;
-        assert!(!lib.finish_install(LauncherGame::Zenless, zenless.clone())?);
+        assert!(!lib.finish_install(Product::Hoyo(LauncherGame::Zenless), zenless.clone())?);
         assert_eq!(lib.data.current_name(), Some("原神"));
-        lib.data.preview = Some(LauncherGame::StarRail);
-        assert!(!lib.finish_install(LauncherGame::Zenless, zenless)?);
-        assert_eq!(lib.data.preview, Some(LauncherGame::StarRail));
+        lib.data.preview = Some(Product::Hoyo(LauncherGame::StarRail));
+        assert!(!lib.finish_install(Product::Hoyo(LauncherGame::Zenless), zenless)?);
+        assert_eq!(
+            lib.data.preview,
+            Some(Product::Hoyo(LauncherGame::StarRail))
+        );
         assert_eq!(lib.data.games.len(), 2);
-        assert!(lib.finish_install(LauncherGame::StarRail, dir.file("StarRail.exe")?)?);
+        assert!(lib.finish_install(
+            Product::Hoyo(LauncherGame::StarRail),
+            dir.file("StarRail.exe")?
+        )?);
         assert_eq!(lib.data.preview, None);
         assert_eq!(lib.data.current_name(), Some("崩坏：星穹铁道"));
         Ok(())
@@ -1253,7 +1316,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut expected = paths(&library.data);
-        library.data.preview = Some(LauncherGame::StarRail);
+        library.data.preview = Some(Product::Hoyo(LauncherGame::StarRail));
         for (from, to) in [(0, 4), (4, 1), (2, 0), (0, 4), (4, 4)] {
             let moved = expected.remove(from);
             expected.insert(to, moved);
@@ -1261,7 +1324,10 @@ mod tests {
             let saved = dir.saved()?;
             assert_eq!(paths(&saved), expected);
             assert_eq!(saved.games[saved.selected].path, selected);
-            assert_eq!(library.data.preview, Some(LauncherGame::StarRail));
+            assert_eq!(
+                library.data.preview,
+                Some(Product::Hoyo(LauncherGame::StarRail))
+            );
         }
         assert!(library.move_game(5, 0).is_err());
         assert!(library.move_game(0, 5).is_err());
@@ -1599,7 +1665,7 @@ mod tests {
         dir.file("miHoYo/Star Rail Game/UnityCrashHandler64.exe")?;
         dir.file("miHoYo/Star Rail Game/StarRail_Data/StarRail.exe")?;
         dir.file("update.exe")?;
-        assert_eq!(discover(&dir.0)?, vec![exe]);
+        assert_eq!(discover(&dir.0)?, vec![executable(&exe)?]);
         Ok(())
     }
 

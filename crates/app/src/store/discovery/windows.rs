@@ -63,6 +63,9 @@ pub(super) fn add_install_roots(roots: &mut Vec<PathBuf>) {
             }
         }
     }
+    for &(key, field) in ninix_kuro_sdk::install::REGISTRY_HINTS {
+        roots.extend(install_dir(HKEY_CURRENT_USER, key, field));
+    }
     for title in [
         "原神",
         "Genshin Impact",

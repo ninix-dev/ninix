@@ -83,7 +83,7 @@ impl Options {
     }
 
     fn validate(&self, exe: &Path) -> Result<()> {
-        let product = store::launcher_exe(exe);
+        let product = crate::catalog::hoyo_exe(exe);
         ensure!(
             self.arguments.len() <= 8192 && !self.arguments.chars().any(char::is_control),
             "请使用单行启动参数，最多 8192 字节"

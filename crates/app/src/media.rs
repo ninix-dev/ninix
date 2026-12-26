@@ -226,7 +226,7 @@ impl Media {
         )
     }
     pub(crate) fn checks_hot_updates(&self, exe: &Path) -> bool {
-        store::launcher_exe(exe) == Some(LauncherGame::Genshin)
+        crate::catalog::hoyo_exe(exe) == Some(LauncherGame::Genshin)
             && self
                 .prefs
                 .hot_update_checks
@@ -310,10 +310,10 @@ fn is_movie(path: &Path) -> bool {
 
 impl Ninix {
     pub fn current_feed(&self) -> Option<&Feed> {
-        self.media.feeds.get(&self.lib.data.launcher_game()?)
+        self.media.feeds.get(&self.lib.data.feed_game()?)
     }
     pub fn official_background(&self) -> Option<&feed::Background> {
-        let game = self.lib.data.launcher_game()?;
+        let game = self.lib.data.feed_game()?;
         let key = self.media.prefs.backgrounds.get(&game).map(String::as_str);
         self.current_feed()?
             .background(key, self.mode() == Mode::Video)
@@ -346,7 +346,7 @@ impl Ninix {
                 self.media
                     .prefs
                     .preview_modes
-                    .get(&data.launcher_game()?)
+                    .get(&data.feed_game()?)
                     .copied()
             })
             .unwrap_or(Mode::Video);
@@ -442,7 +442,7 @@ impl Ninix {
         self.media.category = "活动";
         self.select_slide(0);
         self.reset_scene(cx);
-        if let Some(game) = self.lib.data.launcher_game() {
+        if let Some(game) = self.lib.data.feed_game() {
             if !self.media.feeds.contains_key(&game)
                 && let Some(cache) = feed::cached(&self.lib.cache, game)
             {
@@ -450,7 +450,11 @@ impl Ninix {
                 self.media.feeds.insert(game, cache);
             }
             self.refresh_feed(false, cx);
-        } else {
+        } else if self.lib.data.games.iter().any(|game| {
+            crate::store::GameExt::product(game)
+                .and_then(crate::catalog::Product::feed)
+                .is_some()
+        }) {
             self.load_game_icons(cx);
         }
         self.apply_scene(cx);
@@ -474,7 +478,7 @@ impl Ninix {
         Ok(())
     }
     pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) {
-        let Some(game) = self.lib.data.launcher_game() else {
+        let Some(game) = self.lib.data.feed_game() else {
             return;
         };
         if self.media.offline() {
@@ -506,7 +510,7 @@ impl Ninix {
             let result = work.await;
             let _ = this.update(cx, |app, cx| {
                 app.media.refreshing.remove(&game);
-                let current = app.lib.data.launcher_game() == Some(game);
+                let current = app.lib.data.feed_game() == Some(game);
                 match result {
                     Ok(data) => {
                         let previous = app.official_video().map(str::to_owned);
@@ -561,12 +565,17 @@ impl Ninix {
     }
     fn remember_mode(&mut self, mode: Mode, choice: Option<String>) -> Result<()> {
         let mut next = self.media.prefs.clone();
-        if let Some(product) = self.lib.data.preview {
+        if let Some(product) = self
+            .lib
+            .data
+            .preview
+            .and_then(crate::catalog::Product::feed)
+        {
             next.preview_modes.insert(product, mode);
         } else if let Some(game) = self.lib.data.current() {
             next.modes.insert(game.path.clone(), mode);
         }
-        if let (Some(id), Some(key)) = (self.lib.data.launcher_game(), choice) {
+        if let (Some(id), Some(key)) = (self.lib.data.feed_game(), choice) {
             next.backgrounds.insert(id, key);
         }
         self.media.save(&self.lib.dir, next)
@@ -603,7 +612,7 @@ impl Ninix {
         );
         let choice = match mode {
             Mode::Video => self.current_feed().and_then(|feed| {
-                let id = self.lib.data.launcher_game()?;
+                let id = self.lib.data.feed_game()?;
                 let key = self.media.prefs.backgrounds.get(&id).map(String::as_str);
                 feed.background(key, true).map(feed::Background::key)
             }),
@@ -661,7 +670,7 @@ impl Ninix {
     }
     fn apply_scene(&mut self, cx: &mut Context<Self>) {
         let mode = self.mode();
-        let game = self.lib.data.launcher_game();
+        let game = self.lib.data.feed_game();
         self.media.official = mode != Mode::Local && game.is_some();
         let theme = self
             .official_background()
@@ -712,7 +721,7 @@ impl Ninix {
                     let result = work.await;
                     let _ = this.update(cx, |app, cx| {
                         app.media.downloading.remove(&game);
-                        if app.lib.data.launcher_game() != Some(game) || app.mode() != Mode::Video {
+                        if app.lib.data.feed_game() != Some(game) || app.mode() != Mode::Video {
                             return;
                         }
                         if app.official_video() != Some(url.as_str()) {

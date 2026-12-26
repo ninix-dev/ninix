@@ -46,7 +46,7 @@ pub(super) enum Action {
     Connect(Connect),
     Prompt(ui::connect::Event),
     ChangeGame(usize),
-    Preview(ninix_hoyo_sdk::catalog::LauncherGame),
+    Preview(crate::catalog::Product),
     BrowseGames(usize),
     Mode(Mode),
     Background(usize),
@@ -104,6 +104,9 @@ impl Ninix {
             Action::Menu(menu) => {
                 self.menu = (self.menu != Some(menu)).then_some(menu);
                 if self.menu == Some(Menu::Games) {
+                    if self.page == Page::Home && self.lib.data.feed_game().is_none() {
+                        self.load_game_icons(cx);
+                    }
                     self.reveal_selected_game();
                 }
             }

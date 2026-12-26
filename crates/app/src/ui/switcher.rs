@@ -2,9 +2,9 @@
 use super::home::{EDGE, FLYOUT_RIGHT, FLYOUT_TOP, GAME_RAIL_INSET, GAME_RAIL_WIDTH};
 use super::navigation::FOOTER;
 use super::*;
+use crate::catalog::Product;
 use gpui::{ElementId, MouseButton, Pixels, Point, ScrollEvent, Transformation, radians};
 use motion::Hot;
-use ninix_hoyo_sdk::catalog::LauncherGame;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -96,7 +96,7 @@ impl Render for DragAvatar {
 struct Games<'a> {
     data: &'a crate::store::Data,
     indices: Option<&'a [usize]>,
-    missing: Vec<LauncherGame>,
+    missing: Vec<Product>,
 }
 
 type Badge = (&'static str, &'static str);
@@ -106,10 +106,7 @@ impl<'a> Games<'a> {
         let mut games = Self::added(data);
         match page {
             Page::Home => {
-                games.missing = LauncherGame::ALL
-                    .into_iter()
-                    .filter(|&id| !data.has_product(id))
-                    .collect();
+                games.missing = Product::all().filter(|&id| !data.has_product(id)).collect();
             }
             Page::Gacha => games.indices = Some(installs),
             _ => {}
@@ -170,10 +167,10 @@ impl<'a> Games<'a> {
             .get(index.checked_sub(self.data.games.len())?)?;
         let badge = downloads
             .badge(Some(id), None)
-            .or(Some(if downloads.released(id) {
-                ("download", "未安装")
-            } else {
-                ("clock", "暂未开放下载")
+            .or(Some(match id.installer() {
+                Some(game) if downloads.released(game) => ("download", "未安装"),
+                Some(_) => ("clock", "暂未开放下载"),
+                None => ("folder-open", "定位游戏"),
             }));
         Some((id.title(), Action::Preview(id), badge))
     }
@@ -826,7 +823,11 @@ impl Ninix {
                                         dir.to_string()
                                     }
                                 } else {
-                                    badge.map(|(_, label)| label.to_owned()).unwrap_or_default()
+                                    let label = badge.map_or("", |(_, label)| label);
+                                    match action {
+                                        Action::Preview(id) => format!("{} · {label}", id.vendor()),
+                                        _ => label.to_owned(),
+                                    }
                                 };
                                 line = line.child(
                                     press_named(cx, action, "all-games")
@@ -915,6 +916,7 @@ impl Ninix {
 mod tests {
     use super::*;
     use crate::store::{Data, Game};
+    use ninix_hoyo_sdk::catalog::LauncherGame;
 
     fn library(count: usize, selected: usize) -> Data {
         Data {
@@ -929,16 +931,16 @@ mod tests {
         let mut data = library(2, 1);
         data.games[0].name = "原神".into();
         data.games[1].name = "崩坏：星穹铁道".into();
-        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 6);
+        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 7);
         assert_eq!(Games::menu(&data, Page::Gacha, &[0, 1]).selected(), Some(1));
-        data.preview = Some(LauncherGame::Zenless);
+        data.preview = Some(Product::Hoyo(LauncherGame::Zenless));
         let games = Games::menu(&data, Page::Home, &[]);
         assert_eq!(games.selected(), Some(2));
-        assert_eq!(games.missing[0], LauncherGame::Zenless);
+        assert_eq!(games.missing[0], Product::Hoyo(LauncherGame::Zenless));
         assert_eq!(data.selected, 1);
         data.games.push(data.games[0].clone());
-        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 7);
-        assert_eq!(Games::menu(&Data::default(), Page::Home, &[]).len(), 6);
+        assert_eq!(Games::menu(&data, Page::Home, &[]).len(), 8);
+        assert_eq!(Games::menu(&Data::default(), Page::Home, &[]).len(), 7);
         for page in [Page::Gacha, Page::Album, Page::Battle] {
             let games = Games::menu(&data, page, &[0, 1, 2]);
             assert_eq!(games.len(), 3);
@@ -947,6 +949,31 @@ mod tests {
         }
         assert_eq!(Games::added(&data).len(), 3);
         assert_eq!(Games::added(&Data::default()).len(), 0);
+    }
+
+    #[test]
+    fn kuro_is_locatable_once_and_installed_copies_keep_their_slots() {
+        let wuwa = Product::Kuro(ninix_kuro_sdk::catalog::Game::WutheringWaves);
+        let mut data = Data {
+            preview: Some(wuwa),
+            ..Data::default()
+        };
+        let menu = Games::menu(&data, Page::Home, &[]);
+        let slot = menu.selected().unwrap();
+        assert_eq!(menu.missing[slot], wuwa);
+        assert_eq!(menu.missing.iter().filter(|&&id| id == wuwa).count(), 1);
+        data.preview = None;
+        for folder in ["A", "B"] {
+            data.games.push(Game {
+                name: "鸣潮".into(),
+                path: Path::new(folder).join("Wuthering Waves.exe"),
+                ..Game::default()
+            });
+        }
+        let menu = Games::menu(&data, Page::Home, &[]);
+        assert!(!menu.missing.contains(&wuwa));
+        assert_eq!(menu.install(1).unwrap().0, 1);
+        assert_eq!(Games::menu(&data, Page::Gacha, &[]).len(), 0);
     }
 
     #[test]

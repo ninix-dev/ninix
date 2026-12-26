@@ -20,7 +20,7 @@ fn candidates(games: &[Game]) -> Vec<(usize, PathBuf)> {
         .iter()
         .enumerate()
         .filter_map(|(index, game)| {
-            let id = GameId::from_key(game.product()?.key())?;
+            let id = game.product()?.records()?;
             ninix_hoyo_sdk::gacha::cache::matches_install(&game.path, crate::hoyo::draws(id))
                 .then(|| (index, game.path.clone()))
         })
@@ -320,6 +320,7 @@ mod tests {
             ("星铁", "StarRail.exe"),
             ("崩坏3", "BH3.exe"),
             ("其他游戏", "other.exe"),
+            ("鸣潮", "Wuthering Waves.exe"),
         ]
         .into_iter()
         .map(|(name, path)| Game {
@@ -342,7 +343,7 @@ mod tests {
         app.lib.data.selected = 1;
         app.select_home_account();
         assert_eq!(app.gacha_account().unwrap().game, StarRail);
-        for index in [2, 3] {
+        for index in [2, 3, 4] {
             app.lib.data.selected = index;
             app.select_home_account();
             assert!(app.gacha_account().is_none());
@@ -351,7 +352,9 @@ mod tests {
         app.lib.data.selected = 1;
         app.select_home_account();
         assert_eq!(app.gacha_account().unwrap().game, StarRail);
-        app.lib.data.preview = Some(ninix_hoyo_sdk::catalog::LauncherGame::Zenless);
+        app.lib.data.preview = Some(crate::catalog::Product::Hoyo(
+            ninix_hoyo_sdk::catalog::LauncherGame::Zenless,
+        ));
         app.select_home_account();
         assert_eq!(app.gacha_view.game, None);
         assert!(app.gacha_account().is_none());

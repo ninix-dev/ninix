@@ -31,7 +31,7 @@ impl Dialog {
         if !self.focus.is_focused(window) {
             self.focus.focus(window, cx);
         }
-        let game = crate::store::launcher_exe(&self.exe);
+        let game = crate::catalog::hoyo_exe(&self.exe);
         let supported = cutscenes::supported(&self.exe);
         let name = &app.lib.data.games[app.lib.data.selected].name;
         let header = preferences::dialog_header("gamepad-2", "游戏设置")
@@ -227,7 +227,7 @@ impl Dialog {
 
     fn background_panel(&self, app: &Ninix, cx: &Cx) -> Div {
         let data = &app.lib.data;
-        let official = data.launcher_game().is_some();
+        let official = data.feed_game().is_some();
         let mut header = heading("image", "游戏背景", colors().primary).child(space());
         if official {
             let selected = app.mode();
@@ -291,7 +291,10 @@ impl Dialog {
         let game = &app.lib.data.games[i];
         let recent = game.last_played.as_deref().unwrap_or("尚未启动");
         let path = game.path.parent().unwrap_or(&game.path);
-        let maintenance = game.product().is_some_and(|id| app.downloads.released(id));
+        let maintenance = game
+            .product()
+            .and_then(crate::catalog::Product::installer)
+            .is_some_and(|id| app.downloads.released(id));
         let stats = row()
             .relative()
             .rounded(px(11.))
@@ -336,7 +339,7 @@ impl Dialog {
                     .child(
                         heading("folder-open", "安装目录", colors().primary)
                             .child(space())
-                            .when(crate::store::launcher_exe(&game.path).is_some(), |s| {
+                            .when(crate::store::uninstall::supported(&game.path), |s| {
                                 s.child(button(
                                     cx,
                                     Action::Removal(library::RemovalEvent::Uninstall(i)),

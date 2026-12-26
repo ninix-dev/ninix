@@ -26,8 +26,8 @@
 
 ## 主要功能
 
-- 查找本机游戏，创建桌面快捷方式，按日、周或月查看游玩时长。
-- 并行下载、更新或预下载多款游戏，支持暂停、续传和文件修复。
+- 查找本机游戏，创建桌面快捷方式，按日、周或月查看游玩时长。开发版可从首页[定位《鸣潮》](docs/usage.md#添加鸣潮)并查看本机截图。
+- 并行下载、更新或预下载多款米哈游游戏，支持暂停、续传和文件修复。
 - 查看原神、崩坏：星穹铁道和绝区零国服角色的体力回满时间、派遣进度、挑战战绩和月报。
 - 按游戏、UID 和卡池统计抽卡记录，支持 UIGF 导入导出和保底规划。
 
@@ -44,11 +44,9 @@
 
 安装 Git、Rustup 和 Visual Studio Build Tools，选择「使用 C++ 的桌面开发」工作负载和 Windows SDK。Rustup 会按 [rust-toolchain.toml](https://github.com/ninix-dev/ninix/blob/main/rust-toolchain.toml) 选择工具链，使用 MSVC 目标。
 
-主项目通过相对路径依赖独立的 [ninix-hoyo-sdk](https://github.com/ninix-dev/ninix-hoyo-sdk)。在 PowerShell 中将两个仓库克隆到同一父目录。
+开发版依赖两个独立的 Rust 仓库。将 `ninix`、[ninix-hoyo-sdk](https://github.com/ninix-dev/ninix-hoyo-sdk) 和 `ninix-kuro-sdk` 放在同一父目录。使用配套源码包时保留解压后的目录结构。进入父目录，在 PowerShell 中运行以下命令。
 
 ```powershell
-git clone https://github.com/ninix-dev/ninix-hoyo-sdk.git
-git clone https://github.com/ninix-dev/ninix.git
 Set-Location ninix
 cargo build --workspace --release --locked
 .\target\release\ninix.exe
@@ -57,7 +55,7 @@ cargo build --workspace --release --locked
 ### 首次启动
 
 1. 在欢迎页选择数据存储位置，通常保留「用户目录」，点击「进入 Ninix」。便携使用时选「程序目录」。游戏安装目录稍后单独选择。
-2. 核对自动找到的游戏路径，勾选后点击「添加所选」。还没安装游戏时，点击「跳过」，再通过首页右侧「＋」选择游戏并下载。
+2. 核对自动找到的游戏路径，勾选后点击「添加所选」。还没安装游戏时，点击「跳过」，再通过首页右侧「＋」选择可下载的游戏。
 3. 点击首页右侧的游戏头像，再点右下角的「开始游戏」。按住头像上下拖动可调整顺序。
 
 网页登录和战绩网页需要 Microsoft Edge WebView2。缺少该组件时仍可使用本地功能。
@@ -89,4 +87,4 @@ $env:NINIX_DATA_DIR = Join-Path $PWD 'target\dev-profile'
 
 Ninix 采用 [GNU GPL 第 3 版（GPL-3.0-only）](LICENSE)。第三方代码与资源的归属见 [NOTICE](NOTICE)、[Starward 许可](LICENSE-Starward)和 [Lucide 与 Feather 图标许可](https://github.com/ninix-dev/ninix/blob/main/crates/app/assets/icons/LICENSE-LUCIDE)。
 
-Ninix 是独立项目，与米哈游、HoYoverse 和 Starward 无隶属关系。游戏名称、标志、美术、视频和资讯归各自权利人所有。
+Ninix 是独立项目，与米哈游、HoYoverse、库洛游戏和 Starward 无隶属关系。游戏名称、标志、美术、视频和资讯归各自权利人所有。

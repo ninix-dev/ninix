@@ -27,6 +27,15 @@ def mock_dialog_build(root):
         let path = std::path::PathBuf::from(std::fs::read_to_string(file)?);
         let answer = std::future::ready(Ok::<_, ()>(Ok::<_, ()>(Some(vec![path]))));
     """ + code[end:]).replace('KeyDownEvent, PathPromptOptions', 'KeyDownEvent'), encoding='utf8')
+    picker = source / 'crates/app/src/files.rs'
+    code = picker.read_text(encoding='utf8')
+    start = code.index('let folder = matches!(kind, Pick::Folder);')
+    end = code.index('cx.spawn(', start)
+    picker.write_text((code[:start] + """
+        let file = self.lib.dir.join("fixture-path");
+        let path = std::path::PathBuf::from(std::fs::read_to_string(file).unwrap());
+        let receiver = std::future::ready(Ok::<_, ()>(Ok::<_, String>(Some(vec![path]))));
+    """ + code[end:]).replace('Context, PathPromptOptions', 'Context'), encoding='utf8')
     target = Path('target/shell-probe-build').resolve()
     subprocess.run(['cargo', 'build', '--release', '--offline', '--locked', '-p', 'ninix',
                     '--target-dir', target], cwd=source, check=True)
@@ -145,7 +154,41 @@ def main():
         assert set(cache) == {str(other), str(new)}
         assert cache[str(new)]['biz'] == 'hkrpg_cn'
         print('原路径与新路径跨盘' if old.drive != new.drive else '在同一盘符测试')
-    print('游戏库重新定位、改绑取消、区服校验、排序与重启通过')
+
+        # 两份星铁安装排在目录最前面，鸣潮仍只出现一次。先选错游戏，再选对主程序。
+        wuwa = root / 'Wuthering Waves Game' / 'Wuthering Waves.exe'
+        photos = wuwa.parent / 'Client/Saved/ScreenShot'
+        photos.mkdir(parents=True)
+        wuwa.touch()
+        Image.new('RGB', (600, 320), '#29d8b3').save(photos / 'demo.png')
+
+        def selection_error(hwnd):
+            area = capture(hwnd).crop((400, 70, 770, 120)).convert('RGB')
+            return any(r > 200 and r > g + 70 and r > b + 55
+                       for _, (r, g, b) in area.getcolors(area.width * area.height))
+
+        def add_wuwa(proc, hwnd):
+            for path in [other, wuwa]:
+                if args.mock_dialogs:
+                    (data / 'fixture-path').write_text(str(path), encoding='utf8')
+                click(hwnd, 1030, 606)
+                if not args.mock_dialogs:
+                    choose(proc, path)
+                time.sleep(.6)
+                if path == other:
+                    assert selection_error(hwnd), '选错游戏时没有提示'
+                    assert positions() == (1, [other, new])
+            wait(lambda: positions() == (2, [other, new, wuwa]), '鸣潮定位后未选中新安装')
+            assert not selection_error(hwnd), '定位成功后仍显示上一次的错误'
+            assert not storage.downloads(profile)
+
+        session(['@home-add2', '@catalog8', 'delay=.5', 'kuro-preview', add_wuwa, 'kuro-added'])
+        session(['@album', 'delay=1', 'kuro-album'])
+        assert positions() == (2, [other, new, wuwa])
+        assert storage.read(profile)['games'][2]['name'] == '鸣潮'
+        with Image.open(shots / 'kuro-album.png') as image:
+            assert image.convert('RGB').getpixel((179, 172)) == (41, 216, 179)
+    print('游戏库重新定位、改绑取消、区服校验、排序、跨厂商定位和重启后读取相册通过')
 
 
 if __name__ == '__main__':

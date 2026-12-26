@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
-from workspace import sdk_files
+from workspace import SDK_FILES, sdk_files
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
@@ -27,9 +27,12 @@ def notices(metadata):
         if pkg['id'] not in resolved:
             continue
         name, version = pkg['name'], pkg['version']
-        if not pkg['source'] and name != 'ninix-hoyo-sdk':
+        if not pkg['source'] and name not in SDK_FILES:
             continue
-        link = pkg['repository'] if name == 'ninix-hoyo-sdk' else f'https://crates.io/api/v1/crates/{name}/{version}/download'
+        if name in SDK_FILES:
+            link = pkg.get('repository') or f'配套源码包中的 {name}/'
+        else:
+            link = f'https://crates.io/api/v1/crates/{name}/{version}/download'
         result.append(f"{name} {version} | {pkg['license']} | {link}")
         directory = Path(pkg['manifest_path']).parent
         for path in sorted(directory.iterdir()):

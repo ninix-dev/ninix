@@ -135,6 +135,7 @@ impl Ninix {
             return None;
         }
         let game = data.current()?;
+        let product = game.product()?.installer()?;
         let result = self
             .downloads
             .preloads
@@ -142,8 +143,7 @@ impl Ninix {
             .get(game.path.parent()?)?
             .next()?;
         if result == HomeUpdate::Hot
-            && (game.product() != Some(LauncherGame::Genshin)
-                || !self.media.checks_hot_updates(&game.path))
+            && (product != LauncherGame::Genshin || !self.media.checks_hot_updates(&game.path))
         {
             return None;
         }
@@ -169,7 +169,7 @@ impl Ninix {
         let Some(game) = self.lib.data.current() else {
             return;
         };
-        let Some(product) = game.product() else {
+        let Some(product) = game.product().and_then(Product::installer) else {
             return;
         };
         let Some(root) = game.path.parent() else {
@@ -229,7 +229,9 @@ impl Ninix {
 
     pub(in crate::ui) fn preload_card(&self, cx: &Cx, poster: Bounds<Pixels>) -> Option<Div> {
         let data = &self.lib.data;
-        let exe = &data.current()?.path;
+        let game = data.current()?;
+        game.product()?.installer()?;
+        let exe = &game.path;
         let d = &self.downloads;
         if self.lib.running(data.selected) || self.lib.starting(data.selected) {
             return None;

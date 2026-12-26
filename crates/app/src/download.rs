@@ -165,7 +165,7 @@ impl Job {
     pub fn validate_new(&self, data: &store::Data) -> Result<()> {
         ensure!(self.fresh, "当前任务不是全新安装");
         ensure!(
-            !data.has_product(self.game),
+            !data.has_product(crate::catalog::Product::Hoyo(self.game)),
             "这款游戏已安装，请在游戏设置中检查更新"
         );
         Ok(())
@@ -544,7 +544,12 @@ mod tests {
                 format!("[General]\ngame_biz={biz}\n"),
             )
             .unwrap();
-            assert_eq!(store::discover(&job.path).unwrap(), vec![exe.clone()]);
+            let found = store::discover(&job.path).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                ninix_storage::path_key(&found[0]),
+                ninix_storage::path_key(&exe)
+            );
             let installed = Job::installed(&exe).unwrap();
             assert!(!installed.fresh);
             assert_eq!(installed.game, game);
@@ -552,7 +557,10 @@ mod tests {
             let mut lib = store::Library::open(job.path.join("profile")).unwrap();
             lib.add(exe).unwrap();
             assert_eq!(lib.data.games[0].name, game.title());
-            assert_eq!(lib.data.launcher_game(), Some(game));
+            assert_eq!(
+                lib.data.product(),
+                Some(crate::catalog::Product::Hoyo(game))
+            );
             assert!(lib.data.selected_game().is_none());
         }
     }

@@ -11,6 +11,7 @@ use std::{fs, path::PathBuf};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Pick {
     Game,
+    Locate(crate::catalog::Product),
     History(Option<ninix_hoyo_sdk::gacha::History>),
     Folder,
     Import,
@@ -62,7 +63,7 @@ impl Ninix {
             prompt: Some(
                 match kind {
                     Pick::Game => "添加游戏",
-                    Pick::History(_) => "选择游戏主程序",
+                    Pick::History(_) | Pick::Locate(_) => "选择游戏主程序",
                     Pick::Folder => "扫描游戏目录",
                     Pick::Import => "导入抽卡记录",
                     Pick::Battle => "导入战绩备份",
@@ -183,15 +184,22 @@ impl Ninix {
                 })
                 .detach();
             }
-            Pick::Game => match self.lib.add(path) {
-                Ok(_) => {
-                    self.refresh_installations(cx);
-                    self.enter_page(Page::Home, cx);
-                    self.follow_game(cx);
-                    cx.notify();
+            Pick::Game | Pick::Locate(_) => {
+                let result = match kind {
+                    Pick::Locate(product) => self.lib.locate(product, path),
+                    _ => self.lib.add(path),
+                };
+                match result {
+                    Ok(_) => {
+                        self.notice = None;
+                        self.refresh_installations(cx);
+                        self.enter_page(Page::Home, cx);
+                        self.follow_game(cx);
+                        cx.notify();
+                    }
+                    Err(e) => self.message(format!("{e:#}"), true, cx),
                 }
-                Err(e) => self.message(format!("{e:#}"), true, cx),
-            },
+            }
             Pick::Wallpaper => self.pick_wallpaper(path, cx),
             Pick::Battle => self.battle_import(path, cx),
             Pick::Import | Pick::Beyond => {

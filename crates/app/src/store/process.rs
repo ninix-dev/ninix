@@ -1,5 +1,6 @@
 //! 只核对进程名、映像路径和计时所需的进程信息，不读取命令行。
 use super::{Process, Session, executable, path_key};
+use crate::catalog::game_client;
 use anyhow::{Context, Result};
 use std::{
     collections::{HashMap, HashSet},
@@ -36,14 +37,6 @@ pub(super) fn created(process: &impl AsRawHandle) -> Option<SystemTime> {
     let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
     let unix = ticks.checked_sub(116_444_736_000_000_000)?;
     UNIX_EPOCH.checked_add(Duration::from_nanos(unix.checked_mul(100)?))
-}
-
-// 鸣潮的启动外壳与实际游戏分离。只认同一安装内的客户端。
-fn game_client(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    (name.eq_ignore_ascii_case("Wuthering Waves.exe")
-        || name.eq_ignore_ascii_case("WutheringWaves.exe"))
-    .then(|| path.with_file_name(r"Client\Binaries\Win64\Client-Win64-Shipping.exe"))
 }
 
 /// 一次快照覆盖所有待匹配的安装。保留核对路径时打开的句柄，避免 PID 被复用。

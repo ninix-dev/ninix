@@ -235,7 +235,7 @@ impl Removal {
                     .child(subtitle(&self.name).truncate()),
             )
             .when_some(
-                i.filter(|_| !busy && store::launcher_exe(&self.exe).is_some()),
+                i.filter(|_| !busy && store::uninstall::supported(&self.exe)),
                 |s, i| {
                     s.child(
                         preferences::segments()

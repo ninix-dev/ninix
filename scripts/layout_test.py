@@ -290,11 +290,19 @@ def main():
                                '40,450', leave_control, 'delay=.4', 'closed',
                                '@home-add2', '@catalog4', '987,603', leave_control, 'delay=.4', 'honkai3',
                                '40,450', '@home-add2', '@catalog5', '987,603', leave_control, 'delay=.4', 'petit-planet',
-                               '40,450', '@home-game1', wait_for_poster, 'delay=.45', 'preview-back']))
+                               '40,450', '@home-add2', '@catalog7', leave_control, 'delay=1', 'kuro-preview',
+                               '@home-game1', wait_for_poster, 'delay=.45', 'preview-back']))
     assert ImageChops.difference(get('preview'), get('options')).crop((240, 215, 944, 410)).getbbox()
     launch = (732, 490, 1156, 642)
     for a, b in [('two-games', 'preview-back'), ('preview', 'closed')]:
         assert not ImageChops.difference(get(a), get(b)).crop(launch).getbbox(), (a, b)
+    # 同一张内置背景上，鸣潮只有一个定位键，左下角显示文件名，不保留上一款游戏的便笺。
+    local = get('kuro-preview')
+    measure(local, (950, 580, 1152, 634), '#a78bfa', (956, 584, 1144, 628))
+    for box in [(840, 590, 935, 620), (1035, 80, 1142, 112)]:
+        assert get('preview').crop(box).convert('L').getextrema()[1] > 235
+        assert local.crop(box).convert('L').getextrema()[1] < 200
+    assert local.crop((172, 609, 325, 629)).convert('L').getextrema()[1] > 200
     # 崩坏3的语音随游戏安装，其他游戏可选择语言。
     for name in ['options', 'petit-planet']:
         assert ImageChops.difference(get(name), get('honkai3')).crop((570, 290, 845, 328)).getbbox()

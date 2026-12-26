@@ -4,18 +4,21 @@
 
 ## 代码怎么找
 
-从 `ninix` 根目录打开工作区。旁边的 `ninix-hoyo-sdk` 是独立仓库。主程序和安装组件是两个可执行文件，其他 crate 编译进对应程序。
+从 `ninix` 根目录打开工作区。同级的 `ninix-hoyo-sdk` 和 `ninix-kuro-sdk` 是两个独立 Git 仓库，主程序通过相对路径依赖它们。主程序和安装组件是两个可执行文件，其他 crate 编译进对应程序。
 
 ```text
 ninix-dev/
 ├─ ninix-hoyo-sdk/                 服务接口、传输协议、响应字段
 │  └─ src/records/                角色识别、便笺解析与测试
+├─ ninix-kuro-sdk/                 库洛产品目录与本机安装规则
+│  └─ src/install.rs              鸣潮目录提示、启动外壳、客户端与截图路径
 └─ ninix/
    ├─ crates/
    │  ├─ build.rs、ninix.rc        主程序和安装器共用的 Windows 版本资源
    │  ├─ install_state.rs          两端共用的安装目录标记
    │  ├─ app/src/
    │  │  ├─ main.rs               启动、本地目录锁、窗口和页面生命周期
+   │  │  ├─ catalog.rs            跨厂商产品标识、能力判断与 SDK 路由
    │  │  ├─ instance.rs           按数据目录查找主窗口，转交显示窗口或启动请求
    │  │  ├─ shortcut.rs           生成 Windows 桌面链接，按本机安装标识启动
    │  │  ├─ ui/updates.rs         官网与 GitHub 版本查询、测试版筛选、更新弹窗
@@ -56,6 +59,13 @@ ninix-dev/
    ├─ site/                        静态官网模板、样式和交互
    └─ scripts/                     桌面回归、测试库、发行打包和官网生成
 ```
+
+### 接入游戏厂商
+
+- `catalog::Product` 表示目录中的游戏。首页「＋」从 `Product::all` 读取目录，预览只保存在内存中。已安装的游戏按主程序完整路径区分，原有数据库、下载任务和媒体缓存的键保持不变。
+- 在对应 SDK 内定义厂商特有的路径和协议。库洛 SDK 只分析传入路径。Ninix 在后台读取注册表、扫描本机文件和匹配进程。扫描同时找到《鸣潮》启动外壳与同一安装的客户端时保留外壳，单独添加的客户端仍按原路径计时。
+- 通过 `Product::feed`、`installer`、`records` 和 `screenshots` 分别判断产品支持的功能。当前只有米哈游产品能进入 HoYoPlay 下载和资讯流程，卸载还需核对主程序、区服及资源目录。不要用游戏名称或预览下标构造安装任务。
+- 新增 SDK 后同步检查 `scripts/workspace.py` 的源码清单、`scripts/package.py` 的依赖归属和 `scripts/package_test.py` 的源码包断言。桌面回归的源码副本与发行源码包使用同一份 SDK 清单。
 
 ### 修改便笺
 
@@ -99,7 +109,7 @@ flowchart LR
 | 游戏进程与计时 | `play.rs` 在主窗口初始化后定期检查尚未启动或计时的安装。`store/process.rs` 在后台用一次快照按名称筛选，在当前 Windows 会话核对完整路径并保留进程句柄。`store.rs` 用安装路径、PID 和进程创建时间生成会话 ID。接管前复查游戏库和进程状态，恢复同一会话时从累计基数扣除已保存的秒数，再叠加实时会话 |
 | 游玩统计 | `storage/src/library.rs` 以路径键读取 `play_sessions`。`ui/playtime.rs` 等待保存完成后在后台汇总，回写前核对弹窗、请求和安装路径。实时会话按 ID 排除已有快照，再叠加本次时长。`play/history.rs` 用本地日期和整点起始时间分日，周一换周 |
 | 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
-| SDK | 分别检查两个仓库，在 SDK 目录跑 `cargo test --locked` 和 `cargo test --locked --no-default-features --features uigf`。发布时先提供匹配的 SDK 版本 |
+| SDK | 在涉及的 SDK 仓库运行 `cargo test --locked`。米哈游 SDK 另测 `cargo test --locked --no-default-features --features uigf`。再验证主项目，发布时先提供匹配的 SDK 版本 |
 
 `info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
 
@@ -166,7 +176,7 @@ cargo build --workspace --release --locked
 | 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传 |
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
-| 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
+| 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启，再从首页定位模拟的《鸣潮》并验证截图相册。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
 | 移除和卸载 | `python scripts/uninstall_test.py` 用两份同名模拟安装检查暂停任务拦截、取消、截图保护、卸载和仅移除。文件占用与目录校验用 `cargo test --locked -p ninix store::uninstall` |
 | 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时和托盘操作。在小窗口展开自定义分辨率与 HDR 亮度，检查关闭时丢弃草稿，不改真实游戏设置 |
 | 启动与计时 | `python scripts/launch_test.py`，使用临时编译的测试进程。加 `--pulls 50000` 可测量大记录库下点击启动后 600 毫秒内的最大窗口消息延迟 |
@@ -176,7 +186,7 @@ cargo build --workspace --release --locked
 | 战绩设备注册 | 运行 `cargo test --locked -p ninix -- --ignored login::device::tests::profile_registers_with_official_service`，用临时配置向米游社注册，不读取本机账号 |
 | 公开签到日历 | `cargo test --locked -p ninix -- --ignored ui::battle::checkin::tests::public_calendars`，只读取三款游戏的本月公开奖励，不带凭据，不提交签到 |
 | 战绩窗口离线回归 | `cargo test --locked -p ninix -- --ignored login::window:: login::records:: login::bridge:: --test-threads=1`，验证预热、分享整页截图、网页回调和账号隔离 |
-| 首页与导航布局 | `python scripts/layout_test.py`，检查控件位置、选中状态和小窗口布局。窗口操作工具在 `scripts/window_test.py` |
+| 首页与导航布局 | `python scripts/layout_test.py`，检查控件位置、选中状态、跨厂商预览与小窗口布局。窗口操作工具在 `scripts/window_test.py` |
 | 首页游戏排序 | `python scripts/rail_sort_test.py`，采集模拟头像的让位和回落帧，按 Windows 动画设置检查过渡与最终位置。验证抓取点、序号提示、松手前不写库、同名安装、取消、跨页排序和重启 |
 | 动效 | `python scripts/motion_test.py` 检查中间帧和静止状态，按当前 Windows 动画开关选择断言。需要逐帧查看时加 `--frames` |
 | 页面或主题 | 业务页面用 `python scripts/pages_test.py`，覆盖抽卡页切池、切换稀有度、卡池对比和带入保底规划。主题配色用 `python scripts/theme_test.py` |

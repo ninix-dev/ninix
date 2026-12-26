@@ -174,7 +174,7 @@ pub(crate) fn apply(exe: &Path, opt: &Options) -> Result<Option<Changes>> {
     }
     let job = crate::download::Job::installed(exe)?;
     ensure!(
-        Some(job.game) == store::launcher_exe(exe),
+        Some(job.game) == crate::catalog::hoyo_exe(exe),
         "游戏区服与程序不匹配"
     );
     let key = Key::open(match job.biz() {

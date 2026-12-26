@@ -3,15 +3,21 @@ from pathlib import Path
 import shutil
 
 
+SDK_FILES = {
+    'ninix-hoyo-sdk': ('LICENSE-UIGF', 'services.json', 'tools/import_uigf.py', 'tools/uigf_zh.json'),
+    'ninix-kuro-sdk': ('LICENSE-Starward',),
+}
+
+
 def sdk_files(source):
-    sdk = source.resolve().parent / 'ninix-hoyo-sdk'
-    for name in ('.gitignore', 'Cargo.toml', 'Cargo.lock', 'README.md', 'LICENSE',
-                 'LICENSE-UIGF', 'NOTICE', 'services.json', 'tools/import_uigf.py',
-                 'tools/uigf_zh.json'):
-        yield sdk / name, Path('ninix-hoyo-sdk') / name
-    for folder in ('src', 'tests', 'examples'):
-        for item in (sdk / folder).rglob('*.rs'):
-            yield item, item.relative_to(sdk.parent)
+    parent = source.resolve().parent
+    for project, extra in SDK_FILES.items():
+        sdk = parent / project
+        for name in ('.gitignore', 'Cargo.toml', 'Cargo.lock', 'README.md', 'LICENSE', 'NOTICE', *extra):
+            yield sdk / name, Path(project) / name
+        for folder in ('src', 'tests', 'examples'):
+            for item in (sdk / folder).rglob('*.rs'):
+                yield item, item.relative_to(parent)
 
 
 def copy_probe(source, scratch):

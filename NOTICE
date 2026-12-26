@@ -16,6 +16,7 @@ https://www.nuget.org/packages/Starward.Assets/0.6.5
 
 游戏窗口、分辨率、原神 HDR、星穹铁道帧率与语音的注册表字段参考 Starward 的 GameSettingService。
 外部游戏进程的识别与时长补计参考 Starward 的 GameLauncherService、PlayTimeRecordService 和 KuroGameMapping。
+鸣潮的安装、进程和截图目录规则由 ninix-kuro-sdk 提供，相关归属见配套源码包中的 ninix-kuro-sdk/NOTICE。
 首次启动页的交互和本机游戏安装记录的查找参考 Starward 的 WelcomeWindow 和 HoYoDiscoveryProvider。
 米游社战绩窗口的布局和交互参考 Starward 0.19.6 的 BBSWebBridgeWindow 与 WindowBase。
 crates/app/src/login/device/ 以 Rust 适配了 Starward.Core 的 Android 设备模板和注册请求。
