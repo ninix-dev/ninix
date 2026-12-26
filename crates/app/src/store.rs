@@ -1,6 +1,7 @@
 pub(crate) mod discovery;
 pub(crate) mod process;
 pub(crate) mod relocate;
+pub(crate) mod uninstall;
 pub use discovery::discover;
 
 use std::cell::Cell;

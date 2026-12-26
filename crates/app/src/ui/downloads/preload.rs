@@ -152,6 +152,9 @@ impl Ninix {
 
     /// 复用首页可见时的低频时钟。按安装目录区分国服、国际服和同一游戏的多份副本。
     pub(crate) fn check_preload(&mut self, cx: &mut Cx) {
+        if self.uninstalling() {
+            return;
+        }
         let d = &mut self.downloads;
         if self.page != Page::Home
             || self.media.offline()

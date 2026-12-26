@@ -9,6 +9,7 @@ mod download;
 mod feed;
 mod files;
 mod fixed_window;
+mod game_files;
 mod game_login;
 mod hoyo;
 #[path = "../../install_state.rs"]
@@ -88,7 +89,7 @@ struct Ninix {
     pool: usize,
     plan: PityInput,
     plans: std::collections::HashMap<GameId, PityInput>,
-    removing: Option<usize>,
+    removing: Option<ui::library::Removal>,
     notice: Option<(String, bool)>,
     notice_id: u64,
 }
@@ -406,6 +407,11 @@ fn open_main(
                 Err(e) => app.message(e.to_string(), true, cx),
             }
             app
+        });
+        let weak = content.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.upgrade()
+                .is_none_or(|view| !view.read(cx).uninstalling())
         });
         cx.new(|_| ui::MainWindow(content))
     });

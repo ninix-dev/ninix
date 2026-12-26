@@ -1,8 +1,5 @@
 use super::*;
-use std::os::windows::{
-    fs::{MetadataExt, OpenOptionsExt},
-    io::AsRawHandle,
-};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use windows_sys::Win32::Storage::FileSystem::*;
 
 pub(super) fn regular(meta: &fs::Metadata) -> bool {
@@ -15,18 +12,7 @@ pub(super) fn pin(install: &Install) -> Result<Vec<File>> {
     let mut handles = vec![];
     for part in std::iter::once("").chain(install.prefix().trim_end_matches('/').split('/')) {
         directory.push(part);
-        let handle = File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&directory)
-            .context("无法打开游戏的过场动画目录")?;
-        let meta = handle.metadata()?;
-        ensure!(
-            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "资源目录包含链接或联接点，已停止操作"
-        );
-        handles.push(handle);
+        handles.push(crate::game_files::pin_dir(&directory)?);
     }
     Ok(handles)
 }
@@ -78,18 +64,5 @@ pub(super) fn remove(
         "文件校验不匹配，已保留原文件"
     );
     idle()?;
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // 只删除刚校验过的同一个打开句柄，不按路径重新查找目标。
-    if unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const info).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as _,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error().into());
-    }
-    Ok(())
+    crate::game_files::delete(&file)
 }

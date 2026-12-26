@@ -73,6 +73,16 @@ fn folder_key(path: &Path) -> PathBuf {
     }
 }
 
+/// 其他安装也可能把截图存到这个游戏目录中。配置损坏时不能当成空相册。
+pub(in crate::ui) fn protected_folders(dir: &Path, exe: &Path) -> Result<HashSet<PathBuf>> {
+    Ok(preferences(dir)?
+        .into_values()
+        .flatten()
+        .chain(default_folder(exe, store::launcher_exe(exe)))
+        .map(|p| folder_key(&p))
+        .collect())
+}
+
 // 与背景图设置一样，按已登记的游戏可执行文件路径区分不同安装。
 // 移除截图来源只更新文件夹列表，保留所有原文件。
 pub(super) fn update_folder(

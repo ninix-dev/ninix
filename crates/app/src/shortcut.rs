@@ -169,11 +169,13 @@ impl Ninix {
                         .position(|g| g.path == exe)
                         .context("该安装已变更，请重试")?;
                     ensure!(
-                        !app.game_settings.as_ref().is_some_and(|s| s.operating()),
+                        !app.uninstalling()
+                            && !app.game_settings.as_ref().is_some_and(|s| s.operating()),
                         "正在管理游戏资源，请稍后再启动"
                     );
                     // 转交时不关闭已打开的编辑器，也不丢弃其他页面中尚未保存的内容。
                     if app.page == Page::Home
+                        && app.removing.is_none()
                         && app.game_settings.is_none()
                         && app.prompt.is_none()
                         && app.discovery.is_none()

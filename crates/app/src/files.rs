@@ -89,7 +89,11 @@ impl Ninix {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.prompt.is_some() || self.game_settings.is_some() || self.discovery.is_some() {
+        if self.prompt.is_some()
+            || self.game_settings.is_some()
+            || self.discovery.is_some()
+            || self.removing.is_some()
+        {
             return;
         }
         let kind = if path.is_dir() {

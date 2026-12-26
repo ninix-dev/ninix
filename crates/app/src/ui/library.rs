@@ -2,7 +2,9 @@
 use super::*;
 use gpui::{Transformation, radians};
 mod location;
+mod removal;
 pub(crate) use location::State;
+pub(crate) use removal::{Removal, RemovalEvent};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
@@ -134,55 +136,51 @@ impl Ninix {
                             colors().muted,
                         )),
                 );
-            if self.removing == Some(i) {
-                line = line
-                    .child(subtitle("同时移除启动设置和计时记录"))
-                    .child(button(cx, Action::Cancel, "", "取消", false))
-                    .child(
-                        button(cx, Action::Confirm(i), "trash", "确认移除", false)
-                            .bg(rgba(tint(colors().error, 0x33))),
-                    );
+            line = line
+                .when(
+                    game.product().is_some_and(|id| self.downloads.released(id)),
+                    |s| {
+                        s.child(
+                            small(
+                                cx,
+                                Action::Download(downloads::Event::Manage(i)),
+                                "refresh-cw",
+                            )
+                            .tooltip(hint("检查更新与预下载")),
+                        )
+                    },
+                )
+                .child(small(cx, Action::Reveal(i), "folder-open").tooltip(hint("打开所在目录")))
+                .when(!running && !self.lib.starting(i), |s| {
+                    s.child(button(cx, action(Event::Locate(i)), "", "重新定位", false))
+                })
+                .child(button(
+                    cx,
+                    Action::Select(i),
+                    if current { "check" } else { "house" },
+                    if current {
+                        "首页游戏"
+                    } else {
+                        "设为首页"
+                    },
+                    false,
+                ));
+            if self.lib.starting(i) {
+                line = line.child(strong("正在启动…", 14., colors().primary));
+            } else if running {
+                line = line.child(strong("游戏运行中", 14., colors().success));
             } else {
                 line = line
-                    .when(
-                        game.product().is_some_and(|id| self.downloads.released(id)),
-                        |s| {
-                            s.child(
-                                small(
-                                    cx,
-                                    Action::Download(downloads::Event::Manage(i)),
-                                    "refresh-cw",
-                                )
-                                .tooltip(hint("检查更新与预下载")),
-                            )
-                        },
-                    )
+                    .child(button(cx, Action::Launch(i), "play", "启动游戏", true))
                     .child(
-                        small(cx, Action::Reveal(i), "folder-open").tooltip(hint("打开所在目录")),
-                    )
-                    .when(!running && !self.lib.starting(i), |s| {
-                        s.child(button(cx, action(Event::Locate(i)), "", "重新定位", false))
-                    })
-                    .child(button(
-                        cx,
-                        Action::Select(i),
-                        if current { "check" } else { "house" },
-                        if current {
-                            "首页游戏"
-                        } else {
-                            "设为首页"
-                        },
-                        false,
-                    ));
-                if self.lib.starting(i) {
-                    line = line.child(strong("正在启动…", 14., colors().primary));
-                } else if running {
-                    line = line.child(strong("游戏运行中", 14., colors().success));
-                } else {
-                    line = line
-                        .child(button(cx, Action::Launch(i), "play", "启动游戏", true))
-                        .child(small(cx, Action::Remove(i), "trash"));
-                }
+                        small(cx, Action::Removal(RemovalEvent::Only(i)), "trash").tooltip(hint(
+                            if crate::store::launcher_exe(&game.path).is_some() {
+                                "从游戏库移除或卸载游戏"
+                            } else {
+                                "仅从游戏库移除"
+                            },
+                        )),
+                    );
             }
             list = list.child(
                 panel()

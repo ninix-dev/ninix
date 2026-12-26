@@ -190,6 +190,7 @@ impl Ninix {
         );
         ensure!(
             self.imports.is_empty()
+                && !self.uninstalling()
                 && !self.storage.busy
                 && !self.game_settings.as_ref().is_some_and(|s| s.operating()),
             "正在处理本地数据，请稍候"

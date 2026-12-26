@@ -7,7 +7,7 @@ use std::os::windows::{
     fs::{MetadataExt, OpenOptionsExt},
     io::AsRawHandle,
 };
-use std::path::{Component, Path, Prefix};
+use std::path::Path;
 use std::ptr::null_mut;
 use windows_sys::Win32::{
     Security::{
@@ -20,41 +20,8 @@ use windows_sys::Win32::{
 pub(super) fn installation(exe: &Path, biz: &str) -> Result<Vec<File>> {
     // 调用方已解析出最终路径。排除网络和设备路径后，锁定各级父目录、主程序和配置文件，
     // 防止进程创建前目录被重命名，或文件被改写、删除。
-    let drive = match exe.components().next() {
-        Some(Component::Prefix(p)) => match p.kind() {
-            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
-            _ => anyhow::bail!("账号登录仅支持本机磁盘上的游戏"),
-        },
-        _ => anyhow::bail!("无法确认游戏安装位置"),
-    };
-    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
-    // 映射的网络驱动器也有盘符，因此只接受 DRIVE_REMOVABLE 和 DRIVE_FIXED。
-    ensure!(
-        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3),
-        "账号登录仅支持本机磁盘上的游戏"
-    );
+    let mut locks = crate::game_files::pin_installation(exe)?;
     let dir = exe.parent().context("无法确认游戏目录")?;
-    let mut locks = Vec::new();
-    for parent in dir
-        .ancestors()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .skip(1)
-    {
-        let folder = File::options()
-            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(parent)
-            .context("无法锁定游戏目录，请确认游戏安装位置")?;
-        let meta = folder.metadata().context("无法确认游戏目录")?;
-        ensure!(
-            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "游戏目录已变更，请重新添加游戏"
-        );
-        locks.push(folder);
-    }
     let program = lock_file(exe).context("无法锁定游戏主程序，请等待更新完成后重试")?;
     let mut config = lock_file(&dir.join("config.ini"))
         .context("无法读取游戏配置，无法确认是官方国服，请关闭开关后普通启动")?;

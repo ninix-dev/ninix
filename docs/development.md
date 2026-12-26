@@ -42,7 +42,9 @@ ninix-dev/
    │  │  ├─ ui/welcome/view.rs    欢迎页布局、目录选择和键盘操作
    │  │  ├─ store/discovery/      Windows 启动器安装记录与常用目录
    │  │  ├─ store/relocate.rs     区服识别、路径改绑、偏好迁移与中断恢复
-   │  │  ├─ ui/library/           游戏库路径选择和二次确认
+   │  │  ├─ store/uninstall.rs    本地卸载清单、路径保护和删除
+   │  │  ├─ game_files.rs         固定目录和按句柄删除已核对的文件
+   │  │  ├─ ui/library/           游戏库路径选择、移除和卸载确认
    │  │  ├─ ui/discovery/         本机游戏选择器视图
    │  │  ├─ ui/home/              公告与轮播
    │  │  └─ ui/battle/            米游社账号、战绩窗口、便笺卡片与签到福利
@@ -102,6 +104,8 @@ flowchart LR
 `info` 和 `repairinfo` 只查版本，不落任务。后者允许主程序缺失，跳过预下载估算。`repair` 必须匹配正式版，按原目录和语音进行全量校验，复用安装任务的暂停、进度保存和重试逻辑。返回 `done.repaired` 表示重建的主清单文件数，不含附加包。修复跳过补丁与过期文件清理。
 
 安装器在游戏目录持有临时锁 `.ninix-lock`。新安装用 `.ninix-install` 记录续传信息。已有安装在正式更新或修复时，先在 `.ninix-update` 中写入目标版本，再合并补丁或校验文件。文件替换、附加包处理和版本配置写入全部成功后才清除标记。预下载和独立插件任务不改变这些标记。启动线程在申请登录票据前和启动前核对目录状态，移除任务、切换数据目录或重启都不会解除保护。
+
+卸载由桌面端离线执行。`ui/library/removal.rs` 按主程序路径绑定确认框，预览和确认时都检查运行状态、重叠下载任务与相册配置。`store/uninstall.rs` 在确认后取得同一把安装锁，重新核对文件路径、大小和时间，固定各层目录并独占主程序。只清理已识别的顶层文件、对应的 `*_Data`、`chunk`、`ldiff` 和 `.ninix-parts`，跳过截图与自定义相册。先删资源，最后删主程序和配置。成功后才复用移除条目的逻辑。普通移除不会调用文件清理。
 
 首页的 `info.plugin_update` 仅在本地与正式版相同时检查，插件接口异常不影响本体版本。`plugininfo` 只读检查，返回待更新列表、总量和 `plugin_target`。`plugin` 启动和续传时重算游戏版本与插件清单摘要，不依赖游戏补丁、语音和预下载接口。`crates/installer/src/packages/plugins.rs` 复用官方附加包下载、解压和文件校验，暂存目录通过验证后才替换文件。独立更新遇到写入失败或暂停时撤回已替换的文件，无法还原时保留原件并提示路径。安装器忽略插件命令和 DXSETUP。新增下载操作时要同时核对两端的查询判断、任务恢复、备份校验与首页入口。
 
@@ -163,6 +167,7 @@ cargo build --workspace --release --locked
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
 | 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
+| 移除和卸载 | `python scripts/uninstall_test.py` 用两份同名模拟安装检查暂停任务拦截、取消、截图保护、卸载和仅移除。文件占用与目录校验用 `cargo test --locked -p ninix store::uninstall` |
 | 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时和托盘操作。在小窗口展开自定义分辨率与 HDR 亮度，检查关闭时丢弃草稿，不改真实游戏设置 |
 | 启动与计时 | `python scripts/launch_test.py`，使用临时编译的测试进程。加 `--pulls 50000` 可测量大记录库下点击启动后 600 毫秒内的最大窗口消息延迟 |
 | 按安装选择账号 | `python scripts/install_account_test.py` 用两份同名游戏和两个模拟账号核对独立绑定、重启恢复、取消绑定和账号文件隔离 |

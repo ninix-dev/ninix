@@ -4,8 +4,8 @@ use gpui::{KeyDownEvent, Transformation, radians};
 
 pub(in crate::ui) fn size(n: u64) -> String {
     let mib = n as f64 / 1048576.;
-    if n == 0 {
-        "0 B".into()
+    if n < 1024 {
+        format!("{n} B")
     } else if mib >= 1024. {
         format!("{:.2} GiB", mib / 1024.)
     } else if mib < 1. {
@@ -336,6 +336,15 @@ impl Dialog {
                     .child(
                         heading("folder-open", "安装目录", colors().primary)
                             .child(space())
+                            .when(crate::store::launcher_exe(&game.path).is_some(), |s| {
+                                s.child(button(
+                                    cx,
+                                    Action::Removal(library::RemovalEvent::Uninstall(i)),
+                                    "trash",
+                                    "卸载游戏",
+                                    false,
+                                ))
+                            })
                             .child(button(
                                 cx,
                                 Action::Reveal(i),

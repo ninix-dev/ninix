@@ -12,6 +12,7 @@ use std::{
 };
 
 mod files;
+pub(super) use files::protected_folders;
 mod view;
 
 #[derive(Clone, Copy, Debug)]

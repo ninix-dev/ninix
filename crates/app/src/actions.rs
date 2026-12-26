@@ -67,9 +67,7 @@ pub(super) enum Action {
     Select(usize),
     Launch(usize),
     Reveal(usize),
-    Remove(usize),
-    Confirm(usize),
-    Cancel,
+    Removal(ui::library::RemovalEvent),
     Dismiss,
     DataDir,
     Storage(ui::storage::Event),
@@ -101,9 +99,6 @@ impl Ninix {
         }
         if !matches!(action, Action::Battle(_) | Action::Dismiss) {
             self.battle.dismiss_flyouts();
-        }
-        if !matches!(action, Action::Remove(_)) {
-            self.removing = None;
         }
         match action {
             Action::Menu(menu) => {
@@ -227,35 +222,7 @@ impl Ninix {
                     cx.reveal_path(&game.path);
                 }
             }
-            Action::Remove(i) => self.removing = Some(i),
-            Action::Confirm(i) => {
-                let changed = self.lib.data.preview.is_none() && self.lib.data.selected == i;
-                let path = self
-                    .lib
-                    .data
-                    .games
-                    .get(i)
-                    .context("游戏不存在")?
-                    .path
-                    .clone();
-                self.lib.remove(i)?;
-                self.downloads.forget_location(&path);
-                self.refresh_installations(cx);
-                if changed {
-                    if self.lib.data.games.is_empty() {
-                        self.lib.data.preview = Some(self.downloads.initial_game());
-                    }
-                    self.follow_game(cx);
-                }
-                crate::launch_options::Options::default()
-                    .save(&self.lib.dir, &path)
-                    .context("已从游戏库移除，但未能清除该安装的启动设置")?;
-                self.media
-                    .set_hot_update_check(&self.lib.dir, &path, None)
-                    .context("已从游戏库移除，但未能清除热更新设置")?;
-                self.message("已从游戏库移除，本地文件保留", false, cx);
-            }
-            Action::Cancel => (),
+            Action::Removal(event) => self.removal_event(event, cx)?,
             Action::Dismiss => self.notice = None,
             Action::Storage(event) => self.storage_event(event, cx)?,
             Action::DataDir => cx.open_with_system(&self.lib.dir),
