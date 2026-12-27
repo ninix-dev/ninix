@@ -111,7 +111,9 @@ impl Render for Ninix {
         }
         self.advance_transition(window, cx);
         let mut shell = self.layout(window, cx);
-        if let Some(dialog) = &self.migration {
+        if let Some(dialog) = self.space_dialog(window, cx) {
+            shell = shell.child(dialog);
+        } else if let Some(dialog) = &self.migration {
             shell = shell.child(dialog.render(self, window, cx));
         } else if let Some(dialog) = &self.removing {
             shell = shell.child(dialog.render(self, window, cx));

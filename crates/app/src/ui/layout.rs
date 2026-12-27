@@ -97,7 +97,7 @@ impl Ninix {
         }
         let content = match self.page {
             Page::Home => self.home(cx, width, height, poster),
-            Page::Games => self.games(cx),
+            Page::Games => self.games(cx, inner_width),
             Page::Background => self.backgrounds(cx, inner_width),
             Page::Album => self.album(cx, inner_width),
             Page::Gacha => self.gacha(cx, inner_width, inner_height),
@@ -109,8 +109,11 @@ impl Ninix {
         };
         let body = col()
             .id(format!(
-                "body-{:?}-{}-{}",
-                self.page, self.account, self.pool
+                "body-{:?}-{}-{}-{}",
+                self.page,
+                self.account,
+                self.pool,
+                self.installs.space.is_some()
             ))
             .relative()
             .flex_1()

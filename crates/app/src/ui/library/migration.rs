@@ -79,6 +79,7 @@ impl Migration {
 impl Ninix {
     pub(crate) fn changing_installation(&self) -> bool {
         self.uninstalling()
+            || self.cleaning_space()
             || self.migration.as_ref().is_some_and(|d| {
                 matches!(
                     d.stage,
@@ -238,7 +239,12 @@ impl Ninix {
                     }
                     d.cancel.store(true, Ordering::Relaxed);
                     if !matches!(d.stage, Stage::Copying(_)) {
+                        let refresh = matches!(d.stage, Stage::Done(_) | Stage::Failed(_))
+                            || d.cleaned.is_some();
                         self.migration = None;
+                        if refresh {
+                            self.refresh_space(cx);
+                        }
                     }
                 }
             }
@@ -321,6 +327,7 @@ impl Ninix {
                     match result {
                         Ok(message) => {
                             app.migration = None;
+                            app.refresh_space(cx);
                             app.message(message, false, cx);
                         }
                         Err(e) => d.stage = Stage::Failed(format!("{e:#}")),

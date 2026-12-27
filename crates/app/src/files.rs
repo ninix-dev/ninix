@@ -95,6 +95,7 @@ impl Ninix {
             || self.discovery.is_some()
             || self.removing.is_some()
             || self.migration.is_some()
+            || self.space_dialog_open()
         {
             return;
         }

@@ -31,6 +31,7 @@ pub(super) enum Menu {
 pub(super) enum Action {
     Discover(ui::discovery::Event),
     Library(ui::library::Event),
+    Space(ui::library::SpaceEvent),
     Playtime(ui::playtime::Event),
     Download(ui::downloads::Event),
     Update(ui::updates::Event),
@@ -113,6 +114,7 @@ impl Ninix {
             }
             Action::Profile(event) => self.profile_event(event, cx)?,
             Action::Library(event) => self.library_event(event, cx)?,
+            Action::Space(event) => self.space_event(event, cx)?,
             Action::Playtime(event) => self.playtime_event(event, cx)?,
             Action::Discover(event) => self.discovery_event(event, cx),
             Action::Download(event) => self.download_event(event, cx)?,

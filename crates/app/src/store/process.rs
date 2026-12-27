@@ -185,10 +185,16 @@ fn any_process(mut accept: impl FnMut(u32, &str) -> Result<bool>) -> Result<bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    fn start_mock(exe: &Path) -> Result<Child> {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join("System32/sort.exe"), exe)?;
+        Ok(Command::new(exe).stdin(Stdio::piped()).spawn()?)
+    }
 
     #[test]
     fn wuthering_waves_matches_the_client_in_its_own_directory() -> Result<()> {
-        use std::process::{Command, Stdio};
         let root = tempfile::tempdir()?;
         let launcher = root.path().join("Wuthering Waves.exe");
         let other = root.path().join("另一份安装/Wuthering Waves.exe");
@@ -196,9 +202,7 @@ mod tests {
             .path()
             .join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
         std::fs::create_dir_all(client.parent().unwrap())?;
-        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        std::fs::copy(system.join("System32/sort.exe"), &client)?;
-        let mut child = Command::new(&client).stdin(Stdio::piped()).spawn()?;
+        let mut child = start_mock(&client)?;
         let matches = find_games(vec![other.clone(), launcher.clone()])?;
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].path, launcher);
@@ -214,15 +218,18 @@ mod tests {
 
     #[test]
     fn running_process_matches_only_its_own_installation() -> Result<()> {
-        let exe = executable(&std::env::current_exe()?)?;
+        // 迁移恢复测试会反复启动和退出当前测试程序。使用独立进程名，避免误查退出中的进程。
         let root = tempfile::tempdir()?;
-        let name = exe.file_name().unwrap();
-        let a = root.path().join("A").join(name);
+        let name = format!("ninix-path-test-{}.exe", std::process::id());
+        let exe = root.path().join(&name);
+        let mut child = start_mock(&exe)?;
+        let a = root.path().join("A").join(&name);
         let b = root.path().join("B").join(name);
         assert!(running_named(&a)?);
         assert!(running_at(&exe, &a)?);
         assert!(running_at(&a, &exe)?);
         assert!(!running_at(&a, &b)?);
+        child.wait()?;
         Ok(())
     }
 }

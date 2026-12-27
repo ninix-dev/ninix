@@ -5,6 +5,7 @@ pub(crate) mod migration;
 pub(crate) mod process;
 pub(crate) mod relocate;
 pub(crate) mod uninstall;
+pub(crate) mod volumes;
 pub use discovery::discover;
 
 use std::cell::Cell;

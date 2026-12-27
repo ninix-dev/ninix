@@ -268,6 +268,10 @@ impl Ninix {
     }
 
     fn enter_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.cleaning_space() {
+            return;
+        }
+        self.installs.space = None;
         self.game_settings = None;
         self.playtime = None;
         self.installs.dialog = None;

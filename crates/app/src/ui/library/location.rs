@@ -14,6 +14,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) dialog: Option<Dialog>,
+    pub(crate) space: Option<super::space::Space>,
     channels: Channels,
     generation: u64,
 }
@@ -52,6 +53,9 @@ pub(crate) struct Dialog {
 
 impl Ninix {
     pub(crate) fn refresh_installations(&mut self, cx: &mut Cx) {
+        if self.migration.is_none() {
+            self.refresh_space(cx);
+        }
         self.installs.generation += 1;
         let id = self.installs.generation;
         let paths: Vec<_> = self.lib.data.games.iter().map(|g| g.path.clone()).collect();

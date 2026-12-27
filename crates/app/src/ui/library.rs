@@ -4,9 +4,11 @@ use gpui::{Transformation, radians};
 mod location;
 mod migration;
 mod removal;
+mod space;
 pub(crate) use location::State;
 pub(crate) use migration::{Migration, MigrationEvent};
 pub(crate) use removal::{Removal, RemovalEvent};
+pub(crate) use space::Event as SpaceEvent;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
@@ -44,7 +46,10 @@ fn move_button(cx: &Cx, index: usize, up: bool, enabled: bool) -> Div {
 }
 
 impl Ninix {
-    pub(super) fn games(&self, cx: &Cx) -> Div {
+    pub(super) fn games(&self, cx: &Cx, width: f32) -> Div {
+        if let Some(space) = &self.installs.space {
+            return space.view(self, cx, width);
+        }
         let games = &self.lib.data.games;
         let total = (0..games.len())
             .map(|i| self.lib.seconds(i))
@@ -61,6 +66,13 @@ impl Ninix {
                     ),
                 ))
                 .child(space())
+                .child(button(
+                    cx,
+                    Action::Space(SpaceEvent::Open),
+                    "chart-column",
+                    "存储空间",
+                    false,
+                ))
                 .child(button(
                     cx,
                     Action::Discover(discovery::Event::Open),

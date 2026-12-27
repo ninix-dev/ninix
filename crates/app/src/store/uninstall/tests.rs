@@ -2,21 +2,23 @@ use super::*;
 use tempfile::{TempDir, tempdir};
 
 fn fixture() -> Result<(TempDir, Target)> {
+    fixture_for("StarRail", "hkrpg_cn")
+}
+
+fn fixture_for(stem: &str, biz: &str) -> Result<(TempDir, Target)> {
     let tmp = tempdir()?;
-    let root = tmp.path().join("星铁 甲");
+    let root = tmp.path().join("游戏 甲");
     let profile = tmp.path().join("data");
     fs::create_dir(&profile)?;
-    fs::create_dir_all(root.join("StarRail_Data/StreamingAssets"))?;
-    let exe = root.join("StarRail.exe");
+    let assets = root.join(format!("{stem}_Data/StreamingAssets"));
+    fs::create_dir_all(&assets)?;
+    let exe = root.join(format!("{stem}.exe"));
     fs::write(&exe, b"game")?;
     fs::write(
         root.join("config.ini"),
-        "game_biz=hkrpg_cn\ngame_version=1.0.0",
+        format!("game_biz={biz}\ngame_version=1.0.0"),
     )?;
-    fs::write(
-        root.join("StarRail_Data/StreamingAssets/main.bin"),
-        b"resources",
-    )?;
+    fs::write(assets.join("main.bin"), b"resources")?;
     Ok((
         tmp,
         Target {
@@ -116,7 +118,8 @@ fn rejects_conflicts_mismatched_config_and_unrelated_programs() -> Result<()> {
 #[test]
 fn game_started_after_preview_is_protected() -> Result<()> {
     use std::process::{Command, Stdio};
-    let (_tmp, target) = fixture()?;
+    // 并行的存储和清理测试都检查 StarRail.exe，模拟进程退出时不能干扰它们。
+    let (_tmp, target) = fixture_for("GenshinImpact", "hk4e_global")?;
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     fs::copy(system.join("System32/sort.exe"), &target.exe)?;
     let albums = HashSet::new();
@@ -134,7 +137,7 @@ fn game_started_after_preview_is_protected() -> Result<()> {
     assert!(
         target
             .exe
-            .with_file_name("StarRail_Data")
+            .with_file_name("GenshinImpact_Data")
             .join("StreamingAssets/main.bin")
             .is_file()
     );

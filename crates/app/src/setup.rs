@@ -99,11 +99,15 @@ impl Package {
 }
 
 pub(crate) fn available(path: &Path) -> Option<u64> {
+    capacity(path).map(|(free, _)| free)
+}
+
+pub(crate) fn capacity(path: &Path) -> Option<(u64, u64)> {
     let parent = path.ancestors().find(|p| p.is_dir())?;
     let wide: Vec<_> = parent.as_os_str().encode_wide().chain([0]).collect();
-    let mut bytes = 0;
-    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut bytes, null_mut(), null_mut()) } != 0)
-        .then_some(bytes)
+    let (mut free, mut total) = (0, 0);
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, null_mut()) } != 0)
+        .then_some((free, total))
 }
 
 fn unlocked(file: &Path) -> bool {
