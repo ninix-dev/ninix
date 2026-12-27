@@ -176,7 +176,7 @@ impl Game {
     }
 }
 
-const AUDIO: [(&str, &str, &str); 4] = [
+pub(super) const AUDIO: [(&str, &str, &str); 4] = [
     ("zh-cn", "Chinese", "Chinese"),
     ("en-us", "English(US)", "English"),
     ("ja-jp", "Japanese", "Japanese"),
@@ -202,7 +202,7 @@ pub struct Selection {
     exclude: HashSet<String>,
     pub skip: HashSet<String>,
 }
-fn configured(root: &Path, cfg: &Value, key: &str) -> Result<Option<PathBuf>> {
+pub(super) fn configured(root: &Path, cfg: &Value, key: &str) -> Result<Option<PathBuf>> {
     cfg[key]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -221,6 +221,27 @@ pub fn json_lines(path: &Path, mut handle: impl FnMut(Value) -> Result<()>) -> R
 }
 
 impl Selection {
+    /// 只取选中语言新增的清单。按官方分类区分语音与本体，沿用场景和资源黑名单。
+    pub fn voices<'a>(&mut self, branch: &Value, build: &'a Value) -> Result<[Vec<&'a Value>; 4]> {
+        let installed = self.audio;
+        self.audio = 0;
+        let base = self.manifests(branch, build)?;
+        ensure!(!base.is_empty(), "缺少本体清单，无法确认语音归属");
+        let mut result: [Vec<&Value>; 4] = Default::default();
+        let mut ids = HashSet::new();
+        for (i, group) in result.iter_mut().enumerate() {
+            self.audio = 1 << i;
+            for m in self.manifests(branch, build)? {
+                if !base.contains(&m) {
+                    ensure!(ids.insert(text(m, "category_id")?), "语音包分类冲突");
+                    group.push(m);
+                }
+            }
+        }
+        self.audio = installed;
+        Ok(result)
+    }
+
     pub fn read(root: &Path, cfg: &Value, r: &Request) -> Result<Self> {
         let mut sel = Self {
             audio: if r.fresh { r.audio } else { 0 },

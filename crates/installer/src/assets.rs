@@ -1,5 +1,6 @@
 //! 分块安装、预下载、差量更新和最终校验。只有完整校验的文件可以覆盖原文件。
 use super::*;
+pub(crate) mod voice;
 use api::{Game, Selection};
 use sophon::{self, Chunk, Diff, Entry, Manifest, Patches, Server};
 use std::{
@@ -34,7 +35,11 @@ fn catalog(
     build: &Value,
 ) -> Result<Vec<Target>> {
     let list = sel.manifests(game.branch(pre), build)?;
-    let groups = sophon::load::<Manifest>(run, &list, "chunk_download")?;
+    group_files(run, sel, &list)
+}
+
+fn group_files(run: &Run, sel: &Selection, list: &[&Value]) -> Result<Vec<Target>> {
+    let groups = sophon::load::<Manifest>(run, list, "chunk_download")?;
     let mut result = Vec::new();
     let mut seen = HashMap::new();
     for (server, group) in groups {
@@ -349,7 +354,7 @@ fn part(
     host.read(run, &c.id, c.compressed, c.size, &c.md5)
 }
 
-fn transfer(root: &Path, item: &Target, index: &Index, run: &Run) -> Result<()> {
+fn transfer(root: &Path, item: &Target, index: &Index, run: &Run, new_only: bool) -> Result<()> {
     let f = &item.file;
     let dest = disk::child(root, &f.name)?;
     let partial = root.join(".ninix-parts");
@@ -374,7 +379,15 @@ fn transfer(root: &Path, item: &Target, index: &Index, run: &Run) -> Result<()> 
         }
     }
     disk::verify(&mut temp, f.size, &f.md5, run).with_context(|| format!("校验失败 {}", f.name))?;
-    disk::publish(temp, &dest, run)?;
+    if new_only {
+        run.check()?;
+        disk::child(root, &f.name)?;
+        temp.persist_noclobber(&dest)
+            .map_err(|e| e.error)
+            .context("语音目标已存在或无法写入")?;
+    } else {
+        disk::publish(temp, &dest, run)?;
+    }
     disk::remove(&partial)
 }
 
@@ -488,7 +501,7 @@ pub fn install(
         if local.is_empty() && disk::matches(&disk::child(root, &f.name)?, f.size, &f.md5, run)? {
             return run.advance(f.chunks.iter().map(|c| c.compressed).sum());
         }
-        transfer(root, item, &index, run)
+        transfer(root, item, &index, run, false)
     })?;
     run.step("Cleaning", 0)?;
     for d in obsolete {

@@ -150,6 +150,9 @@ def main():
     # 旧备份没有区服记录。迁移时也要保留后续新增的识别缓存。
     channels = storage.data(root) / 'game-channels.json'
     channels.write_bytes(b'{}')
+    journal = storage.data(root) / 'migrations' / 'fixture.jsonl'
+    journal.parent.mkdir(exist_ok=True)
+    journal.write_bytes(b'{"source":"fixture"}\n')
     target = root / '新位置'
     target.mkdir()
     with session(root) as (proc, hwnd):
@@ -162,6 +165,7 @@ def main():
         assert str(target) in (root / 'config.ini').read_text(encoding='utf-8')
         assert storage.read(root) == storage.read(target)
         assert (storage.data(target) / channels.name).read_bytes() == channels.read_bytes()
+        assert (storage.data(target) / 'migrations' / journal.name).read_bytes() == journal.read_bytes()
         assert not (storage.data(target) / 'library.json').exists()
         assert legacy.read_bytes() == b'legacy fixture'
     print('Portable profile checks passed')

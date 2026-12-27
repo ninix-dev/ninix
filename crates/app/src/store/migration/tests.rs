@@ -233,6 +233,105 @@ fn keeps_late_source_files_after_successful_commit() -> Result<()> {
 }
 
 #[test]
+fn interrupted_copy_resumes_or_discards_only_verified_prefixes() -> Result<()> {
+    use std::process::Command;
+    const CHILD: &str = "NINIX_TEST_INTERRUPT_MIGRATION";
+    if let Some(base) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(base);
+        let target = Target {
+            exe: executable(&root.join("星铁 甲/StarRail.exe"))?,
+            profile: root.join("data"),
+            others: vec![],
+        };
+        let albums = albums(&target)?;
+        let cancel = AtomicBool::new(false);
+        let preview = target.storage(&albums, &cancel)?;
+        let dest = target.choose(&root.join("新位置"))?;
+        target.prepare_move(&preview.plan, &dest, &albums, &cancel, |p| {
+            if p.copied >= 1024 * 1024 {
+                std::process::exit(88)
+            }
+        })?;
+        panic!("没有在文件中途停止");
+    }
+    for mode in ["继续", "清理", "替换", "修改", "改写标记", "外来文件"] {
+        let (tmp, target, parent) = fixture()?;
+        let file = "large.bin";
+        let bytes = vec![9; 2 * 1024 * 1024 + 23];
+        fs::write(target.root()?.join(file), &bytes)?;
+        let status = Command::new(std::env::current_exe()?)
+            .arg("interrupted_copy_resumes_or_discards_only_verified_prefixes")
+            .env(CHILD, tmp.path())
+            .status()?;
+        assert_eq!(status.code(), Some(88));
+        let cancel = AtomicBool::new(false);
+        let albums = albums(&target)?;
+        let preview = target.storage(&albums, &cancel)?;
+        let dest = preview.pending?.context("未找到恢复记录")?;
+        assert!(dest.resume && dest.reusable >= 1024 * 1024);
+        assert_eq!(dest.root, parent.join("星铁 甲"));
+        let part = dest.root.join(file);
+        assert_eq!(part.metadata()?.len(), 1024 * 1024);
+        match mode {
+            "继续" => {
+                let stop = AtomicBool::new(false);
+                assert!(
+                    target
+                        .prepare_move(&preview.plan, &dest, &albums, &stop, |p| {
+                            if p.copied >= 1024 * 1024 {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                        })
+                        .is_err()
+                );
+                assert!(target.pending()?.is_some() && target.exe.is_file());
+                assert_eq!(part.metadata()?.len(), 1024 * 1024);
+                let mut ready =
+                    target.prepare_move(&preview.plan, &dest, &albums, &cancel, |_| {})?;
+                ready.commit();
+                assert!(ready.finish());
+                assert_eq!(fs::read(part)?, bytes);
+                assert!(!target.exe.exists());
+            }
+            "清理" => {
+                target.discard_move(&preview.plan, &dest, &albums, &cancel)?;
+                assert!(!dest.root.exists());
+                assert_eq!(fs::read(target.root()?.join(file))?, bytes);
+            }
+            _ => {
+                let changed = match mode {
+                    "替换" => {
+                        fs::rename(&part, tmp.path().join("原副本"))?;
+                        fs::write(&part, &bytes[..1024])?;
+                        part.clone()
+                    }
+                    "改写标记" => dest.root.join(install_state::INSTALL),
+                    "外来文件" => dest.root.join("玩家截图.png"),
+                    _ => part.clone(),
+                };
+                if mode != "替换" {
+                    fs::write(&changed, b"changed")?;
+                }
+                assert!(
+                    target
+                        .discard_move(&preview.plan, &dest, &albums, &cancel)
+                        .is_err()
+                );
+                assert!(
+                    target
+                        .prepare_move(&preview.plan, &dest, &albums, &cancel, |_| {})
+                        .is_err()
+                );
+                target.forget_migration()?;
+                assert!(part.is_file() && target.exe.is_file() && changed.is_file());
+            }
+        }
+        assert!(target.pending()?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn handles_wuwa_client_and_wrapper_as_one_game() -> Result<()> {
     let (tmp, mut target, parent) = fixture()?;
     let root = tmp.path().join("Wuthering Waves Game");

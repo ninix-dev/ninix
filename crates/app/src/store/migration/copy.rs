@@ -1,12 +1,10 @@
+use super::journal::Journal;
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs::FileTimes,
     io::{Read, Seek, Write},
-    os::windows::{
-        fs::{FileTimesExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    os::windows::fs::{FileTimesExt, OpenOptionsExt},
 };
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 
@@ -58,6 +56,8 @@ pub(crate) struct Prepared {
     original: Tree,
     copy: Tree,
     committed: bool,
+    journal: Option<Journal>,
+    resuming: bool,
 }
 
 impl Prepared {
@@ -67,41 +67,31 @@ impl Prepared {
     }
 
     pub fn finish(mut self) -> bool {
-        if self.committed {
+        let complete = if self.committed {
             self.original.clean()
         } else {
             self.copy.clean()
+        };
+        if let Some(log) = self.journal.take() {
+            log.remove();
         }
+        complete
     }
 }
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        if !self.committed {
+        if !self.committed && !self.resuming {
             self.copy.clean();
+            if let Some(log) = self.journal.take() {
+                log.remove();
+            }
         }
     }
 }
 
-fn check_stream(file: &File) -> Result<()> {
-    // 普通读写只会复制默认数据流。遇到附加数据流时保留原文件，避免静默丢失。
-    let mut info = [0u64; 128];
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileStreamInfo,
-            info.as_mut_ptr().cast(),
-            size_of_val(&info) as u32,
-        )
-    };
-    ensure!(
-        ok != 0 && info[0] as u32 == 0,
-        "文件有附加数据流或无法核对，请手动移动后重新定位"
-    );
-    Ok(())
-}
-
 struct Copier<'a, F> {
+    discard: bool,
     cancel: &'a AtomicBool,
     report: F,
     progress: Progress,
@@ -155,10 +145,15 @@ impl<F: FnMut(Progress)> Copier<'_, F> {
             .set_modified(meta.modified()?)
             .set_created(meta.created()?);
         ensure!(Stamp::read(meta)? == *stamp, "文件已变化，请重新确认");
-        check_stream(&input)?;
+        game_files::check_stream(&input)?;
+        let rel = to.strip_prefix(&prepared.copy.dirs[0].0)?;
+        let existing = prepared.resuming && to.try_exists()?;
+        if self.discard && !existing {
+            return Ok(());
+        }
         let output = File::options()
             .write(true)
-            .create_new(true)
+            .create_new(!existing)
             .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
             .share_mode(share)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
@@ -166,10 +161,43 @@ impl<F: FnMut(Progress)> Copier<'_, F> {
             .context("无法新建目标文件")?;
         prepared.copy.files.push(output);
         let output = prepared.copy.files.last_mut().unwrap();
+        let journal = prepared.journal.as_mut().unwrap();
+        if existing {
+            journal.check(rel, output)?;
+            let meta = output.metadata()?;
+            let mut remaining = Stamp::read(meta)?.size;
+            ensure!(remaining <= stamp.size, "副本大小超过原文件");
+            game_files::check_stream(output)?;
+            let mut buf = vec![0u8; self.buf.len().min(remaining as usize)];
+            while remaining > 0 {
+                check_cancel(self.cancel)?;
+                let n = buf.len().min(remaining as usize);
+                input.read_exact(&mut self.buf[..n])?;
+                output.read_exact(&mut buf[..n])?;
+                ensure!(
+                    buf[..n] == self.buf[..n],
+                    "已有副本和原文件内容不符，已保留两份文件"
+                );
+                remaining -= n as u64;
+                self.progress.copied += n as u64;
+                self.progress.verified += n as u64;
+                (self.report)(self.progress);
+            }
+            if self.discard || input.stream_position()? == stamp.size {
+                if !self.discard {
+                    output.set_times(times)?;
+                }
+                prepared.original.files.push(input);
+                return Ok(());
+            }
+        } else {
+            journal.record(rel, output)?;
+        }
+        let offset = input.stream_position()?;
         let expected = self.stream(&mut input, Some(output))?;
         output.sync_all()?;
         ensure!(output.metadata()?.len() == stamp.size, "复制长度不一致");
-        output.rewind()?;
+        output.seek(std::io::SeekFrom::Start(offset))?;
         ensure!(
             self.stream(output, None)? == expected,
             "文件 SHA-256 校验失败"
@@ -189,16 +217,45 @@ impl Target {
         cancel: &AtomicBool,
         report: impl FnMut(Progress),
     ) -> Result<Prepared> {
+        self.prepare(approved, dest, albums, cancel, report, false)
+    }
+
+    pub(crate) fn discard_move(
+        &self,
+        approved: &Plan,
+        dest: &Destination,
+        albums: &HashSet<PathBuf>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        ensure!(dest.resume, "没有可清理的迁移副本");
+        let prepared = self.prepare(approved, dest, albums, cancel, |_| {}, true)?;
+        ensure!(prepared.finish(), "有文件未能清理，请手动核对目标目录");
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        approved: &Plan,
+        dest: &Destination,
+        albums: &HashSet<PathBuf>,
+        cancel: &AtomicBool,
+        report: impl FnMut(Progress),
+        discard: bool,
+    ) -> Result<Prepared> {
         check_cancel(cancel)?;
         let root = self.root()?;
         let mut pins = self.pin_paths()?;
         self.check_idle()?;
-        let (next, dest_pins) = self.destination(dest.root.parent().context("无效的迁移位置")?)?;
+        let (next, dest_pins) =
+            self.destination(dest.root.parent().context("无效的迁移位置")?, dest.resume)?;
         ensure!(
             next.exe == dest.exe && next.root == dest.root,
             "迁移位置已发生变化"
         );
-        ensure!(next.free >= approved.usage.total(), "目标磁盘剩余空间不足");
+        ensure!(
+            discard || next.free >= approved.usage.total().saturating_sub(next.reusable),
+            "目标磁盘剩余空间不足"
+        );
         let lock = installation::lock(root)?;
         ensure!(
             Plan::scan(root, albums, cancel)? == *approved,
@@ -226,24 +283,51 @@ impl Target {
                 ..Tree::default()
             },
             committed: false,
+            resuming: dest.resume,
+            journal: None,
         };
-        prepared.copy.add_dir(dest.root.clone(), true)?;
+        prepared.copy.add_dir(dest.root.clone(), !dest.resume)?;
         prepared.copy.lock = Some(installation::lock(&dest.root)?);
         // 意外退出会释放占用锁，但未复制完的副本仍须阻止启动。
         prepared.copy.marker = Some(
             File::options()
-                .create_new(true)
+                .create_new(!dest.resume)
                 .write(true)
-                .access_mode(GENERIC_WRITE | DELETE)
+                .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
                 .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(dest.root.join(install_state::INSTALL))?,
+        );
+        prepared.journal = Some(Journal::open(
+            self,
+            dest,
+            prepared.copy.marker.as_ref().unwrap(),
+        )?);
+        let journal = prepared.journal.as_mut().unwrap();
+        let mut prior = Plan::scan(&dest.root, &HashSet::new(), cancel)?;
+        prior.files.remove(Path::new(install_state::INSTALL));
+        ensure!(
+            prior.dirs.is_subset(&approved.dirs)
+                && prior.files.keys().all(|p| approved.files.contains_key(p)),
+            "目标目录含有其他文件，已停止操作"
         );
         for rel in &approved.dirs {
             check_cancel(cancel)?;
             prepared.original.add_dir(root.join(rel), false)?;
-            prepared.copy.add_dir(dest.root.join(rel), true)?;
+            let existing = prior.dirs.contains(rel);
+            if discard && !existing {
+                continue;
+            }
+            prepared.copy.add_dir(dest.root.join(rel), !existing)?;
+            let dir = &prepared.copy.dirs.last().unwrap().1;
+            if existing {
+                journal.check(rel, dir)?
+            } else {
+                journal.record(rel, dir)?
+            }
         }
         let mut copier = Copier {
+            discard,
             cancel,
             report,
             progress: Progress::default(),
@@ -264,6 +348,10 @@ impl Target {
             Plan::scan(root, albums, cancel)? == *approved,
             "原目录有新文件或内容已变化，请重新确认"
         );
+        if discard {
+            check_cancel(cancel)?;
+            return Ok(prepared);
+        }
         let mut copied = Plan::scan(&dest.root, &HashSet::new(), cancel)?;
         copied.files.remove(Path::new(install_state::INSTALL));
         ensure!(

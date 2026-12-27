@@ -141,6 +141,48 @@ impl Migration {
         match &self.stage {
             Stage::Scanning => card = card.child(subtitle("正在统计安装目录中的文件…")),
             Stage::Checking => card = card.child(subtitle("正在核对目标目录和磁盘空间…")),
+            Stage::Ready if self.recovering() => {
+                let preview = self.preview.as_ref().unwrap();
+                footer = footer
+                    .child(button(cx, event(Forget), "", "忽略记录", false))
+                    .child(space());
+                if let Some(reason) = &preview.blocked {
+                    error = Some(reason.clone());
+                } else if let Err(e) = &preview.pending {
+                    error = Some(format!("上次迁移未完成，无法核对副本。{e:#}"));
+                } else if let Some(dest) = &self.dest {
+                    card = card.child(subtitle(&format!("上次迁移未完成。目标已有 {}，继续时会重新核对这些文件，保留已通过校验的部分。",size(dest.reusable))));
+                    footer = footer.child(button(cx, event(Discard), "", "清理副本", false));
+                    if dest.free >= preview.plan.usage.total().saturating_sub(dest.reusable) {
+                        footer = footer.child(button(cx, event(Start), "", "继续迁移", true));
+                    } else {
+                        error = Some("目标磁盘空间不足".to_owned());
+                    }
+                }
+            }
+            Stage::Cleanup(forget) => {
+                card = card.child(subtitle(if *forget {
+                    "仅删除恢复记录，两处文件都会保留。之后需要手动整理目标目录。"
+                } else {
+                    "仅删除本次迁移创建且与原件核对一致的副本。原安装会保留。"
+                }));
+                footer = footer.child(button(
+                    cx,
+                    event(ConfirmCleanup),
+                    "",
+                    if *forget {
+                        "确认忽略"
+                    } else {
+                        "确认清理"
+                    },
+                    true,
+                ));
+                close = Some("取消");
+            }
+            Stage::Cleaning => {
+                card = card.child(subtitle("正在核对迁移记录并清理，请勿关闭 Ninix…"));
+                close = None;
+            }
             Stage::Ready => {
                 let preview = self.preview.as_ref().unwrap();
                 if let Some(reason) = &preview.blocked {
@@ -174,6 +216,12 @@ impl Migration {
                         error = Some(e.clone());
                     } else {
                         card = card.child(subtitle("选择、拖入或粘贴目标父目录，Ninix 会在其中新建同名文件夹。语音按可识别的语言目录估算，外部相册不计入。"));
+                    }
+                    if self.dest.is_none()
+                        && crate::catalog::Product::from_exe(&self.exe)
+                            .is_some_and(|p| p.manages_voice())
+                    {
+                        footer = footer.child(button(cx, event(Voices), "", "语音包管理", false));
                     }
                 }
             }

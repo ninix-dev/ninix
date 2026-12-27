@@ -23,6 +23,7 @@ pub(crate) enum Event {
     Close,
     Manage(usize),
     Plugins(usize),
+    Voices(usize),
     Repair(usize),
     DefaultFolder,
     Folder(folders::Browse),
@@ -264,7 +265,9 @@ impl Transfer {
             return "已暂停";
         }
         if !self.pending() {
-            return if self.job.op == Op::PluginInfo {
+            return if self.job.op == Op::VoiceInfo {
+                "正在检查语音包和本地占用…"
+            } else if self.job.op == Op::PluginInfo {
                 "正在检查游戏插件…"
             } else {
                 "检查版本和资源…"
@@ -281,6 +284,7 @@ impl Transfer {
             Some("Verifying") => "校验文件",
             Some("Patching") => "合并补丁",
             Some("Decompressing") => "解压中",
+            Some("Cleaning") if self.job.op == Op::VoiceRemove => "卸载语音包",
             Some("Cleaning") => "清理分块",
             _ => "准备资源…",
         }
@@ -424,14 +428,22 @@ impl Ninix {
                 d.focus = Some(cx.focus_handle());
                 return Ok(());
             }
-            Event::Install | Event::Manage(_) | Event::Repair(_) | Event::Plugins(_) => {
+            Event::Install
+            | Event::Manage(_)
+            | Event::Repair(_)
+            | Event::Plugins(_)
+            | Event::Voices(_) => {
                 let job = match e {
-                    Event::Manage(i) | Event::Repair(i) | Event::Plugins(i) => {
+                    Event::Manage(i) | Event::Repair(i) | Event::Plugins(i) | Event::Voices(i) => {
                         let game = self.lib.data.games.get(i).context("找不到游戏")?;
                         let product = game.product().context("该游戏仅支持本地启动")?;
                         let mut job = Job::installed(&game.path)?;
                         ensure!(product == job.game, "游戏与配置不匹配");
-                        if matches!(e, Event::Plugins(_)) {
+                        if matches!(e, Event::Voices(_)) {
+                            ensure!(product.manages_voice(), "此游戏不支持语音包管理");
+                            job.op = Op::VoiceInfo;
+                            job.audio = 0;
+                        } else if matches!(e, Event::Plugins(_)) {
                             job.op = Op::PluginInfo;
                             job.audio = 0;
                         } else if matches!(e, Event::Repair(_)) {
@@ -532,6 +544,15 @@ impl Ninix {
                     self.start_download(Op::Info, None, cx)?;
                 }
             }
+            Event::Audio(bit) if d.job.op == Op::VoiceInfo => {
+                ensure!(
+                    d.info
+                        .as_ref()
+                        .is_some_and(|info| info.voices.iter().any(|v| v.bit == bit)),
+                    "未找到该语言的资源"
+                );
+                d.job.audio = bit;
+            }
             Event::Audio(bit) if d.job.op == Op::RepairInfo => {
                 ensure!(
                     matches!(bit, 1 | 2 | 4 | 8) && d.job.game.separate_audio(),
@@ -568,6 +589,26 @@ impl Ninix {
                     .any(|t| Some(t.id) != resume && t.conflicts(&job)),
                 "安装目录或游戏已有任务，请在下载任务中继续"
             );
+            if matches!(op, Op::VoiceAdd | Op::VoiceRemove) {
+                let game = self
+                    .lib
+                    .data
+                    .games
+                    .iter()
+                    .find(|g| job.matches(&g.path) && g.product() == Some(job.game))
+                    .context("游戏安装已变化")?;
+                ensure!(
+                    job.game.manages_voice() && matches!(job.audio, 1 | 2 | 4 | 8),
+                    "请选择一种语音"
+                );
+                if op == Op::VoiceRemove {
+                    let options = crate::launch_options::Options::load(&self.lib.dir, &game.path)?;
+                    ensure!(
+                        !options.voice.is_some_and(|i| job.audio == 1 << i),
+                        "请先在「画面与语音」切换启动时指定的语音"
+                    );
+                }
+            }
             for (i, game) in self.lib.data.games.iter().enumerate() {
                 if job.matches(&game.path) {
                     ensure!(
@@ -578,7 +619,19 @@ impl Ninix {
             }
             if resume.is_none() {
                 let info = source.info.as_ref().context("请先检查版本")?;
-                job.target = if op == Op::Plugin {
+                job.target = if matches!(op, Op::VoiceAdd | Op::VoiceRemove) {
+                    ensure!(
+                        job.op == Op::VoiceInfo
+                            && info.voices.iter().any(|v| v.bit == job.audio)
+                            && (info.audio & job.audio != 0) == (op == Op::VoiceRemove),
+                        "请重新检查语音包"
+                    );
+                    ensure!(
+                        op != Op::VoiceRemove || info.audio != job.audio,
+                        "请至少保留一种语音"
+                    );
+                    &info.voice_target
+                } else if op == Op::Plugin {
                     ensure!(
                         job.op == Op::PluginInfo && !info.plugins.is_empty(),
                         "请先检查插件"
@@ -656,7 +709,9 @@ impl Ninix {
         match reply {
             Reply::Info(info) => {
                 if d.draft.id == id {
-                    if job.op == Op::RepairInfo {
+                    if job.op == Op::VoiceInfo {
+                        d.draft.job.audio = 0;
+                    } else if job.op == Op::RepairInfo {
                         d.draft.job.audio = info.audio;
                     } else if job.op == Op::PluginInfo {
                         d.preloads.record_plugin(&job, info.plugin_update);
@@ -801,15 +856,16 @@ impl Ninix {
         let d = d.detail.and_then(|id| d.task(id)).unwrap_or(&d.draft);
         let job = &d.job;
         let locked = d.busy() || d.pending();
-        let heading = if d.pending() || matches!(job.op, Op::RepairInfo | Op::PluginInfo) {
-            job.op.title()
-        } else if job.fresh {
-            "安装游戏"
-        } else if job.game == Product::WUWA {
-            "检查更新"
-        } else {
-            "更新与预下载"
-        };
+        let heading =
+            if d.pending() || matches!(job.op, Op::RepairInfo | Op::PluginInfo | Op::VoiceInfo) {
+                job.op.title()
+            } else if job.fresh {
+                "安装游戏"
+            } else if job.game == Product::WUWA {
+                "检查更新"
+            } else {
+                "更新与预下载"
+            };
         let top = row()
             .gap(px(12.))
             .child(self.game_icon(job.game.title(), 34.))
@@ -929,6 +985,104 @@ impl Ninix {
 }
 
 impl Transfer {
+    fn voice_options(&self, info: &Info, cx: &Cx) -> Div {
+        use super::game_settings::size;
+        use crate::download::voice_name;
+        let mut body = col().gap(px(10.)).child(
+            row()
+                .child(strong("选择语言", 15., colors().text))
+                .child(space())
+                .child(subtitle(&format!(
+                    "正式版 {}    磁盘可用 {}",
+                    info.local,
+                    size(info.free)
+                ))),
+        );
+        for voice in &info.voices {
+            let installed = info.audio & voice.bit != 0;
+            let label = if installed {
+                format!("已安装    本地占用 {}", size(voice.local))
+            } else {
+                format!(
+                    "下载 {}    安装后约 {}",
+                    size(voice.bytes),
+                    size(voice.disk)
+                )
+            };
+            let active = self.job.audio == voice.bit;
+            body = body.child(
+                press(cx, action(Event::Audio(voice.bit)))
+                    .w_full()
+                    .h(px(40.))
+                    .px(px(12.))
+                    .rounded(px(9.))
+                    .gap(px(10.))
+                    .bg(rgba(tint(
+                        colors().primary,
+                        if active { 0x38 } else { 0x0c },
+                    )))
+                    .hover(|s| s.bg(rgba(tint(colors().primary, 0x28))))
+                    .child(strong(voice_name(voice.bit), 15., colors().text))
+                    .child(space())
+                    .child(text(
+                        label,
+                        13.,
+                        if installed {
+                            colors().success
+                        } else {
+                            colors().subtle_text()
+                        },
+                    ))
+                    .child(icon("check", 16., colors().primary).opacity(if active {
+                        1.
+                    } else {
+                        0.
+                    })),
+            );
+        }
+        let mut line = row().gap(px(8.)).pt(px(4.));
+        if let Some(v) = info.voices.iter().find(|v| v.bit == self.job.audio) {
+            let label = voice_name(v.bit);
+            if info.audio & v.bit != 0 {
+                if info.audio == v.bit {
+                    line = line.child(subtitle("请至少保留一种语音。可先安装其他语言。"));
+                } else {
+                    line = line
+                        .child(subtitle("请先切换游戏内语音。只移除校验通过的独有资源。"))
+                        .child(space())
+                        .child(
+                            button(
+                                cx,
+                                action(Event::Run(Op::VoiceRemove)),
+                                "trash",
+                                &format!("确认卸载{label}"),
+                                false,
+                            )
+                            .bg(rgba(tint(colors().error, 0x30))),
+                        );
+                }
+            } else if info.free < v.disk.saturating_add(256 << 20) {
+                line = line.child(text("磁盘可用空间不足", 14., colors().error));
+            } else {
+                line = line
+                    .child(subtitle("仅安装所选语言，安装后可在游戏内切换。"))
+                    .child(space())
+                    .child(button(
+                        cx,
+                        action(Event::Run(Op::VoiceAdd)),
+                        "download",
+                        &format!("安装{label}"),
+                        true,
+                    ));
+            }
+        } else {
+            line = line.child(subtitle(
+                "选择一种语言进行安装或卸载。其他语言和游戏本体的共享文件会保留。",
+            ));
+        }
+        body.child(line)
+    }
+
     fn status(&self, cx: &Cx) -> Div {
         use super::game_settings::size;
         let run = |op: Op| button(cx, action(Event::Run(op)), "download", op.title(), true);
@@ -967,7 +1121,7 @@ impl Transfer {
             if !self.busy() {
                 line = line
                     .child(subtitle(match self.job.op {
-                        Op::Update | Op::Repair => "移除后可能仍需更新或修复",
+                        Op::Update | Op::Repair | Op::VoiceRemove => "移除后可能仍需更新或修复",
                         _ => "移除任务会保留已下载的文件",
                     }))
                     .child(button(
@@ -998,6 +1152,9 @@ impl Transfer {
                 ));
             }
         } else if let Some(info) = &self.info {
+            if self.job.op == Op::VoiceInfo {
+                return self.voice_options(info, cx);
+            }
             if self.job.op == Op::PluginInfo {
                 if info.plugins.is_empty() {
                     return body.child(strong("游戏插件已是最新", 15., colors().success));

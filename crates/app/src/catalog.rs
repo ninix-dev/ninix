@@ -64,6 +64,13 @@ impl Product {
         matches!(self, Self::Hoyo(id) if id != LauncherGame::Honkai3)
     }
 
+    pub fn manages_voice(self) -> bool {
+        matches!(
+            self,
+            Self::Hoyo(LauncherGame::Genshin | LauncherGame::StarRail | LauncherGame::Zenless)
+        )
+    }
+
     pub fn records(self) -> Option<GameId> {
         match self {
             Self::Hoyo(id) => GameId::from_key(id.key()),

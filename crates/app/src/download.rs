@@ -24,6 +24,9 @@ pub(crate) enum Op {
     Info,
     PluginInfo,
     Plugin,
+    VoiceInfo,
+    VoiceAdd,
+    VoiceRemove,
     RepairInfo,
     Repair,
     Install,
@@ -34,7 +37,10 @@ pub(crate) enum Op {
 
 impl Op {
     pub fn query(self) -> bool {
-        matches!(self, Self::Info | Self::RepairInfo | Self::PluginInfo)
+        matches!(
+            self,
+            Self::Info | Self::RepairInfo | Self::PluginInfo | Self::VoiceInfo
+        )
     }
 
     pub fn title(self) -> &'static str {
@@ -42,6 +48,9 @@ impl Op {
             Self::Info => "检查版本",
             Self::PluginInfo => "检查插件",
             Self::Plugin => "更新插件",
+            Self::VoiceInfo => "语音包管理",
+            Self::VoiceAdd => "安装语音包",
+            Self::VoiceRemove => "卸载语音包",
             Self::RepairInfo | Self::Repair => "修复游戏",
             Self::Install => "下载安装",
             Self::Update => "更新游戏",
@@ -78,7 +87,9 @@ impl Default for Job {
 
 impl Job {
     pub fn target_label(&self) -> &str {
-        if self.op == Op::Plugin {
+        if matches!(self.op, Op::VoiceAdd | Op::VoiceRemove) {
+            voice_name(self.audio)
+        } else if self.op == Op::Plugin {
             self.target.split_once('@').map_or("游戏插件", |(v, _)| v)
         } else {
             &self.target
@@ -249,7 +260,29 @@ pub(crate) struct Plugin {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct Voice {
+    pub bit: u8,
+    pub bytes: u64,
+    pub disk: u64,
+    pub local: u64,
+}
+
+pub(crate) fn voice_name(bit: u8) -> &'static str {
+    match bit {
+        1 => "中文",
+        2 => "英语",
+        4 => "日语",
+        8 => "韩语",
+        _ => "未知语言",
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct Info {
+    #[serde(default)]
+    pub voices: Vec<Voice>,
+    #[serde(default)]
+    pub voice_target: String,
     #[serde(default)]
     pub plugin_update: bool,
     #[serde(default)]

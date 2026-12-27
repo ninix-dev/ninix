@@ -226,7 +226,7 @@ pub fn migrate(db: &Database, dir: &Path, target: &Path, locations: &Locations) 
             copy_file(&from, &staged.join(name))?;
         }
     }
-    for name in ["credentials", "backups"] {
+    for name in ["credentials", "backups", "migrations"] {
         let from = dir.join(name);
         if !from.try_exists()? {
             continue;

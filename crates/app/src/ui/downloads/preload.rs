@@ -409,6 +409,8 @@ mod tests {
             hot_check_failed: false,
             plugin_target: String::new(),
             plugins: Vec::new(),
+            voices: Vec::new(),
+            voice_target: String::new(),
             pre: "4.0.0".into(),
             cached: false,
             resume: false,

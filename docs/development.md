@@ -18,6 +18,7 @@ ninix-dev/
    ├─ crates/
    │  ├─ build.rs、ninix.rc        主程序和安装器共用的 Windows 版本资源
    │  ├─ install_state.rs          两端共用的安装目录标记
+   │  ├─ game_files.rs             两端共用的目录固定、数据流检查与按句柄删除
    │  ├─ app/src/
    │  │  ├─ main.rs               启动、本地目录锁、窗口和页面生命周期
    │  │  ├─ catalog.rs            跨厂商产品标识、能力判断与 SDK 路由
@@ -51,7 +52,6 @@ ninix-dev/
    │  │  ├─ store/migration.rs    安装目录统计、迁移预览与目标位置检查
    │  │  ├─ store/migration/      文件复制、校验与清理
    │  │  ├─ store/uninstall.rs    本地卸载清单、路径保护和删除
-   │  │  ├─ game_files.rs         固定目录和按句柄删除已核对的文件
    │  │  ├─ ui/library/           游戏库路径选择、存储管理、移除和卸载确认
    │  │  ├─ ui/discovery/         本机游戏选择器视图
    │  │  ├─ ui/home/              公告与轮播
@@ -122,7 +122,11 @@ flowchart LR
 
 安装器在游戏目录持有临时锁 `.ninix-lock`。新安装用 `.ninix-install` 记录续传信息。已有安装在正式更新或修复时，先在 `.ninix-update` 中写入目标版本，再合并补丁或校验文件。文件替换、附加包处理和版本配置写入全部成功后才清除标记。预下载和独立插件任务不改变这些标记。启动线程在申请登录票据前和启动前核对目录状态，移除任务、切换数据目录或重启都不会解除保护。
 
-迁移由 `ui/library/migration.rs` 管理。后台按 `catalog::install_root` 统计安装内的文件，确认后复查任务、目录快照和目标磁盘空间。`store/migration/copy.rs` 取得安装锁，独占新建目标，逐文件复制并回读校验 SHA-256。保留两端的文件句柄，回到界面线程核对弹窗与路径后复用重新定位事务。提交前取消或失败只清理副本，提交后只清理已核对的原件和空目录，清理失败保留新路径。迁移不会修改其他启动器的安装记录。
+迁移由 `ui/library/migration.rs` 管理。后台按 `catalog::install_root` 统计安装内的文件，确认后复查任务、目录快照和目标磁盘空间。`store/migration/copy.rs` 取得安装锁，独占新建目标，逐文件复制并回读校验 SHA-256。保留两端的文件句柄，回到界面线程核对弹窗与路径后复用重新定位事务。首次迁移在提交前取消或失败只清理副本，提交后只清理已核对的原件和空目录，清理失败保留新路径。
+
+`store/migration/journal.rs` 在 `data/migrations` 按原主程序路径保存迁移记录。重启后进入存储管理，按卷和文件标识核对安装根目录、未完成标记和副本。恢复与清理共用相同检查，按原目录枚举文件并比对已有前缀。恢复中途取消保留记录，遇到未登记或变化的内容停止。忽略记录不改动游戏文件。
+
+原神、星铁和绝区零的独立语音包使用 `voiceinfo` 查询、`voiceadd` 安装和 `voiceremove` 卸载。查询按官方语音清单统计本地文件大小。写操作的 `audio` 只选一位，`target` 绑定正式版本、原语音组合和清单摘要。`installer/src/assets/voice.rs` 复用安装锁、分块续传和进度协议。安装时补齐缺少的共享文件，卸载时保留其他清单共用的路径。卸载前锁定并核对所有待删文件，在首次删除前写入 `.ninix-update`，提交语音记录后解除保护。
 
 卸载由桌面端离线执行。`ui/library/removal.rs` 按主程序路径绑定确认框，预览和确认时都检查运行状态、重叠下载任务与相册配置。`store/uninstall.rs` 在确认后取得同一把安装锁，重新核对文件路径、大小和时间，固定各层目录并独占主程序。只清理已识别的顶层文件、对应的 `*_Data`、`chunk`、`ldiff` 和 `.ninix-parts`，跳过截图与自定义相册。先删资源，最后删主程序和配置。成功后才复用移除条目的逻辑。普通移除不会调用文件清理。
 
@@ -132,7 +136,7 @@ flowchart LR
 
 账号选择在 `ui/game_settings/options/form.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。游戏登录仍须校验主程序和渠道。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
 
-数据库版本 4 增加 `plugin` 操作，保留版本 3 的 `repair` 操作和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql`、`v2_downloads.sql` 和 `v3_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
+数据库版本 5 为下载任务增加 `voiceadd` 和 `voiceremove` 操作，保留版本 4 的 `plugin`、版本 3 的 `repair` 和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql` 至 `v4_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
 
 ### 桌面入口和程序更新
 
@@ -186,6 +190,7 @@ cargo build --workspace --release --locked
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
 | 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启，再从首页定位模拟的《鸣潮》并验证截图相册。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
+| 中断恢复与语音包 | `python scripts/storage_management_test.py` 使用临时迁移记录和模拟安装器检查忽略记录、清理副本、迁移续传、语音操作确认与暂停后重启续传。`cargo test --locked -p ninix-install tests::voice` 使用离线清单验证文件增减与保护 |
 | 存储管理和迁移 | `python scripts/migration_test.py` 检查分类占用、暂停任务、取消、联接点、迁移和重启，工作区和临时目录分属不同盘符时覆盖跨盘复制。系统选择器不兼容时加 `--mock-dialogs`。路径冲突、提交失败和《鸣潮》双入口用 `cargo test --locked -p ninix store::migration` |
 | 移除和卸载 | `python scripts/uninstall_test.py` 用两份同名模拟安装检查暂停任务拦截、取消、截图保护、卸载和仅移除。文件占用与目录校验用 `cargo test --locked -p ninix store::uninstall` |
 | 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时和托盘操作。在小窗口展开自定义分辨率与 HDR 亮度，检查关闭时丢弃草稿，不改真实游戏设置 |

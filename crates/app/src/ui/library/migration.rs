@@ -18,6 +18,10 @@ mod view;
 pub(crate) enum MigrationEvent {
     Open(usize),
     Pick,
+    Voices,
+    Discard,
+    Forget,
+    ConfirmCleanup,
     Start,
     Cancel,
 }
@@ -26,6 +30,8 @@ enum Stage {
     Scanning,
     Ready,
     Checking,
+    Cleanup(bool),
+    Cleaning,
     Copying(Progress),
     Finishing,
     Failed(String),
@@ -48,15 +54,23 @@ impl Migration {
         matches!(self.stage, Stage::Ready)
             && self.preview.as_ref().is_some_and(|p| p.blocked.is_none())
     }
+
+    fn recovering(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| !matches!(p.pending, Ok(None)))
+    }
 }
 
 impl Ninix {
     pub(crate) fn changing_installation(&self) -> bool {
         self.uninstalling()
-            || self
-                .migration
-                .as_ref()
-                .is_some_and(|d| matches!(d.stage, Stage::Copying(_) | Stage::Finishing))
+            || self.migration.as_ref().is_some_and(|d| {
+                matches!(
+                    d.stage,
+                    Stage::Copying(_) | Stage::Finishing | Stage::Cleaning
+                )
+            })
     }
 
     pub(crate) fn migration_event(&mut self, event: MigrationEvent, cx: &mut Cx) -> Result<()> {
@@ -98,6 +112,9 @@ impl Ninix {
                                 if let Some(e) = blocked {
                                     preview.blocked = Some(e.to_string());
                                 }
+                                if let Ok(Some(dest)) = &preview.pending {
+                                    d.dest = Some(Arc::new(dest.clone()));
+                                }
                                 d.preview = Some(Arc::new(preview));
                                 d.stage = Stage::Ready;
                             }
@@ -109,7 +126,11 @@ impl Ninix {
                 .detach();
             }
             MigrationEvent::Pick => {
-                let Some(d) = self.migration.as_ref().filter(|d| d.can_choose()) else {
+                let Some(d) = self
+                    .migration
+                    .as_ref()
+                    .filter(|d| d.can_choose() && !d.recovering())
+                else {
                     return Ok(());
                 };
                 let focus = d.focus.clone();
@@ -138,10 +159,34 @@ impl Ninix {
                 })
                 .detach();
             }
+            MigrationEvent::Voices => {
+                let Some(d) = self
+                    .migration
+                    .as_ref()
+                    .filter(|d| d.can_choose() && !d.recovering())
+                else {
+                    return Ok(());
+                };
+                ensure!(!self.media.offline(), "请先关闭离线模式，再检查官方语音包");
+                self.ensure_idle(&d.exe)?;
+                let i = self.lib.check_location(&d.exe, None)?;
+                self.download_event(downloads::Event::Voices(i), cx)?;
+                self.migration = None;
+            }
             MigrationEvent::Start => self.start_migration(cx)?,
+            MigrationEvent::Discard | MigrationEvent::Forget => {
+                if let Some(d) = self
+                    .migration
+                    .as_mut()
+                    .filter(|d| d.recovering() && matches!(d.stage, Stage::Ready))
+                {
+                    d.stage = Stage::Cleanup(matches!(event, MigrationEvent::Forget));
+                }
+            }
+            MigrationEvent::ConfirmCleanup => self.cleanup_migration(cx)?,
             MigrationEvent::Cancel => {
                 if let Some(d) = &self.migration {
-                    if matches!(d.stage, Stage::Finishing) {
+                    if matches!(d.stage, Stage::Finishing | Stage::Cleaning) {
                         return Ok(());
                     }
                     d.cancel.store(true, Ordering::Relaxed);
@@ -155,7 +200,11 @@ impl Ninix {
     }
 
     pub(in crate::ui) fn choose_migration(&mut self, parent: PathBuf, cx: &mut Cx) {
-        let Some(dialog) = self.migration.as_ref().filter(|d| d.can_choose()) else {
+        let Some(dialog) = self
+            .migration
+            .as_ref()
+            .filter(|d| d.can_choose() && !d.recovering())
+        else {
             return;
         };
         let target = self.installation(&dialog.exe);
@@ -188,6 +237,55 @@ impl Ninix {
         .detach();
     }
 
+    fn cleanup_migration(&mut self, cx: &mut Cx) -> Result<()> {
+        let Some(d) = &self.migration else {
+            return Ok(());
+        };
+        let Stage::Cleanup(forget) = d.stage else {
+            return Ok(());
+        };
+        let focus = d.focus.clone();
+        let target = self.installation(&d.exe);
+        let preview = d.preview.clone().context("请重新检查安装")?;
+        let dest = d.dest.clone();
+        if !forget {
+            self.ensure_idle(&d.exe)?;
+            self.available_location(&dest.as_ref().context("请重新检查迁移目录")?.exe)?;
+        }
+        self.migration.as_mut().unwrap().stage = Stage::Cleaning;
+        let work = cx.background_spawn(async move {
+            if forget {
+                target.forget_migration()?;
+                return Ok::<_, anyhow::Error>("已忽略迁移记录，磁盘上的文件均已保留");
+            }
+            let albums = album::protected_folders(&target.profile, &target.exe)?;
+            target.discard_move(
+                &preview.plan,
+                dest.as_deref().context("找不到副本")?,
+                &albums,
+                &AtomicBool::new(false),
+            )?;
+            Ok("已清理未完成的副本，原安装已保留")
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(d) = app.migration.as_mut().filter(|d| d.focus == focus) {
+                    match result {
+                        Ok(message) => {
+                            app.migration = None;
+                            app.message(message, false, cx);
+                        }
+                        Err(e) => d.stage = Stage::Failed(format!("{e:#}")),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     fn start_migration(&mut self, cx: &mut Cx) -> Result<()> {
         let Some(d) = self.migration.as_ref().filter(|d| d.can_choose()) else {
             return Ok(());
@@ -195,7 +293,7 @@ impl Ninix {
         let dest = d.dest.clone().context("请先选择迁移位置")?;
         let preview = d.preview.clone().unwrap();
         ensure!(
-            dest.free >= preview.plan.usage.total(),
+            dest.free >= preview.plan.usage.total().saturating_sub(dest.reusable),
             "目标磁盘剩余空间不足"
         );
         self.ensure_idle(&d.exe)?;

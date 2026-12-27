@@ -74,6 +74,9 @@ def test(args, base):
     for changes in [dict(biz='wuwa_cn', audio=0), dict(biz='wuwa_global', audio=0, fresh=False),
                     dict(biz='wuwa_cn', op='plugininfo', fresh=False, audio=0), {}, dict(biz='unsupported'), dict(op='repair'), dict(op='repairinfo'),
                     dict(op='plugin'), dict(op='plugininfo'), dict(op='plugininfo', fresh=False),
+                    dict(op='voiceinfo'), dict(op='voiceadd'), dict(op='voiceremove'),
+                    dict(op='voiceinfo', biz='bh3_cn', fresh=False, audio=0),
+                    dict(op='voiceinfo', biz='wuwa_cn', fresh=False, audio=0),
                     dict(op='plugin', fresh=False), dict(audio=0), dict(op='hot', biz='nap_cn'),
                     dict(path=str(base.anchor)), dict(op='update', fresh=False)]:
         assert query(**changes)['kind'] == 'error'

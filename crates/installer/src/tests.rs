@@ -4,6 +4,7 @@ use std::{collections::HashMap, fs, io::Cursor, path::Path};
 use tempfile::tempdir;
 
 mod kuro;
+mod voice;
 
 fn worker() -> Result<Run> {
     Run::new(Arc::new(AtomicBool::new(false)))

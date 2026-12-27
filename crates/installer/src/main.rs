@@ -3,6 +3,8 @@ mod api;
 mod assets;
 mod bandwidth;
 mod disk;
+#[path = "../../game_files.rs"]
+mod game_files;
 mod hdiff;
 mod hot;
 #[path = "../../install_state.rs"]
@@ -33,6 +35,9 @@ enum Op {
     RepairInfo,
     PluginInfo,
     Plugin,
+    VoiceInfo,
+    VoiceAdd,
+    VoiceRemove,
     Repair,
     Install,
     Update,
@@ -96,6 +101,16 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         return kuro::execute(r, run, server);
     }
     let exe = r.validate()?;
+    let voice = matches!(r.op, Op::VoiceInfo | Op::VoiceAdd | Op::VoiceRemove);
+    if voice {
+        ensure!(
+            matches!(
+                exe,
+                "YuanShen.exe" | "GenshinImpact.exe" | "StarRail.exe" | "ZenlessZoneZero.exe"
+            ),
+            "该游戏不支持独立语音包管理"
+        );
+    }
     let root = disk::root(&r.path)?;
     let executable = root.join(exe);
     let signature = format!("{}/{}", r.biz, r.audio);
@@ -123,6 +138,9 @@ fn execute(r: Request, run: Run) -> Result<Value> {
         );
     }
     let game = api::Game::get(&run, &r, &mut ini, exe)?;
+    if voice {
+        return assets::voice::execute(&root, &game, &mut ini, &run, &r, exe);
+    }
     if matches!(r.op, Op::PluginInfo | Op::Plugin) {
         return packages::plugins::execute(&root, &game, &mut ini, &run, &r, exe);
     }
@@ -216,7 +234,13 @@ fn execute(r: Request, run: Run) -> Result<Value> {
     }
     let mut repaired = 0;
     match r.op {
-        Op::Info | Op::RepairInfo | Op::PluginInfo | Op::Plugin => unreachable!(),
+        Op::Info
+        | Op::RepairInfo
+        | Op::PluginInfo
+        | Op::Plugin
+        | Op::VoiceInfo
+        | Op::VoiceAdd
+        | Op::VoiceRemove => unreachable!(),
         Op::Repair => {
             repaired = assets::install(&root, &game, &prefs, &local, None, &run)?;
             packages::install(&root, &game, &mut ini, &run, true)?;
@@ -275,7 +299,10 @@ fn receive(cancel: Arc<AtomicBool>) -> Result<Value> {
     io::stdin().lock().take(131073).read_line(&mut line)?;
     ensure!(line.len() <= 131072, "安装任务过长");
     let request: Request = serde_json::from_str(&line).context("安装任务无效")?;
-    let info = matches!(request.op, Op::Info | Op::RepairInfo | Op::PluginInfo);
+    let info = matches!(
+        request.op,
+        Op::Info | Op::RepairInfo | Op::PluginInfo | Op::VoiceInfo
+    );
     let mut run = Run::configured(cancel.clone(), request.threads)?;
     let tx = if request.metered && !info {
         let (budget, tx) = bandwidth::Budget::channel();

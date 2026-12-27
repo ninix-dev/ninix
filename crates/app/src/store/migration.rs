@@ -20,6 +20,7 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::*;
 
 mod copy;
+mod journal;
 pub(crate) use copy::{Prepared, Progress};
 
 #[derive(Default, Clone, Copy, Eq, PartialEq)]
@@ -88,15 +89,19 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Preview {
+    pub pending: Result<Option<Destination>>,
     pub plan: Plan,
     pub available: Option<u64>,
     pub blocked: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Destination {
     pub root: PathBuf,
     pub exe: PathBuf,
     pub free: u64,
+    pub resume: bool,
+    pub reusable: u64,
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -218,13 +223,14 @@ impl Target {
             .err()
             .map(|e| format!("{e:#}"));
         Ok(Preview {
+            pending: self.pending(),
             plan,
             available: crate::setup::available(self.root()?),
             blocked,
         })
     }
 
-    fn destination(&self, parent: &Path) -> Result<(Destination, Vec<File>)> {
+    fn destination(&self, parent: &Path, resume: bool) -> Result<(Destination, Vec<File>)> {
         ensure!(
             parent.is_absolute() && !parent.components().any(|c| c == Component::ParentDir),
             "请指定完整的本机目录"
@@ -255,10 +261,15 @@ impl Target {
                 "目标目录与其他安装重叠"
             );
         }
-        ensure!(
-            matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            "目标目录已存在或不可访问，请更换位置"
-        );
+        let reusable = if resume {
+            self.resume_size(&root)?
+        } else {
+            ensure!(
+                matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "目标目录已存在或不可访问，请更换位置"
+            );
+            0
+        };
         let exe = root.join(self.exe.strip_prefix(source)?);
         ensure!(
             Product::from_exe(&exe) == Product::from_exe(&self.exe)
@@ -266,12 +277,22 @@ impl Target {
             "新路径无法识别原游戏，请更换位置"
         );
         let free = crate::setup::available(&parent).context("无法读取目标磁盘剩余空间")?;
-        Ok((Destination { root, exe, free }, pins))
+        Ok((
+            Destination {
+                root,
+                exe,
+                free,
+                resume,
+                reusable,
+            },
+            pins,
+        ))
     }
 
     pub(crate) fn choose(&self, parent: &Path) -> Result<Destination> {
         let _pins = self.pin_paths()?;
-        Ok(self.destination(parent)?.0)
+        ensure!(self.pending()?.is_none(), "请先处理上次未完成的迁移");
+        Ok(self.destination(parent, false)?.0)
     }
 }
 

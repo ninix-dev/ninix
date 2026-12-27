@@ -167,6 +167,8 @@ class PackageTest(unittest.TestCase):
                              'ninix/samples/star-rail.json', 'ninix/scripts/setup.nsi', 'ninix/.cargo/config.toml',
                              'ninix/crates/build.rs', 'ninix/crates/ninix.rc',
                              'ninix/crates/install_state.rs', 'ninix/Cargo.lock', 'ninix-hoyo-sdk/Cargo.toml',
+                             'ninix/crates/game_files.rs', 'ninix/crates/storage/src/v4_downloads.sql',
+                             'ninix/crates/installer/src/assets/voice.rs', 'ninix/crates/app/src/store/migration/journal.rs',
                              'ninix/site/index.html', 'ninix/site/theme.js', 'ninix/site/home.js', 'ninix/site/style.css',
                              'ninix/crates/app/src/self_update.rs', 'ninix/scripts/site.py',
                              'ninix/crates/app/src/setup.rs', 'ninix/crates/app/src/ui/setup.rs',

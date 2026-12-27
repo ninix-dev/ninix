@@ -21,7 +21,7 @@ pub use tasks::{Download, Progress};
 
 pub const FILE_NAME: &str = "ninix.db";
 const SCHEMA: &str = include_str!("schema.sql");
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 const APP_ID: i32 = 0x4e494e58;
 
 #[derive(Clone)]
@@ -52,7 +52,7 @@ impl Database {
                 let backups = dir.join("backups");
                 fs::create_dir_all(&backups)?;
                 let copy = tempfile::Builder::new()
-                    .prefix("before-v4-")
+                    .prefix(&format!("before-v{VERSION}-"))
                     .suffix(".db")
                     .tempfile_in(backups)?;
                 {
@@ -150,6 +150,7 @@ fn validate_backup(conn: &Connection) -> Result<()> {
             1 => include_str!("v1_downloads.sql"),
             2 => include_str!("v2_downloads.sql"),
             3 => include_str!("v3_downloads.sql"),
+            4 => include_str!("v4_downloads.sql"),
             _ => anyhow::bail!("无法识别下载任务表"),
         })?;
     }

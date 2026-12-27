@@ -10,6 +10,7 @@ mod download;
 mod feed;
 mod files;
 mod fixed_window;
+#[path = "../../game_files.rs"]
 mod game_files;
 mod game_login;
 mod hoyo;

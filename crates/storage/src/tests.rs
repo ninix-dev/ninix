@@ -321,6 +321,37 @@ fn relocate_is_atomic_and_preserves_sessions_and_selection() -> Result<()> {
 }
 
 #[test]
+fn v4_plugin_and_voice_tasks_survive_upgrade_and_restore() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let old = Connection::open(root.join(FILE_NAME))?;
+    old.execute_batch(SCHEMA)?;
+    old.execute_batch("DROP TABLE download_tasks; PRAGMA user_version=4;")?;
+    old.execute_batch(include_str!("v4_downloads.sql"))?;
+    let path = root.join("模拟游戏");
+    old.execute("INSERT INTO download_tasks VALUES(?1,'star_rail',0,0,?2,0,'plugin','1@fixture','Downloading',0.5,12,24)",
+        rusqlite::params![text(&path_key(&path))?,text(&path)?])?;
+    drop(old);
+    let db = Database::open(root)?;
+    let backup = root.join("backups").read_dir()?.next().unwrap()?.path();
+    let before = db.downloads()?;
+    assert_eq!(before[0].0.op, "plugin");
+    for op in ["voiceadd", "voiceremove"] {
+        let mut task = db.downloads()?.remove(0).0;
+        task.op = op.into();
+        task.audio = 4;
+        task.target = "1.0.0@1@fixture".into();
+        db.save_download(&task)?;
+        let copy = root.join(format!("{op}.db"));
+        db.restore(&backup, &copy)?;
+        assert_eq!(db.downloads()?, before);
+        db.restore(&copy, &root.join(format!("{op}-safe.db")))?;
+        assert_eq!(db.downloads()?[0].0, task);
+    }
+    Ok(())
+}
+
+#[test]
 fn v3_repair_and_preload_survive_plugin_upgrade_and_restore() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

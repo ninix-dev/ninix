@@ -1,4 +1,4 @@
-//! 游戏目录的 Windows 句柄保护。沿路径逐层打开，不跟随联接点或符号链接。
+//! 桌面端和安装器共用的 Windows 句柄保护。沿路径逐层打开，不跟随联接点或符号链接。
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -48,6 +48,24 @@ pub(crate) fn pin_dir(path: &Path) -> Result<File> {
         "游戏目录包含链接或联接点，已停止操作"
     );
     Ok(folder)
+}
+
+pub(crate) fn check_stream(file: &File) -> Result<()> {
+    // 普通读写只会复制默认数据流。遇到附加数据流时保留原文件，避免静默丢失。
+    let mut info = [0u64; 128];
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32,
+        )
+    };
+    ensure!(
+        ok != 0 && info[0] as u32 == 0,
+        "文件有附加数据流或无法核对，已停止操作"
+    );
+    Ok(())
 }
 
 /// 只删除刚校验过的同一个打开句柄，不按路径重新查找目标。
