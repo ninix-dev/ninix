@@ -1,24 +1,17 @@
 //! 记录本次迁移实际创建的对象。路径只用作索引，恢复时从已固定的目录重新枚举。
-use super::*;
+use super::{
+    installation::{Id, file_info},
+    *,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::fs::OpenOptionsExt,
 };
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
-struct Id(u32, u64);
-
 fn identity(file: &File) -> Result<Id> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    ensure!(
-        unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0,
-        "无法核对迁移文件身份"
-    );
-    let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-    ensure!(index != 0, "磁盘不支持恢复文件身份");
-    Ok(Id(info.dwVolumeSerialNumber, index))
+    Id::read(&file_info(file)?)
 }
 
 fn marker_identity(marker: &File) -> Result<Id> {
@@ -69,6 +62,20 @@ impl Target {
         let h: Header = serde_json::from_str(&line).context("迁移记录损坏")?;
         ensure!(h.source == self.exe, "迁移记录不属于当前安装");
         Ok(Some(h))
+    }
+
+    // 清理缓存只关心有无迁移记录，不需要访问可能已断开的目标磁盘。
+    pub(in crate::store) fn ensure_no_migration(&self) -> Result<()> {
+        let path = self.log_path();
+        let folder = path.parent().unwrap();
+        if folder.try_exists()? {
+            let _pin = game_files::pin_dir(folder).context("无法检查迁移记录目录")?;
+            ensure!(
+                matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                "请先处理未完成的游戏迁移"
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn pending(&self) -> Result<Option<Destination>> {

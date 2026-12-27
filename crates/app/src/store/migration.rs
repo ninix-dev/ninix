@@ -45,10 +45,11 @@ impl Usage {
         };
         let slot = if album {
             &mut self.photos
-        } else if path
-            .iter()
-            .next()
-            .is_some_and(|n| matches(n, &["chunk", "ldiff", ".ninix-parts"]))
+        } else if super::cleanup::partial(path)
+            || path
+                .iter()
+                .next()
+                .is_some_and(|n| matches(n, &["chunk", "ldiff", ".ninix-parts"]))
         {
             &mut self.cache
         } else if path
@@ -84,7 +85,7 @@ impl Usage {
 #[derive(Default, Eq, PartialEq)]
 pub(crate) struct Plan {
     dirs: BTreeSet<PathBuf>,
-    files: BTreeMap<PathBuf, Stamp>,
+    pub(super) files: BTreeMap<PathBuf, Stamp>,
     pub usage: Usage,
 }
 
@@ -150,7 +151,11 @@ impl Scan<'_> {
 }
 
 impl Plan {
-    fn scan(root: &Path, albums: &HashSet<PathBuf>, cancel: &AtomicBool) -> Result<Self> {
+    pub(super) fn scan(
+        root: &Path,
+        albums: &HashSet<PathBuf>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         let mut scan = Scan {
             root,
             albums,
@@ -163,7 +168,7 @@ impl Plan {
 }
 
 impl Target {
-    fn validate(&self, plan: &Plan) -> Result<()> {
+    pub(super) fn validate(&self, plan: &Plan) -> Result<()> {
         let product = Product::from_exe(&self.exe).context("暂不支持迁移此游戏")?;
         let root = self.root()?;
         let has = |relative: &Path| {

@@ -1,3 +1,4 @@
+pub(crate) mod cleanup;
 pub(crate) mod discovery;
 pub(crate) mod installation;
 pub(crate) mod migration;

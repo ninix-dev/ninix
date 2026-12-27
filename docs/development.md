@@ -49,6 +49,7 @@ ninix-dev/
    │  │  ├─ store/discovery/      Windows 启动器安装记录与常用目录
    │  │  ├─ store/relocate.rs     区服识别、路径改绑、偏好迁移与中断恢复
    │  │  ├─ store/installation.rs  卸载与迁移共用的目录边界、文件快照和占用检查
+   │  │  ├─ store/cleanup.rs      下载缓存识别、清理预览与按句柄删除
    │  │  ├─ store/migration.rs    安装目录统计、迁移预览与目标位置检查
    │  │  ├─ store/migration/      文件复制、校验与清理
    │  │  ├─ store/uninstall.rs    本地卸载清单、路径保护和删除
@@ -124,6 +125,8 @@ flowchart LR
 
 迁移由 `ui/library/migration.rs` 管理。后台按 `catalog::install_root` 统计安装内的文件，确认后复查任务、目录快照和目标磁盘空间。`store/migration/copy.rs` 取得安装锁，独占新建目标，逐文件复制并回读校验 SHA-256。保留两端的文件句柄，回到界面线程核对弹窗与路径后复用重新定位事务。首次迁移在提交前取消或失败只清理副本，提交后只清理已核对的原件和空目录，清理失败保留新路径。
 
+游戏资源清理由 `ui/library/migration/cleanup.rs` 调度。`store/cleanup.rs` 在本地检查补丁和分块的编号、文件头或校验值，只识别安装器规定的续传文件名。非空的 `predownload` 记录会保护 `ldiff` 和 `chunk`，除非可确认目标版本已安装。确认后重新读取相册、检查任务、获取安装锁并重新扫描。先核对整份计划和所选文件的句柄，再按句柄逐个删除，不递归删除目录。新增缓存命名规则时同步检查 `installer/src/assets.rs` 和清理用例。
+
 `store/migration/journal.rs` 在 `data/migrations` 按原主程序路径保存迁移记录。重启后进入存储管理，按卷和文件标识核对安装根目录、未完成标记和副本。恢复与清理共用相同检查，按原目录枚举文件并比对已有前缀。恢复中途取消保留记录，遇到未登记或变化的内容停止。忽略记录不改动游戏文件。
 
 原神、星铁和绝区零的独立语音包使用 `voiceinfo` 查询、`voiceadd` 安装和 `voiceremove` 卸载。查询按官方语音清单统计本地文件大小。写操作的 `audio` 只选一位，`target` 绑定正式版本、原语音组合和清单摘要。`installer/src/assets/voice.rs` 复用安装锁、分块续传和进度协议。安装时补齐缺少的共享文件，卸载时保留其他清单共用的路径。卸载前锁定并核对所有待删文件，在首次删除前写入 `.ninix-update`，提交语音记录后解除保护。
@@ -190,6 +193,7 @@ cargo build --workspace --release --locked
 | 正式清单与热更新 | `cargo test -p ninix-install --locked -- --ignored --test-threads=1` 联网解析五款国服游戏的清单和可用补丁，查询原神资源版本，不写入游戏目录 |
 | 过往游戏资源 | `python scripts/resources_test.py` 在临时目录离线检查动画筛选、二次确认、移除和小窗口待恢复列表。国服正在运行时可加 `--global-server` 改用国际服样本。单独执行 `cargo test -p ninix cutscenes::tests::restore_in_disposable_install -- --ignored` 可联网验证 7.3.0 版动画恢复，需服务器仍提供此版本 |
 | 游戏库排序和重新定位 | `python scripts/library_test.py` 使用两份同名模拟安装和隔离目录，检查换盘、区服、取消、确认和重启，再从首页定位模拟的《鸣潮》并验证截图相册。系统对话框不兼容时加 `--mock-dialogs`，只在临时源码副本中替换选择器返回路径 |
+| 游戏资源清理 | `python scripts/resource_cleanup_test.py` 离线检查分类选择、二次确认、预下载与相册保护。`cargo test --locked -p ninix store::cleanup::tests` 验证文件身份和安装锁，测试目录需支持硬链接和附加数据流 |
 | 中断恢复与语音包 | `python scripts/storage_management_test.py` 使用临时迁移记录和模拟安装器检查忽略记录、清理副本、迁移续传、语音操作确认与暂停后重启续传。`cargo test --locked -p ninix-install tests::voice` 使用离线清单验证文件增减与保护 |
 | 存储管理和迁移 | `python scripts/migration_test.py` 检查分类占用、暂停任务、取消、联接点、迁移和重启，工作区和临时目录分属不同盘符时覆盖跨盘复制。系统选择器不兼容时加 `--mock-dialogs`。路径冲突、提交失败和《鸣潮》双入口用 `cargo test --locked -p ninix store::migration` |
 | 移除和卸载 | `python scripts/uninstall_test.py` 用两份同名模拟安装检查暂停任务拦截、取消、截图保护、卸载和仅移除。文件占用与目录校验用 `cargo test --locked -p ninix store::uninstall` |

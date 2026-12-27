@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::store::cleanup::{Kind, Plan as CachePlan, Total};
+mod cleanup;
 mod view;
 
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +21,10 @@ pub(crate) enum MigrationEvent {
     Open(usize),
     Pick,
     Voices,
+    Resources,
+    Toggle(Kind),
+    Review,
+    Purge,
     Discard,
     Forget,
     ConfirmCleanup,
@@ -30,6 +36,13 @@ enum Stage {
     Scanning,
     Ready,
     Checking,
+    ScanningCache,
+    Resources {
+        plan: Arc<CachePlan>,
+        selected: [bool; 3],
+        review: bool,
+    },
+    Purging,
     Cleanup(bool),
     Cleaning,
     Copying(Progress),
@@ -46,6 +59,7 @@ pub(crate) struct Migration {
     preview: Option<Arc<Preview>>,
     dest: Option<Arc<Destination>>,
     error: Option<String>,
+    cleaned: Option<Total>,
     stage: Stage,
 }
 
@@ -68,7 +82,7 @@ impl Ninix {
             || self.migration.as_ref().is_some_and(|d| {
                 matches!(
                     d.stage,
-                    Stage::Copying(_) | Stage::Finishing | Stage::Cleaning
+                    Stage::Copying(_) | Stage::Finishing | Stage::Cleaning | Stage::Purging
                 )
             })
     }
@@ -92,6 +106,7 @@ impl Ninix {
                     preview: None,
                     dest: None,
                     error: None,
+                    cleaned: None,
                     stage: Stage::Scanning,
                 });
                 let work = cx.background_spawn(async move {
@@ -173,6 +188,30 @@ impl Ninix {
                 self.download_event(downloads::Event::Voices(i), cx)?;
                 self.migration = None;
             }
+            MigrationEvent::Resources => self.inspect_resources(cx)?,
+            MigrationEvent::Toggle(kind) => {
+                if let Some(Stage::Resources {
+                    plan,
+                    selected,
+                    review: false,
+                }) = self.migration.as_mut().map(|d| &mut d.stage)
+                    && plan.group(kind).count > 0
+                {
+                    selected[kind as usize] ^= true;
+                }
+            }
+            MigrationEvent::Review => {
+                if let Some(Stage::Resources {
+                    plan,
+                    selected,
+                    review,
+                }) = self.migration.as_mut().map(|d| &mut d.stage)
+                    && plan.total(*selected).count > 0
+                {
+                    *review = true;
+                }
+            }
+            MigrationEvent::Purge => self.purge_resources(cx)?,
             MigrationEvent::Start => self.start_migration(cx)?,
             MigrationEvent::Discard | MigrationEvent::Forget => {
                 if let Some(d) = self
@@ -185,8 +224,16 @@ impl Ninix {
             }
             MigrationEvent::ConfirmCleanup => self.cleanup_migration(cx)?,
             MigrationEvent::Cancel => {
-                if let Some(d) = &self.migration {
-                    if matches!(d.stage, Stage::Finishing | Stage::Cleaning) {
+                if let Some(d) = &mut self.migration {
+                    if let Stage::Resources { review, .. } = &mut d.stage {
+                        if *review {
+                            *review = false;
+                        } else {
+                            d.stage = Stage::Ready;
+                        }
+                        return Ok(());
+                    }
+                    if matches!(d.stage, Stage::Finishing | Stage::Cleaning | Stage::Purging) {
                         return Ok(());
                     }
                     d.cancel.store(true, Ordering::Relaxed);

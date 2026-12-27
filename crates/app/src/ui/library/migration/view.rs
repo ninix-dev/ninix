@@ -89,7 +89,20 @@ impl Migration {
             self.focus.focus(window, cx);
         }
         let c = colors();
-        let usage = self.preview.as_ref().map(|p| p.plan.usage);
+        let resources = matches!(
+            self.stage,
+            Stage::ScanningCache | Stage::Resources { .. } | Stage::Purging
+        );
+        let usage = self
+            .preview
+            .as_ref()
+            .filter(|_| !resources)
+            .map(|p| p.plan.usage);
+        let title = match self.stage {
+            Stage::Resources { review: true, .. } => "确认清理游戏资源",
+            _ if resources => "游戏资源清理",
+            _ => "存储管理",
+        };
         let mut card = col()
             .w(px(632.))
             .p(px(24.))
@@ -108,7 +121,7 @@ impl Migration {
                             .gap(px(2.))
                             .min_w_0()
                             .flex_1()
-                            .child(strong("存储管理", 20., c.text))
+                            .child(strong(title, 20., c.text))
                             .child(subtitle(&self.name).truncate()),
                     )
                     .when_some(usage, |s, u| s.child(num(size(u.total()), 25., c.primary))),
@@ -141,6 +154,35 @@ impl Migration {
         match &self.stage {
             Stage::Scanning => card = card.child(subtitle("正在统计安装目录中的文件…")),
             Stage::Checking => card = card.child(subtitle("正在核对目标目录和磁盘空间…")),
+            Stage::ScanningCache => card = card.child(subtitle("正在检查补丁、分块和续传残留…")),
+            Stage::Resources {
+                plan,
+                selected,
+                review,
+            } => {
+                let total = plan.total(*selected);
+                card = card.child(cleanup::choices(plan, *selected, *review, cx));
+                footer = footer
+                    .child(subtitle("预计可释放"))
+                    .child(num(size(total.bytes), 19., c.primary))
+                    .child(space())
+                    .child(button(cx, event(Cancel), "", "返回", false));
+                if *review {
+                    footer = footer.child(
+                        button(cx, event(Purge), "trash", "确认清理", false)
+                            .bg(rgba(tint(c.error, 0x36))),
+                    );
+                } else if total.count > 0 {
+                    footer = footer.child(button(cx, event(Review), "", "清理所选", true));
+                }
+                close = None;
+            }
+            Stage::Purging => {
+                card = card.child(subtitle(
+                    "正在核对并清理所选文件，请勿启动游戏或关闭 Ninix…",
+                ));
+                close = None;
+            }
             Stage::Ready if self.recovering() => {
                 let preview = self.preview.as_ref().unwrap();
                 footer = footer
@@ -214,8 +256,22 @@ impl Migration {
                         }
                     } else if let Some(e) = &self.error {
                         error = Some(e.clone());
+                    } else if let Some(total) = self.cleaned {
+                        card = card.child(text(
+                            format!(
+                                "已清理 {} 个缓存文件，共 {}。",
+                                total.count,
+                                size(total.bytes)
+                            ),
+                            14.,
+                            c.success,
+                        ));
                     } else {
                         card = card.child(subtitle("选择、拖入或粘贴目标父目录，Ninix 会在其中新建同名文件夹。语音按可识别的语言目录估算，外部相册不计入。"));
+                    }
+                    if self.dest.is_none() {
+                        footer =
+                            footer.child(button(cx, event(Resources), "", "游戏资源清理", false));
                     }
                     if self.dest.is_none()
                         && crate::catalog::Product::from_exe(&self.exe)

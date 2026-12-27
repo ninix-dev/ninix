@@ -1,13 +1,36 @@
-//! 卸载和迁移共用的目录边界、占用检查与文件快照。
+//! 资源清理、卸载和迁移共用的目录边界、占用检查与文件快照。
 use super::{check_installation, path_key, process};
 use crate::{catalog::install_root, game_files, install_state};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Component, Path, PathBuf},
 };
 use windows_sys::Win32::Storage::FileSystem::*;
+
+pub(super) fn file_info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    ensure!(
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0,
+        "无法核对磁盘文件身份"
+    );
+    Ok(info)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone, Copy)]
+pub(super) struct Id(u32, u64);
+
+impl Id {
+    pub(super) fn read(info: &BY_HANDLE_FILE_INFORMATION) -> Result<Self> {
+        let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        ensure!(index != 0, "磁盘不支持核对文件身份");
+        Ok(Self(info.dwVolumeSerialNumber, index))
+    }
+}
 
 pub(crate) struct Target {
     pub exe: PathBuf,
