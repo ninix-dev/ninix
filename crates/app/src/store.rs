@@ -1,4 +1,6 @@
 pub(crate) mod discovery;
+pub(crate) mod installation;
+pub(crate) mod migration;
 pub(crate) mod process;
 pub(crate) mod relocate;
 pub(crate) mod uninstall;
@@ -1008,6 +1010,10 @@ fn executable(path: &Path) -> Result<PathBuf> {
         .canonicalize()
         .with_context(|| format!("找不到游戏文件 {}", path.display()))?;
     ensure!(path.is_file() && is_exe(&path), "请选择有效的 .exe 文件");
+    Ok(normal_path(path))
+}
+
+fn normal_path(path: PathBuf) -> PathBuf {
     // 资源管理器需要常规盘符路径。长路径或特殊路径仍保留扩展路径前缀。
     #[cfg(windows)]
     if let Some(normal) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
@@ -1015,9 +1021,9 @@ fn executable(path: &Path) -> Result<PathBuf> {
         && normal.encode_utf16().count() < 260
         && Path::new(normal).canonicalize().is_ok_and(|p| p == path)
     {
-        return Ok(PathBuf::from(normal));
+        return PathBuf::from(normal);
     }
-    Ok(path)
+    path
 }
 
 pub(crate) fn game_name(path: &Path) -> String {

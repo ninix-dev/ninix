@@ -94,6 +94,7 @@ impl Ninix {
             || self.game_settings.is_some()
             || self.discovery.is_some()
             || self.removing.is_some()
+            || self.migration.is_some()
         {
             return;
         }

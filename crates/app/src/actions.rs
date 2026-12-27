@@ -68,6 +68,7 @@ pub(super) enum Action {
     Launch(usize),
     Reveal(usize),
     Removal(ui::library::RemovalEvent),
+    Migration(ui::library::MigrationEvent),
     Dismiss,
     DataDir,
     Storage(ui::storage::Event),
@@ -226,6 +227,7 @@ impl Ninix {
                 }
             }
             Action::Removal(event) => self.removal_event(event, cx)?,
+            Action::Migration(event) => self.migration_event(event, cx)?,
             Action::Dismiss => self.notice = None,
             Action::Storage(event) => self.storage_event(event, cx)?,
             Action::DataDir => cx.open_with_system(&self.lib.dir),

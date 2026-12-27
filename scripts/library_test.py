@@ -18,15 +18,16 @@ from workspace import copy_probe
 def mock_dialog_build(root):
     """系统选择器被替换时，在测试副本中只替换文件选择的返回值。"""
     source = copy_probe(Path.cwd(), root)
-    view = source / 'crates/app/src/ui/library/location.rs'
-    code = view.read_text(encoding='utf8')
-    start = code.index('let answer = cx.prompt_for_paths(')
-    end = code.index('cx.spawn(', start)
-    view.write_text((code[:start] + """
-        let file = self.lib.dir.join("fixture-path");
-        let path = std::path::PathBuf::from(std::fs::read_to_string(file)?);
-        let answer = std::future::ready(Ok::<_, ()>(Ok::<_, ()>(Some(vec![path]))));
-    """ + code[end:]).replace('KeyDownEvent, PathPromptOptions', 'KeyDownEvent'), encoding='utf8')
+    for name, variable in [('location', 'answer'), ('migration', 'picker')]:
+        view = source / f'crates/app/src/ui/library/{name}.rs'
+        code = view.read_text(encoding='utf8')
+        start = code.index(f'let {variable} = cx.prompt_for_paths(')
+        end = code.index('cx.spawn(', start)
+        view.write_text((code[:start] + f"""
+            let file = self.lib.dir.join("fixture-path");
+            let path = std::path::PathBuf::from(std::fs::read_to_string(file)?);
+            let {variable} = std::future::ready(Ok::<_, ()>(Ok::<_, ()>(Some(vec![path]))));
+        """ + code[end:]).replace('KeyDownEvent, PathPromptOptions', 'KeyDownEvent'), encoding='utf8')
     picker = source / 'crates/app/src/files.rs'
     code = picker.read_text(encoding='utf8')
     start = code.index('let folder = matches!(kind, Pick::Folder);')

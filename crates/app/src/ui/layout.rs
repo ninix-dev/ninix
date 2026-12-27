@@ -32,7 +32,13 @@ impl Ninix {
             .overflow_hidden()
             .font_family("Microsoft YaHei UI")
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                if this.installs.dialog.is_some() {
+                if this.migration.is_some() {
+                    if let [path] = paths.paths() {
+                        this.choose_migration(path.clone(), cx);
+                    } else {
+                        this.message("请只拖入一个目标文件夹", true, cx);
+                    }
+                } else if this.installs.dialog.is_some() {
                     if let [path] = paths.paths() {
                         this.inspect_location(path.clone(), false, cx);
                     } else {

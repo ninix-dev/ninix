@@ -80,12 +80,31 @@ impl Ninix {
         .detach();
     }
 
-    fn available_location(&self, exe: &Path) -> Result<()> {
+    pub(super) fn available_location(&self, exe: &Path) -> Result<()> {
         ensure!(
             !self.downloads.has_task_in(exe),
             "该目录有未完成的下载任务，请先完成或移除任务"
         );
         Ok(())
+    }
+
+    pub(super) fn apply_location(&mut self, candidate: &Candidate, cx: &mut Cx) -> Result<bool> {
+        let i = self
+            .lib
+            .check_location(&candidate.old, Some(&candidate.new))?;
+        self.available_location(&candidate.old)?;
+        self.available_location(&candidate.new)?;
+        let cleanup = self.lib.relocate(candidate)?;
+        self.media
+            .relocate_preferences(&candidate.old, &candidate.new);
+        self.downloads.forget_location(&candidate.old);
+        self.downloads.forget_location(&candidate.new);
+        self.refresh_installations(cx);
+        if self.lib.data.selected == i && self.lib.data.preview.is_none() {
+            self.follow_game(cx);
+            self.sync_playback(cx);
+        }
+        Ok(cleanup.is_some())
     }
 
     pub(crate) fn library_event(&mut self, event: Event, cx: &mut Cx) -> Result<()> {
@@ -190,12 +209,11 @@ impl Ninix {
                 }
                 let result = (|| -> Result<()> {
                     let candidate = result?;
-                    let i = app
-                        .lib
-                        .check_location(&candidate.old, Some(&candidate.new))?;
-                    app.available_location(&candidate.old)?;
-                    app.available_location(&candidate.new)?;
                     if !confirm {
+                        app.lib
+                            .check_location(&candidate.old, Some(&candidate.new))?;
+                        app.available_location(&candidate.old)?;
+                        app.available_location(&candidate.new)?;
                         app.installs.dialog.as_mut().unwrap().choice = Some(candidate);
                         return Ok(());
                     }
@@ -203,18 +221,9 @@ impl Ninix {
                         original.as_ref() == Some(&candidate),
                         "安装信息已变化，请重新选择"
                     );
-                    let cleanup = app.lib.relocate(&candidate)?;
-                    app.media
-                        .relocate_preferences(&candidate.old, &candidate.new);
-                    app.downloads.forget_location(&candidate.old);
-                    app.downloads.forget_location(&candidate.new);
+                    let cleanup = app.apply_location(&candidate, cx)?;
                     app.installs.dialog = None;
-                    app.refresh_installations(cx);
-                    if app.lib.data.selected == i && app.lib.data.preview.is_none() {
-                        app.follow_game(cx);
-                        app.sync_playback(cx);
-                    }
-                    if cleanup.is_some() {
+                    if cleanup {
                         app.message("已重新定位，旧设置将在重启时继续清理", true, cx);
                     } else {
                         app.message("已重新定位，游玩记录和设置已保留", false, cx);

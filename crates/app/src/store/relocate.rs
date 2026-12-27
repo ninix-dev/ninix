@@ -210,7 +210,10 @@ impl Library {
 
 // 位于原安装目录内的相册和封面跟随游戏，外部路径保留。自定义启动程序始终保留用户选择的绝对路径。
 fn moved_path(p: &Path, old: &Path, new: &Path) -> PathBuf {
-    let (Some(from), Some(to)) = (old.parent(), new.parent()) else {
+    let (Some(from), Some(to)) = (
+        crate::catalog::install_root(old),
+        crate::catalog::install_root(new),
+    ) else {
         return p.into();
     };
     if from.parent().is_none() {

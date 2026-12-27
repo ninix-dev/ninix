@@ -2,8 +2,10 @@
 use super::*;
 use gpui::{Transformation, radians};
 mod location;
+mod migration;
 mod removal;
 pub(crate) use location::State;
+pub(crate) use migration::{Migration, MigrationEvent};
 pub(crate) use removal::{Removal, RemovalEvent};
 
 #[derive(Clone, Copy, Debug)]
@@ -153,6 +155,21 @@ impl Ninix {
                                     "检查更新与预下载"
                                 },
                             )),
+                        )
+                    },
+                )
+                .when(
+                    crate::catalog::Product::from_exe(&game.path).is_some(),
+                    |s| {
+                        s.child(
+                            button(
+                                cx,
+                                Action::Migration(MigrationEvent::Open(i)),
+                                "",
+                                "存储管理",
+                                false,
+                            )
+                            .tooltip(hint("查看磁盘占用或迁移游戏")),
                         )
                     },
                 )

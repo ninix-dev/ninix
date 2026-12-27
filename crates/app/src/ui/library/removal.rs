@@ -1,9 +1,6 @@
 //! 游戏库与首页共用的移除确认。始终按弹窗中的主程序路径匹配，不能用旧下标删除另一份安装。
 use super::*;
-use crate::store::{
-    self,
-    uninstall::{Plan, Target},
-};
+use crate::store::{self, installation::Target, uninstall::Plan};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{FocusHandle, KeyDownEvent};
 use std::path::{Path, PathBuf};
@@ -54,7 +51,7 @@ impl Ninix {
         Ok(i)
     }
 
-    fn uninstall_target(&self, exe: &Path) -> Result<Target> {
+    pub(super) fn ensure_idle(&self, exe: &Path) -> Result<()> {
         self.removal_index(exe)?;
         ensure!(
             !self.downloads.has_task_in(exe),
@@ -64,7 +61,11 @@ impl Ninix {
             !self.game_settings.as_ref().is_some_and(|s| s.operating()),
             "正在管理游戏资源，请稍后再试"
         );
-        Ok(Target {
+        Ok(())
+    }
+
+    pub(super) fn installation(&self, exe: &Path) -> Target {
+        Target {
             exe: exe.into(),
             profile: self.lib.dir.clone(),
             others: self
@@ -75,7 +76,12 @@ impl Ninix {
                 .filter(|g| g.path != exe)
                 .map(|g| g.path.clone())
                 .collect(),
-        })
+        }
+    }
+
+    fn uninstall_target(&self, exe: &Path) -> Result<Target> {
+        self.ensure_idle(exe)?;
+        Ok(self.installation(exe))
     }
 
     pub(crate) fn removal_event(&mut self, event: RemovalEvent, cx: &mut Cx) -> Result<()> {

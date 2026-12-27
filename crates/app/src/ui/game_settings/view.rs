@@ -359,7 +359,21 @@ impl Dialog {
             .child(stats)
             .child(
                 row()
-                    .child(strong("快捷启动", 15., colors().text))
+                    .when(
+                        crate::catalog::Product::from_exe(&game.path).is_some(),
+                        |s| {
+                            s.child(
+                                button(
+                                    cx,
+                                    Action::Migration(library::MigrationEvent::Open(i)),
+                                    "chart-column",
+                                    "存储管理",
+                                    false,
+                                )
+                                .tooltip(hint("查看磁盘占用或迁移游戏")),
+                            )
+                        },
+                    )
                     .child(space())
                     .child(
                         button(

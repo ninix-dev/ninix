@@ -1,24 +1,23 @@
 //! 只卸载能核对主程序、区服和资源目录的安装。预览和执行共用同一份筛选规则。
-use super::{check_installation, path_key, process, relocate};
-use crate::{download::Job, game_files, install_state};
+use super::{
+    installation::{self, Stamp, Target, other_install},
+    path_key, process, relocate,
+};
+#[cfg(test)]
+use crate::install_state;
+use crate::{download::Job, game_files};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Component, Path, PathBuf},
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
 /// 只有已实现文件清单校验和卸载规则的厂商才显示此入口。
 pub(crate) fn supported(exe: &Path) -> bool {
     crate::catalog::hoyo_exe(exe).is_some()
-}
-
-pub(crate) struct Target {
-    pub exe: PathBuf,
-    pub profile: PathBuf,
-    pub others: Vec<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -37,26 +36,7 @@ impl Plan {
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    size: u64,
-    created: u64,
-    written: u64,
-}
-
 impl Stamp {
-    fn read(meta: fs::Metadata) -> Result<Self> {
-        ensure!(
-            meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "游戏文件包含链接或类型异常"
-        );
-        Ok(Self {
-            size: meta.len(),
-            created: meta.creation_time(),
-            written: meta.last_write_time(),
-        })
-    }
-
     fn lock(&self, path: &Path) -> Result<File> {
         let file = File::options()
             .access_mode(DELETE | FILE_READ_ATTRIBUTES)
@@ -89,14 +69,6 @@ struct Scan<'a> {
     plan: Plan,
     folders: Vec<(PathBuf, File)>,
     albums: &'a HashSet<PathBuf>,
-}
-
-fn other_install(path: &Path) -> bool {
-    super::is_exe(path)
-        && (super::recognized(path).is_some()
-            || path
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("Ninix.exe")))
 }
 
 impl Scan<'_> {
@@ -139,39 +111,8 @@ impl Scan<'_> {
 
 impl Target {
     fn pin(&self) -> Result<Vec<File>> {
-        let root = self.exe.parent().context("无效的安装位置")?;
-        ensure!(
-            root.parent().is_some() && !root.components().any(|c| c == Component::ParentDir),
-            "请选择独立的游戏安装目录"
-        );
-        let pins = game_files::pin_installation(&self.exe)?;
-        let key = path_key(&root.canonicalize()?);
-        let original = path_key(root);
-        let program = std::env::current_exe()?;
-        for protected in [&self.profile, &program] {
-            ensure!(
-                !path_key(&protected.canonicalize()?).starts_with(&key),
-                "安装目录包含 Ninix 程序或数据，无法卸载"
-            );
-        }
-        for other in &self.others {
-            if let Some(dir) = other.parent() {
-                // 暂时离线的安装无法解析为带扩展前缀的路径，仍需按登记路径比较。
-                let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
-                ensure!(
-                    !overlaps(&original, &path_key(dir))
-                        && !dir
-                            .canonicalize()
-                            .is_ok_and(|p| overlaps(&key, &path_key(&p))),
-                    "安装目录与游戏库中的其他游戏重叠"
-                );
-            }
-        }
-        check_installation(&self.exe)?;
-        ensure!(
-            !process::running_at(&self.exe, &self.exe)?,
-            "请先退出正在运行的游戏"
-        );
+        let pins = self.pin_paths()?;
+        self.check_idle()?;
         Ok(pins)
     }
 
@@ -242,13 +183,7 @@ impl Target {
 
     pub(crate) fn uninstall(&self, approved: Plan, albums: &HashSet<PathBuf>) -> Result<()> {
         let _pins = self.pin()?;
-        let _lock = File::options()
-            .create_new(true)
-            .write(true)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(self.exe.with_file_name(install_state::LOCK))
-            .context("游戏目录正在使用或不可写")?;
+        let _lock = installation::lock(self.root()?)?;
         let scan = self.scan(albums)?;
         ensure!(
             approved == scan.plan,

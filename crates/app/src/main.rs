@@ -91,6 +91,7 @@ struct Ninix {
     plan: PityInput,
     plans: std::collections::HashMap<GameId, PityInput>,
     removing: Option<ui::library::Removal>,
+    migration: Option<ui::library::Migration>,
     notice: Option<(String, bool)>,
     notice_id: u64,
 }
@@ -231,6 +232,7 @@ impl Ninix {
             plan: fresh_plan(initial),
             plans: Default::default(),
             removing: None,
+            migration: None,
             notice,
             notice_id: 0,
         };
@@ -412,7 +414,7 @@ fn open_main(
         let weak = content.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.upgrade()
-                .is_none_or(|view| !view.read(cx).uninstalling())
+                .is_none_or(|view| !view.read(cx).changing_installation())
         });
         cx.new(|_| ui::MainWindow(content))
     });
