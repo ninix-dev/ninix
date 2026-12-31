@@ -237,6 +237,8 @@ struct Change {
     mode: bool,
     #[serde(default)]
     hot: bool,
+    #[serde(default)]
+    updates: bool,
     folders: bool,
     launch: bool,
 }
@@ -246,6 +248,10 @@ impl Change {
     fn prepare(dir: &Path, old: &Path, new: &Path) -> Result<Self> {
         let mode = Mapping::read(dir, Some("modes"))?.check(old, new)?;
         let hot = Mapping::read(dir, Some("hot_update_checks"))?.check(old, new)?;
+        let old_key = crate::media::game_updates::key(old);
+        let new_key = crate::media::game_updates::key(new);
+        let updates = old_key != new_key
+            && Mapping::read(dir, Some("game_updates"))?.check(&old_key, &new_key)?;
         let folders = Mapping::read(dir, None)?.check(old, new)?;
         ensure!(
             !Options::file(dir, new).try_exists()?,
@@ -257,6 +263,7 @@ impl Change {
             new: new.into(),
             mode,
             hot,
+            updates,
             folders,
             launch,
         };
@@ -278,6 +285,12 @@ impl Change {
                 Mapping::read(dir, section)?.copy(&self.old, &self.new)?;
             }
         }
+        if self.updates {
+            Mapping::read(dir, Some("game_updates"))?.copy(
+                &crate::media::game_updates::key(&self.old),
+                &crate::media::game_updates::key(&self.new),
+            )?;
+        }
         if self.launch {
             Options::load(dir, &self.old)?.save(dir, &self.new)?;
         }
@@ -290,6 +303,10 @@ impl Change {
             if needed {
                 Mapping::read(dir, section)?.remove(remove)?;
             }
+        }
+        if self.updates {
+            Mapping::read(dir, Some("game_updates"))?
+                .remove(&crate::media::game_updates::key(remove))?;
         }
         if self.launch {
             vault::clear(&Options::file(dir, remove))?;

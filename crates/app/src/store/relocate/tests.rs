@@ -20,6 +20,7 @@ fn prefs(dir: &Path, exe: &Path) -> Result<()> {
     fs::write(
         dir.join("settings.json"),
         serde_json::to_vec(&json!({"modes":{(exe.to_str().unwrap()):"Local"},
+                "game_updates":{(exe.to_str().unwrap()):{"disabled":true}},
                 "hot_update_checks":{(exe.to_str().unwrap()):true},"offline":true,"other":7}))?,
     )?;
     fs::write(
@@ -43,6 +44,10 @@ fn verify(dir: &Path, keep: &Path, remove: &Path) -> Result<()> {
     assert_eq!(
         settings["hot_update_checks"],
         json!({(keep.to_str().unwrap()):true})
+    );
+    assert_eq!(
+        settings["game_updates"],
+        json!({(keep.to_str().unwrap()):{"disabled":true}})
     );
     assert_eq!(settings["other"], 7);
     assert_eq!(
@@ -153,6 +158,8 @@ fn paused_tasks_rollback_all_mappings() -> Result<()> {
     let change = Candidate::inspect(a.clone(), &b, None)?;
     for path in [a.parent().unwrap(), b.parent().unwrap()] {
         lib.db.save_download(&Download {
+            queued: false,
+            disk_bytes: None,
             game: "star_rail".into(),
             global: false,
             audio: 1,

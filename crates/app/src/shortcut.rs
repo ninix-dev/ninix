@@ -139,6 +139,7 @@ impl Ninix {
                                 app.launch_shortcut(id, cx)
                             }
                         }
+                        Request::GameUpdates => app.open_update_notification(cx),
                         Request::ExitForUpdate => app.exit_for_update(cx),
                     })
                     .is_err()

@@ -47,6 +47,27 @@ impl Tray {
             restore(self.0 as HWND)
         }
     }
+    pub(crate) fn notify_updates(&self, unread: usize) {
+        if self.0 == 0 || unread == 0 {
+            return;
+        }
+        let mut data = icon(self.0 as HWND);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        let title = "Ninix · 游戏更新";
+        let body = format!("有 {unread} 条未读的更新或预下载通知，点击查看游戏更新中心。");
+        for (slot, ch) in data.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
+            *slot = ch;
+        }
+        for (slot, ch) in data.szInfo.iter_mut().zip(body.encode_utf16()) {
+            *slot = ch;
+        }
+        // 即便系统未展示横幅，站内通知也已独立保存。
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
     pub fn configure(&self, enabled: bool) -> bool {
         self.0 != 0
             && unsafe {
@@ -158,6 +179,9 @@ unsafe extern "system" fn handle(
             match lp as u32 {
                 WM_LBUTTONUP => restore(hwnd),
                 WM_RBUTTONUP => menu(hwnd),
+                NIN_BALLOONUSERCLICK => {
+                    crate::instance::enqueue(crate::instance::Request::GameUpdates);
+                }
                 _ => (),
             }
             return 0;

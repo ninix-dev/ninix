@@ -10,6 +10,7 @@ struct Progress {
     step: &'static str,
     total: u64,
     finished: u64,
+    written: u64,
     pending: u64,
     reported: u64,
     received: u64,
@@ -72,6 +73,7 @@ impl Run {
                 step: "Pending",
                 total: 0,
                 finished: 0,
+                written: 0,
                 pending: 0,
                 reported: 0,
                 received: 0,
@@ -91,6 +93,7 @@ impl Run {
             step,
             total,
             finished: 0,
+            written: p.written,
             pending: 0,
             reported: 0,
             received: 0,
@@ -100,8 +103,14 @@ impl Run {
         p.emit()
     }
     pub fn advance(&self, n: u64) -> Result<()> {
+        self.advance_written(n, 0)
+    }
+
+    // 界面进度按传输量统计。只有确认写入的资源才抵扣磁盘预估，跨阶段保留。
+    pub fn advance_written(&self, n: u64, written: u64) -> Result<()> {
         self.check()?;
         let mut p = self.progress.lock().unwrap();
+        p.written = p.written.saturating_add(written);
         p.finished = p.total.min(p.finished.saturating_add(n));
         if p.finished == p.total || p.last.elapsed() >= Duration::from_millis(350) {
             p.emit()?
@@ -314,7 +323,7 @@ impl Progress {
         let finished = self.reported;
         let percent = finished as f64 / self.total.max(1) as f64;
         send(
-            &json!({"kind":"progress","step":self.step,"total":self.total,"finished":finished,"speed":self.speed,"percent":percent}),
+            &json!({"kind":"progress","step":self.step,"total":self.total,"finished":finished,"written":self.written,"speed":self.speed,"percent":percent}),
         )?;
         Ok(())
     }
@@ -323,6 +332,18 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn written_bytes_are_independent_of_steps_and_compression() -> Result<()> {
+        let run = Run::new(Arc::new(AtomicBool::new(false)))?;
+        run.step("Downloading", 100)?;
+        run.advance_written(30, 105)?;
+        run.advance(10)?;
+        assert_eq!(run.progress.lock().unwrap().finished, 40);
+        run.step("Cleaning", 0)?;
+        assert_eq!(run.progress.lock().unwrap().written, 105);
+        Ok(())
+    }
+
     #[test]
     fn thread_override_bounds_and_metered_resume() -> Result<()> {
         let cancel = Arc::new(AtomicBool::new(false));

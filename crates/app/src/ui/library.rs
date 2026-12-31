@@ -59,13 +59,28 @@ impl Ninix {
                 .gap(px(10.))
                 .child(title(
                     "游戏库",
-                    format!(
-                        "共 {} 款游戏    /    累计游玩 {}",
-                        games.len(),
-                        duration(total)
-                    ),
+                    if width < 900. {
+                        format!("{} 款游戏 · {}", games.len(), duration(total))
+                    } else {
+                        format!(
+                            "共 {} 款游戏    /    累计游玩 {}",
+                            games.len(),
+                            duration(total)
+                        )
+                    },
                 ))
                 .child(space())
+                .child(button(
+                    cx,
+                    Action::Download(downloads::Event::Center),
+                    "refresh-cw",
+                    "更新中心",
+                    false,
+                ))
+                .child(
+                    small(cx, Action::Download(downloads::Event::List), "download")
+                        .tooltip(hint("下载管理")),
+                )
                 .child(button(
                     cx,
                     Action::Space(SpaceEvent::Open),

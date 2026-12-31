@@ -106,6 +106,9 @@ pub(crate) struct Updates {
     error: Option<String>,
 }
 impl Updates {
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.focus.is_some()
+    }
     fn cancel(&mut self) {
         if let Some(progress) = self.progress.take() {
             progress.cancel();

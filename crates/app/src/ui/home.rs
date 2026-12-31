@@ -136,7 +136,7 @@ impl Ninix {
         } else if self
             .downloads
             .preloading(data)
-            .is_some_and(|task| task.busy())
+            .is_some_and(|task| task.scheduled())
         {
             // 保留启动按钮的位置。暂停预下载释放安装锁之后，才可启动当前游戏。
             launch = launch.child(

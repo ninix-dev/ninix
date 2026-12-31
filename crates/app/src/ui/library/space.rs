@@ -171,7 +171,7 @@ impl Ninix {
         }
     }
 
-    fn scan_space(&mut self, filter: Option<char>, cx: &mut Cx) {
+    pub(in crate::ui) fn scan_space(&mut self, filter: Option<char>, cx: &mut Cx) {
         let cancel = Arc::new(AtomicBool::new(false));
         let targets: Vec<_> = self
             .lib

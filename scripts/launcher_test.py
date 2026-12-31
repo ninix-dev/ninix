@@ -235,7 +235,7 @@ fn main() {
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
             path = str(b.parent)
             db.execute(
-                "INSERT INTO download_tasks VALUES(?,?,0,0,?,0,'plugin','1.0@fixture',NULL,NULL,NULL,NULL)",
+                storage.INSERT_DOWNLOAD + "(?,?,0,0,?,0,'plugin','1.0@fixture',NULL,NULL,NULL,NULL)",
                 (path.lower(), 'genshin', path),
             )
         session(['blocked'], launch)
@@ -245,7 +245,9 @@ fn main() {
         marker.write_text('2.0.0')
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
             db.execute("UPDATE download_tasks SET op='update', target='2.0.0'")
-        session(['@home-game2', 'delay=.4', '1122,606', 'delay=.5', '716,400', 'delay=.5',
+        # 本地示例程序没有产品标识，从下载管理打开该目录的模拟更新任务。
+        session(['@home-game2', 'delay=.4', '810,606', 'delay=.45', '945,199', 'delay=.5',
+                 'update-detail', '716,400', 'delay=.5',
                  'forgotten', '1045,606', 'delay=.8', 'home-blocked'])
         assert storage.download(profile) is None and marker.is_file() and count(3)
         session(['shortcut-blocked'], launch)
@@ -254,7 +256,7 @@ fn main() {
         marker.unlink()
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
             db.execute(
-                "INSERT INTO download_tasks VALUES(?,?,0,1,?,0,'pre','3.0.0',NULL,NULL,NULL,NULL)",
+                storage.INSERT_DOWNLOAD + "(?,?,0,1,?,0,'pre','3.0.0',NULL,NULL,NULL,NULL)",
                 (path.lower(), 'genshin', path),
             )
         session([lambda *_: verify(4), lambda *_: wait(lambda: finished(4), '恢复后未计时')], launch)

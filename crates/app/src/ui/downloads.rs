@@ -7,18 +7,37 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+pub(crate) mod alerts;
+mod center;
 mod folders;
 mod preload;
 pub(super) use preload::HomeUpdate;
+mod manager;
+mod queue;
 mod tasks;
+use queue::State;
 pub(crate) mod tuning;
 use tasks::Transfer;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Event {
     Tuning(tuning::Edit),
+    Alerts(alerts::Edit),
     Open(u64),
     List,
+    Center,
+    StopCheck,
+    UpdateTab(bool),
+    ToggleUpdate(usize),
+    SelectUpdates,
+    ApplyUpdates,
+    Parallel(u8),
+    PauseAll,
+    ResumeAll,
+    ResumeHeld,
+    Reorder(u64, u64),
+    Refresh,
+    Storage(Option<char>),
     Install,
     Close,
     Manage(usize),
@@ -97,6 +116,11 @@ pub(crate) struct Downloads {
     tasks: Vec<Transfer>,
     detail: Option<u64>,
     list: bool,
+    center: Option<center::Center>,
+    inbox: Option<alerts::Tab>,
+    desktop_pending: bool,
+    volumes: Vec<crate::store::volumes::Volume>,
+    revision: u64,
 }
 
 impl Downloads {
@@ -104,7 +128,7 @@ impl Downloads {
         let tasks = db
             .downloads()?
             .into_iter()
-            .map(|(row, progress)| Ok(Transfer::new(Job::restore(row)?, progress)))
+            .map(|(row, progress)| Transfer::restore(row, progress))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             bandwidth: Default::default(),
@@ -118,6 +142,11 @@ impl Downloads {
             tasks,
             detail: None,
             list: false,
+            center: None,
+            inbox: None,
+            desktop_pending: false,
+            volumes: vec![],
+            revision: 0,
         })
     }
 
@@ -129,6 +158,8 @@ impl Downloads {
         self.focus.is_some()
             && self.detail.is_none()
             && !self.list
+            && self.center.is_none()
+            && self.inbox.is_none()
             && self.draft.job.fresh
             && !self.draft.busy()
     }
@@ -159,6 +190,8 @@ impl Downloads {
 
     pub(crate) fn close_dialog(&mut self) {
         self.focus = None;
+        self.center = None;
+        self.inbox = None;
         self.tuning = None;
         self.detail = None;
         self.list = false;
@@ -171,8 +204,7 @@ impl Downloads {
 
     fn remove_task(&mut self, id: u64) {
         self.tasks.retain(|t| t.id != id);
-        if self.detail == Some(id) || (self.list && self.tasks.is_empty() && self.tuning.is_none())
-        {
+        if self.detail == Some(id) {
             self.close_dialog();
         }
     }
@@ -182,11 +214,15 @@ impl Downloads {
         game: Option<Product>,
         exe: Option<&Path>,
     ) -> Option<(&'static str, &'static str)> {
-        let task = self.tasks.iter().find(|t| t.applies_to(game, exe))?;
+        let Some(task) = self.tasks.iter().find(|t| t.applies_to(game, exe)) else {
+            return self.preloads.badge(exe?);
+        };
         Some(if task.stopping {
             ("pause", "正在暂停")
         } else if task.busy() {
             ("circle-dot", task.phase())
+        } else if task.state.ready() || task.state == State::Held {
+            ("clock", task.phase())
         } else if task.error.is_some() {
             ("refresh-cw", "任务中断")
         } else {
@@ -245,7 +281,7 @@ impl Transfer {
     fn transfer_control(&self) -> (Event, &'static str, &'static str) {
         if self.stopping {
             (Event::Open(self.id), "circle-dot", "等待")
-        } else if self.busy() {
+        } else if self.scheduled() {
             (Event::Pause(self.id), "pause", "暂停")
         } else if self.error.is_some() {
             (Event::Resume(self.id), "refresh-cw", "重试")
@@ -262,7 +298,7 @@ impl Transfer {
             return "任务中断";
         }
         if !self.busy() {
-            return "已暂停";
+            return self.state.label();
         }
         if !self.pending() {
             return if self.job.op == Op::VoiceInfo {
@@ -400,9 +436,16 @@ impl Ninix {
     pub(crate) fn download_event(&mut self, e: Event, cx: &mut Cx) -> Result<()> {
         match e {
             Event::Tuning(edit) => return self.edit_tuning(edit, cx),
+            Event::Alerts(edit) => return self.alert_event(edit, cx),
+            Event::Center
+            | Event::StopCheck
+            | Event::UpdateTab(_)
+            | Event::ToggleUpdate(_)
+            | Event::SelectUpdates
+            | Event::ApplyUpdates => return self.update_center_event(e, cx),
             Event::Close if self.downloads.tuning.is_some() => {
                 self.downloads.tuning = None;
-                if !self.downloads.list || self.downloads.tasks.is_empty() {
+                if !self.downloads.list {
                     self.downloads.close_dialog();
                 }
                 return Ok(());
@@ -413,8 +456,35 @@ impl Ninix {
                 }
                 return Ok(());
             }
+            Event::Parallel(n) => {
+                self.media.set_tuning(
+                    &self.lib.dir,
+                    crate::download::Tuning {
+                        parallel: n,
+                        ..self.media.tuning()
+                    },
+                )?;
+                self.schedule_downloads(cx);
+                return Ok(());
+            }
+            Event::Storage(drive) => {
+                self.enter_page(Page::Games, cx);
+                self.scan_space(drive, cx);
+                return Ok(());
+            }
+            Event::Reorder(from, to) => {
+                self.downloads.reorder(from, to, &self.lib.db)?;
+                self.schedule_downloads(cx);
+                return Ok(());
+            }
+            Event::Refresh => {
+                self.schedule_downloads(cx);
+                return Ok(());
+            }
             Event::List | Event::Open(_) => {
                 let d = &mut self.downloads;
+                d.center = None;
+                d.inbox = None;
                 if let Event::Open(id) = e {
                     if d.task(id).is_none() {
                         return Ok(());
@@ -426,6 +496,9 @@ impl Ninix {
                     d.list = true;
                 }
                 d.focus = Some(cx.focus_handle());
+                if d.list {
+                    self.schedule_downloads(cx);
+                }
                 return Ok(());
             }
             Event::Install
@@ -486,24 +559,45 @@ impl Ninix {
                 }
                 return Ok(());
             }
-            Event::Pause(id) => {
-                if let Some(task) = self.downloads.task_mut(id) {
-                    task.pause();
+            Event::Pause(_)
+            | Event::PauseAll
+            | Event::Resume(_)
+            | Event::ResumeAll
+            | Event::ResumeHeld => {
+                let id = match e {
+                    Event::Pause(id) | Event::Resume(id) => Some(id),
+                    _ => None,
+                };
+                let state = if matches!(e, Event::Pause(_) | Event::PauseAll) {
+                    State::Paused
+                } else {
+                    ensure!(!self.media.offline(), "请先在设置里关闭离线模式");
+                    State::Waiting
+                };
+                if id == Some(self.downloads.draft.id) {
+                    self.downloads.draft.pause();
+                    return Ok(());
                 }
+                self.downloads.set_state(
+                    &self.lib.db,
+                    id,
+                    state,
+                    matches!(e, Event::ResumeHeld),
+                )?;
+                if state == State::Waiting && id.is_some() && !self.downloads.list {
+                    self.downloads.close_dialog();
+                }
+                self.schedule_downloads(cx);
                 return Ok(());
             }
             Event::Forget(id) => {
                 let d = &mut self.downloads;
                 let t = d.task(id).context("任务已结束")?;
-                ensure!(!t.busy(), "请先暂停下载");
+                ensure!(!t.scheduled(), "请先暂停下载");
                 self.lib.db.clear_download(&t.job.path)?;
                 d.remove_task(id);
+                self.schedule_downloads(cx);
                 return Ok(());
-            }
-            Event::Resume(id) => {
-                let task = self.downloads.task(id).context("任务已结束")?;
-                ensure!(!task.busy(), "该任务正在进行");
-                return self.start_download(task.job.op, Some(id), cx);
             }
             Event::Reservation => {
                 if self.lib.data.preview == Some(Product::Hoyo(LauncherGame::NexusAnima)) {
@@ -619,31 +713,11 @@ impl Ninix {
             }
             if resume.is_none() {
                 let info = source.info.as_ref().context("请先检查版本")?;
-                job.target = if matches!(op, Op::VoiceAdd | Op::VoiceRemove) {
-                    ensure!(
-                        job.op == Op::VoiceInfo
-                            && info.voices.iter().any(|v| v.bit == job.audio)
-                            && (info.audio & job.audio != 0) == (op == Op::VoiceRemove),
-                        "请重新检查语音包"
-                    );
-                    ensure!(
-                        op != Op::VoiceRemove || info.audio != job.audio,
-                        "请至少保留一种语音"
-                    );
-                    &info.voice_target
-                } else if op == Op::Plugin {
-                    ensure!(
-                        job.op == Op::PluginInfo && !info.plugins.is_empty(),
-                        "请先检查插件"
-                    );
-                    &info.plugin_target
-                } else if op == Op::Pre {
-                    &info.pre
-                } else {
-                    &info.latest
-                }
-                .clone();
-                ensure!(!job.target.is_empty(), "未获取到可用版本");
+                let task = queue::confirmed(job, op, info)?;
+                d.enqueue(&self.lib.db, task)?;
+                d.close_dialog();
+                self.schedule_downloads(cx);
+                return Ok(());
             }
         }
         job.op = op;
@@ -665,25 +739,28 @@ impl Ninix {
         )?;
         let task = if let Some(id) = resume {
             d.task_mut(id).context("任务已结束")?
-        } else if op.query() {
+        } else {
             d.draft = Transfer::new(job, None);
             &mut d.draft
-        } else {
-            d.tasks.push(Transfer::new(job, None));
-            d.tasks.last_mut().unwrap()
         };
         let id = task.id;
+        if task.progress.is_some() && op != Op::Pre {
+            // 续传前的完整安装大小已包含部分落盘文件，改用安装组件的复查结果。
+            task.disk = None;
+        }
         task.control = Some(control);
         task.error = None;
         task.stopping = false;
-        if !op.query() && !d.list {
-            d.close_dialog();
-        }
         cx.spawn(async move |this, cx| {
             while let Ok(reply) = rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
+                        let finished = !matches!(reply, Reply::Progress(_))
+                            && app.downloads.task(id).is_some();
                         app.download_reply(id, reply, cx);
+                        if finished {
+                            app.schedule_downloads(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -700,12 +777,44 @@ impl Ninix {
         let d = &mut self.downloads;
         let Some(task) = d.task_mut(id) else { return };
         if let Reply::Progress(progress) = reply {
+            if progress.step == "Downloading" {
+                task.checked_space = None;
+            }
             task.progress = Some(progress);
             return;
         }
         task.control = None;
         task.stopping = false;
         let job = task.job.clone();
+        if let Reply::Error {
+            required: Some(bytes),
+            ..
+        } = &reply
+            && task.pending()
+            && task.state.ready()
+        {
+            task.checked_space = Some(*bytes);
+            task.state = State::Space;
+            return;
+        }
+        if task.pending() && !matches!(reply, Reply::Done { .. }) {
+            if task.state != State::Held {
+                task.state = State::Paused;
+            }
+            if let Reply::Error { message, .. } = reply {
+                task.error = Some(message);
+            }
+            if let Err(e) = d.persist(&self.lib.db) {
+                self.message(format!("无法保存队列 · {e}"), true, cx);
+            } else if d.focus.is_none() && d.task(id).is_some_and(|t| t.error.is_some()) {
+                self.message(
+                    format!("{} · 下载任务失败，请查看详情", job.game.title()),
+                    true,
+                    cx,
+                );
+            }
+            return;
+        }
         match reply {
             Reply::Info(info) => {
                 if d.draft.id == id {
@@ -718,11 +827,33 @@ impl Ninix {
                     } else {
                         d.preloads.record(&job, &info);
                     }
+                    let saved = if job.op == Op::Info && !job.fresh {
+                        self.lib
+                            .data
+                            .games
+                            .iter()
+                            .find(|g| job.matches(&g.path) && g.product() == Some(job.game))
+                            .map(|g| {
+                                self.media.observe_update(
+                                    &self.lib.dir,
+                                    &g.path,
+                                    &job,
+                                    &info,
+                                    false,
+                                )
+                            })
+                            .transpose()
+                    } else {
+                        Ok(None)
+                    };
                     d.draft.info = Some(info);
+                    if let Err(e) = saved {
+                        self.message(format!("未能更新游戏通知 · {e}"), true, cx);
+                    }
                 }
             }
             Reply::Paused | Reply::Progress(_) | Reply::Budget => (),
-            Reply::Error { message } => {
+            Reply::Error { message, .. } => {
                 task.error = Some(message);
                 if d.focus.is_none() {
                     self.message(
@@ -737,6 +868,14 @@ impl Ninix {
                 repaired,
             } => {
                 d.preloads.finished(&job);
+                let notice_result = self
+                    .lib
+                    .data
+                    .games
+                    .iter()
+                    .find(|g| job.matches(&g.path) && g.product() == Some(job.game))
+                    .map(|g| self.media.complete_update(&self.lib.dir, &g.path, job.op))
+                    .transpose();
                 let summary = if job.op == Op::Repair {
                     format!(
                         "{} · 校验完成，已修复 {repaired} 个游戏文件",
@@ -769,6 +908,8 @@ impl Ninix {
                 }
                 if let Err(e) = cleared {
                     self.message(format!("无法清除任务记录 · {e}"), true, cx);
+                } else if let Err(e) = notice_result {
+                    self.message(format!("{summary}，但未能更新通知 · {e}"), true, cx);
                 } else {
                     self.message(summary, false, cx);
                 }
@@ -792,15 +933,25 @@ impl Ninix {
                 .w(px(792.))
                 .child(tuning.render(cx))
         } else {
-            let body = if d.list {
-                d.task_list(cx, f32::from(size.height))
+            let body = if let Some(tab) = d.inbox {
+                self.alert_view(tab, cx, f32::from(size.height))
+            } else if let Some(center) = &d.center {
+                center.view(self, cx, f32::from(size.height))
+            } else if d.list {
+                d.task_list(cx, f32::from(size.height), self.media.tuning().parallel)
             } else if let Some(picker) = &d.folder {
                 picker.render(cx)
             } else {
                 self.download_options(cx)
             };
             col()
-                .w(px(if d.folder.is_some() { 720. } else { 568. }))
+                .w(px(if d.list || d.center.is_some() || d.inbox.is_some() {
+                    810.
+                } else if d.folder.is_some() {
+                    720.
+                } else {
+                    568.
+                }))
                 .p(px(24.))
                 .gap(px(18.))
                 .rounded(px(16.))
@@ -875,6 +1026,9 @@ impl Ninix {
                 colors().text,
             ))
             .child(space())
+            .when(d.pending(), |s| {
+                s.child(small(cx, action(Event::List), "download").tooltip(hint("下载管理")))
+            })
             .when(!locked && !job.fresh, |s| {
                 s.child(
                     small(cx, action(Event::Run(job.op)), "refresh-cw")
@@ -972,6 +1126,28 @@ impl Ninix {
                     }),
             );
         }
+        if matches!(d.state, State::Space | State::Missing) {
+            body = body.child(
+                row()
+                    .gap(px(8.))
+                    .child(subtitle("释放空间后会自动重试"))
+                    .child(space())
+                    .child(button(
+                        cx,
+                        action(Event::Storage(d.drive())),
+                        "chart-column",
+                        "存储空间",
+                        false,
+                    ))
+                    .child(button(
+                        cx,
+                        action(Event::Refresh),
+                        "refresh-cw",
+                        "重新检查",
+                        false,
+                    )),
+            );
+        }
         if let Some(err) = &d.error {
             body = body.child(
                 text(err, 14., colors().error)
@@ -1062,7 +1238,16 @@ impl Transfer {
                         );
                 }
             } else if info.free < v.disk.saturating_add(256 << 20) {
-                line = line.child(text("磁盘可用空间不足", 14., colors().error));
+                line = line
+                    .child(text("空间不足，释放后自动安装", 14., colors().error))
+                    .child(space())
+                    .child(button(
+                        cx,
+                        action(Event::Run(Op::VoiceAdd)),
+                        "clock",
+                        "加入队列",
+                        true,
+                    ));
             } else {
                 line = line
                     .child(subtitle("仅安装所选语言，安装后可在游戏内切换。"))
@@ -1118,7 +1303,7 @@ impl Transfer {
             line = line
                 .child(strong(status, 15., colors().text))
                 .child(space());
-            if !self.busy() {
+            if !self.scheduled() {
                 line = line
                     .child(subtitle(match self.job.op {
                         Op::Update | Op::Repair | Op::VoiceRemove => "移除后可能仍需更新或修复",
@@ -1198,7 +1383,14 @@ impl Transfer {
                 line = if info.enough_space() {
                     line.child(subtitle("请先退出游戏")).child(run(Op::Plugin))
                 } else {
-                    line.child(strong("磁盘可用空间不足", 14., colors().error))
+                    line.child(strong("空间不足", 14., colors().error))
+                        .child(button(
+                            cx,
+                            action(Event::Run(Op::Plugin)),
+                            "clock",
+                            "加入队列",
+                            true,
+                        ))
                 };
                 return body
                     .child(subtitle(&format!(
@@ -1222,9 +1414,17 @@ impl Transfer {
                     .child(stat("安装大小", size(info.disk), colors().text));
                 line = if !info.enough_space() && !info.resume {
                     line.child(strong(
-                        "磁盘可用空间不足，请更改安装位置",
+                        "空间不足，请更改位置或排队等待",
                         14.,
                         colors().error,
+                    ))
+                    .child(space())
+                    .child(button(
+                        cx,
+                        action(Event::Run(Op::Install)),
+                        "clock",
+                        "加入队列",
+                        true,
                     ))
                 } else {
                     line.child(space()).child(run(Op::Install))
@@ -1331,7 +1531,13 @@ impl Transfer {
                             );
                         }
                         if !info.enough_space() {
-                            line = line.child(strong("磁盘可用空间不足", 14., colors().error));
+                            line = line.child(button(
+                                cx,
+                                action(Event::Run(Op::Pre)),
+                                "clock",
+                                "排队预下载",
+                                true,
+                            ));
                         } else {
                             line = line.child(button(
                                 cx,

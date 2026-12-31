@@ -21,7 +21,7 @@ pub use tasks::{Download, Progress};
 
 pub const FILE_NAME: &str = "ninix.db";
 const SCHEMA: &str = include_str!("schema.sql");
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 const APP_ID: i32 = 0x4e494e58;
 
 #[derive(Clone)]
@@ -151,6 +151,7 @@ fn validate_backup(conn: &Connection) -> Result<()> {
             2 => include_str!("v2_downloads.sql"),
             3 => include_str!("v3_downloads.sql"),
             4 => include_str!("v4_downloads.sql"),
+            5 => include_str!("v5_downloads.sql"),
             _ => anyhow::bail!("无法识别下载任务表"),
         })?;
     }

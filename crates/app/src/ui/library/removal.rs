@@ -51,7 +51,7 @@ impl Ninix {
         Ok(i)
     }
 
-    pub(super) fn ensure_idle(&self, exe: &Path) -> Result<()> {
+    pub(in crate::ui) fn ensure_idle(&self, exe: &Path) -> Result<()> {
         self.removal_index(exe)?;
         ensure!(
             !self.downloads.has_task_in(exe),
@@ -196,6 +196,18 @@ impl Ninix {
         crate::launch_options::Options::default()
             .save(&self.lib.dir, path)
             .context("已从游戏库移除，但未能清除该安装的启动设置")?;
+        let key = crate::media::game_updates::key(path);
+        if !self
+            .lib
+            .data
+            .games
+            .iter()
+            .any(|g| crate::media::game_updates::key(&g.path) == key)
+        {
+            self.media
+                .remove_watch(&self.lib.dir, path)
+                .context("已从游戏库移除，但未能清除更新通知")?;
+        }
         self.media
             .set_hot_update_check(&self.lib.dir, path, None)
             .context("已从游戏库移除，但未能清除热更新设置")

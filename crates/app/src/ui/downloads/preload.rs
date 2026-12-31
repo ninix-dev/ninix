@@ -1,9 +1,10 @@
-//! 首页版本检查只查询当前安装。后台版本查询不接管下载面板，也不写入任务表。
+//! 首页与全库检查共用按目录隔离的查询和缓存。后台查询不写入任务表。
 use super::*;
 use crate::ui::game_settings::size;
 use gpui::{Bounds, Pixels};
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -18,7 +19,8 @@ struct Check {
     update: Option<String>,
     plugin_update: bool,
     hot_update: bool,
-    probe: Option<Control>,
+    probe: Option<Arc<Control>>,
+    failed: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,6 +31,10 @@ pub(in crate::ui) enum HomeUpdate<'a> {
 }
 
 impl Check {
+    fn due(&self, interval: Duration) -> bool {
+        self.probe.is_none() && self.at.elapsed() >= interval
+    }
+
     fn next(&self) -> Option<HomeUpdate<'_>> {
         if let Some(version) = &self.update {
             Some(HomeUpdate::Game(version))
@@ -47,6 +53,7 @@ impl Check {
             plugin_update: info.is_some_and(|i| i.local == i.latest && i.plugin_update),
             hot_update: info.is_some_and(Info::hot_available),
             probe: None,
+            failed: false,
         }
     }
 }
@@ -77,21 +84,52 @@ impl Preloads {
         }
     }
 
-    pub(super) fn cancel(&mut self) {
-        for check in self.by_dir.values() {
+    pub(super) fn stop_checks(&mut self) {
+        self.by_dir.retain(|_, check| {
             if let Some(probe) = &check.probe {
                 probe.pause();
+                return false;
             }
+            true
+        });
+    }
+
+    pub(super) fn status(&self, exe: &Path) -> &'static str {
+        match crate::catalog::install_root(exe).and_then(|root| self.by_dir.get(root)) {
+            Some(check) if check.probe.is_some() => "检查中",
+            Some(check) if check.failed => "检查失败",
+            Some(_) => "已检查",
+            None => "待检查",
         }
+    }
+
+    pub(super) fn badge(&self, exe: &Path) -> Option<(&'static str, &'static str)> {
+        let check = self.by_dir.get(crate::catalog::install_root(exe)?)?;
+        match check.next() {
+            Some(HomeUpdate::Game(_)) => Some(("refresh-cw", "游戏可更新")),
+            Some(HomeUpdate::Plugin) => Some(("refresh-cw", "插件可更新")),
+            Some(HomeUpdate::Hot) => Some(("refresh-cw", "有热更新")),
+            None if check.offer.as_ref().is_some_and(|o| !o.cached) => {
+                Some(("download", "可预下载"))
+            }
+            None => None,
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.stop_checks();
         self.by_dir.clear();
     }
 
     pub(super) fn record(&mut self, job: &Job, info: &Info) {
         if !job.fresh {
-            self.by_dir.insert(
+            let previous = self.by_dir.insert(
                 job.path.clone(),
                 Check::from_info(Instant::now(), Some(info)),
             );
+            if let Some(probe) = previous.and_then(|s| s.probe) {
+                probe.pause();
+            }
         }
     }
 
@@ -112,6 +150,7 @@ impl Preloads {
                 Check {
                     at: Instant::now(),
                     probe: None,
+                    failed: false,
                     update: None,
                     plugin_update,
                     hot_update,
@@ -151,85 +190,118 @@ impl Ninix {
         Some(result)
     }
 
-    /// 复用首页可见时的低频时钟。按安装目录区分国服、国际服和同一游戏的多份副本。
+    /// 窗口隐藏时也会触发。已检查的安装按各自的完成时间计算下一次检查。
     pub(crate) fn check_preload(&mut self, cx: &mut Cx) {
-        if self.changing_installation() {
-            return;
-        }
-        let d = &mut self.downloads;
-        if self.page != Page::Home
+        let hours = self.media.game_check_hours();
+        let d = &self.downloads;
+        if hours == 0
             || self.media.offline()
-            || self.lib.running(self.lib.data.selected)
-            || self.lib.starting(self.lib.data.selected)
-            || self.game_settings.as_ref().is_some_and(|d| d.operating())
+            || self.changing_installation()
+            || d.center.is_some()
             || d.draft.busy()
-            || d.selected_task(&self.lib.data).is_some()
         {
             return;
         }
-        let Some(game) = self.lib.data.current() else {
-            return;
-        };
-        let Some(product) = game.product() else {
-            return;
-        };
-        let Some(root) = crate::catalog::install_root(&game.path) else {
-            return;
-        };
-        if d.preloads
+        let interval = Duration::from_secs(u64::from(hours) * 3600);
+        let active = d
+            .preloads
             .by_dir
-            .get(root)
-            .is_some_and(|s| s.at.elapsed() < Duration::from_secs(900))
-        {
-            return;
+            .values()
+            .filter(|s| s.probe.is_some())
+            .count();
+        let mut slots = center::MAX_CHECKS.saturating_sub(active);
+        let selected = self.lib.data.selected;
+        let games = &self.lib.data.games;
+        // 优先检查首页安装。重复的启动入口在第一份查询创建后即共享在途标记。
+        for i in std::iter::once(selected).chain((0..games.len()).filter(|i| *i != selected)) {
+            if slots == 0 {
+                break;
+            }
+            let Some(game) = self.lib.data.games.get(i) else {
+                continue;
+            };
+            let exe = &game.path;
+            let Some(root) = crate::catalog::install_root(exe) else {
+                continue;
+            };
+            if self
+                .downloads
+                .preloads
+                .by_dir
+                .get(root)
+                .is_some_and(|s| !s.due(interval))
+                || !self.media.watches(exe)
+                || Product::from_exe(exe).is_none()
+            {
+                continue;
+            }
+            let Ok(product) = self.update_candidate(exe) else {
+                continue;
+            };
+            let exe = exe.clone();
+            let root = root.to_owned();
+            self.probe_installation(exe, root, product, cx);
+            slots -= 1;
         }
+    }
 
-        let root = root.to_owned();
-        let exe = game.path.clone();
-        let check_hot =
-            product == Product::Hoyo(LauncherGame::Genshin) && self.media.checks_hot_updates(&exe);
-        let at = Instant::now();
-        let probe = Control::default();
-        let check = d
+    fn probe_installation(&mut self, exe: PathBuf, root: PathBuf, product: Product, cx: &mut Cx) {
+        let hot = self.media.checks_hot_updates(&exe);
+        let probe = Arc::new(Control::default());
+        let state = self
+            .downloads
             .preloads
             .by_dir
             .entry(root.clone())
-            .or_insert_with(|| Check::from_info(at, None));
-        check.at = at;
-        check.plugin_update = false;
-        check.probe = Some(probe.clone());
-        let work = cx.background_spawn(async move { probe.inspect(&exe, product, check_hot).ok() });
+            .or_insert_with(|| Check::from_info(Instant::now(), None));
+        state.probe = Some(probe.clone());
+        let worker = probe.clone();
+        let path = exe.clone();
+        let work = cx.background_spawn(async move { worker.inspect(&path, product, hot) });
         cx.spawn(async move |this, cx| {
-            let info = work.await;
+            let result = work.await;
             let _ = this.update(cx, |app, cx| {
-                // 手动刷新或下载完成后，较早的版本查询不能覆盖新结果。
-                let Some(state) = app
+                // 关停、手动检查、迁移和移除后，旧管道返回的结果一律丢弃。
+                if !app
                     .downloads
                     .preloads
                     .by_dir
-                    .get_mut(&root)
-                    .filter(|s| s.at == at)
-                else {
-                    return;
-                };
-                let manual_plugin = state.plugin_update;
-                *state = Check::from_info(at, info.as_ref());
-                state.plugin_update |= manual_plugin;
-                if app
-                    .lib
-                    .data
-                    .current()
-                    .and_then(|g| crate::catalog::install_root(&g.path))
-                    == Some(root.as_path())
+                    .get(&root)
+                    .and_then(|s| s.probe.as_ref())
+                    .is_some_and(|p| Arc::ptr_eq(p, &probe))
                 {
-                    if check_hot
-                        && info.is_some_and(|i| i.hot_check_failed)
-                        && app.page == Page::Home
-                    {
-                        app.message("热更新检查失败，可在「更新与预下载」中重试", true, cx);
-                    }
-                    cx.notify();
+                    return;
                 }
+                if app.media.game_check_hours() == 0
+                    || !app.media.watches(&exe)
+                    || app.media.checks_hot_updates(&exe) != hot
+                    || app.update_candidate(&exe).ok() != Some(product)
+                {
+                    app.downloads.preloads.forget(&exe);
+                    return;
+                }
+                match result {
+                    Ok((job, info)) => {
+                        app.downloads.preloads.record(&job, &info);
+                        app.record_update(&exe, &job, &info, true, cx);
+                        if hot
+                            && info.hot_check_failed
+                            && app.page == Page::Home
+                            && app.lib.data.current().is_some_and(|g| g.path == exe)
+                        {
+                            app.message("热更新检查失败，可在「更新与预下载」中重试", true, cx);
+                        }
+                    }
+                    Err(_) => {
+                        // 暂时离线时保留上一次可用结果，并按正常间隔重试。
+                        if let Some(state) = app.downloads.preloads.by_dir.get_mut(&root) {
+                            state.probe = None;
+                            state.failed = true;
+                            state.at = Instant::now();
+                        }
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -419,6 +491,27 @@ mod tests {
             free: 0,
             audio: 1,
         }
+    }
+
+    #[test]
+    fn automatic_checks_wait_for_interval_and_cancel_pending_probes() {
+        let mut cache = Preloads::default();
+        let mut check = Check::from_info(Instant::now() - Duration::from_secs(3601), None);
+        assert!(check.due(Duration::from_secs(3600)));
+        assert!(!check.due(Duration::from_secs(3 * 3600)));
+        check.probe = Some(Arc::new(Control::default()));
+        assert!(!check.due(Duration::from_secs(3600)));
+        cache.by_dir.insert("cn".into(), check);
+        cache.by_dir.insert(
+            "global".into(),
+            Check::from_info(Instant::now(), Some(&info("3.0", "4.0"))),
+        );
+        cache.stop_checks();
+        assert!(!cache.by_dir.contains_key(Path::new("cn")));
+        assert_eq!(
+            cache.badge(Path::new("global/StarRail.exe")),
+            Some(("refresh-cw", "游戏可更新"))
+        );
     }
 
     #[test]

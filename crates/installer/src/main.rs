@@ -206,11 +206,8 @@ fn execute(r: Request, run: Run) -> Result<Value> {
             && (r.op != Op::Update || local != latest),
         "可用版本已变化，请重新检查"
     );
-    ensure!(
-        free.saturating_sub(256 << 20) >= if r.fresh && resume { 0 } else { disk }
-            && free >= 256 << 20,
-        "可用磁盘空间不足"
-    );
+    let needed = if r.fresh && resume { 0 } else { disk };
+    disk::require_space(free, needed.saturating_add(256 << 20))?;
     run.check()?;
     let _lease = disk::lock(&root, exe, &run)?;
     ensure!(
@@ -329,7 +326,11 @@ fn main() -> ExitCode {
             } else {
                 format!("{e:#}")
             };
-            let _ = send(&json!({"kind":"error","message":message}));
+            let mut error = json!({"kind":"error","message":message});
+            if let Some(space) = e.downcast_ref::<disk::SpaceNeeded>() {
+                error["required"] = space.0.into();
+            }
+            let _ = send(&error);
             return ExitCode::FAILURE;
         }
     };

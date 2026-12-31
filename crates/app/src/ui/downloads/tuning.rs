@@ -271,6 +271,7 @@ impl Ninix {
                     Tuning {
                         limit_kib,
                         threads: d.threads,
+                        ..self.media.tuning()
                     },
                 )?;
                 self.downloads.bandwidth.set_limit(limit_kib);
@@ -347,6 +348,7 @@ mod tests {
             let draft = Draft::new(Tuning {
                 limit_kib: rate,
                 threads: 16,
+                ..Tuning::default()
             });
             assert_eq!(parse_limit(&draft.rate), Some(rate));
         }

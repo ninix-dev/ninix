@@ -38,6 +38,10 @@ ninix-dev/
    │  │  ├─ play/history.rs       拆分跨日会话，汇总日、周和月时长
    │  │  ├─ ui/playtime.rs        首页游玩统计和每日起点
    │  │  ├─ download/bandwidth.rs 多进程共享下载额度
+   │  │  ├─ ui/downloads/alerts.rs 通知中心和检查设置，通知记录与去重在 media/game_updates.rs
+   │  │  ├─ ui/downloads/center.rs 游戏更新中心、后台检查和批量确认，界面在 center/view.rs
+   │  │  ├─ ui/downloads/queue.rs 下载调度、并行上限和同盘空间预估
+   │  │  ├─ ui/downloads/manager.rs 任务列表、拖动排序和磁盘入口
    │  │  ├─ ui/downloads/tuning.rs 下载限速和线程设置
    │  │  ├─ ui/components/        按钮、标签、指针提示、共用设置控件
    │  │  ├─ ui/components.rs      布局、文字、图标、毛玻璃、进度条
@@ -117,7 +121,7 @@ flowchart LR
 | 数据目录或表结构 | `crates/storage/src/schema.sql`、数据库版本识别、恢复校验、`scripts/storage_fixture.py` 和 `crates/app/src/profile.rs` |
 | 游戏进程与计时 | `play.rs` 在主窗口初始化后定期检查尚未启动或计时的安装。`store/process.rs` 在后台用一次快照按名称筛选，在当前 Windows 会话核对完整路径并保留进程句柄。`store.rs` 用安装路径、PID 和进程创建时间生成会话 ID。接管前复查游戏库和进程状态，恢复同一会话时从累计基数扣除已保存的秒数，再叠加实时会话 |
 | 游玩统计 | `storage/src/library.rs` 以路径键读取 `play_sessions`。`ui/playtime.rs` 等待保存完成后在后台汇总，回写前核对弹窗、请求和安装路径。实时会话按 ID 排除已有快照，再叠加本次时长。`play/history.rs` 用本地日期和整点起始时间分日，周一换周 |
-| 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务列表和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算 |
+| 下载协议 | `crates/installer/src/main.rs`、`crates/app/src/download.rs` 和 `crates/app/src/ui/downloads.rs`。两个进程通过标准输入输出逐行交换 JSON。首页正式更新、预下载卡片和按安装目录缓存的检查结果在 `ui/downloads/preload.rs`，任务标识和目录冲突检查在 `ui/downloads/tasks.rs`。每个任务独占一组安装器管道。预下载的 `info.bytes` 为去重后的补丁总量，`info.disk` 为扣除已缓存整包后的空间估算。进度中的 `written` 为本次安装进程已写入的资源字节数，不用压缩传输量抵扣安装大小。安装器预检发现空间不足时，错误响应的可选字段 `required` 表示所需可用字节数，已含临时空间 |
 | SDK | 在涉及的 SDK 仓库运行 `cargo test --locked`。米哈游 SDK 另测 `cargo test --locked --no-default-features --features uigf`。再验证主项目，发布时先提供匹配的 SDK 版本 |
 
 《鸣潮》在 `crates/installer/src/kuro.rs` 分派 `wuwa_cn` 和 `wuwa_global`，支持 `info`、`install`、`update`，语音字段为 0。新安装选 HD，更新读取已有分级。安装器校验官方文件索引并按路径去重，复用 `assets.rs` 的分段续传和原子替换，所有文件校验通过后才写 `launcherDownloadConfig.json`。首页的公告、背景和图标在 `feed.rs` 读取，图片模式和仅用缓存模式沿用 `media.rs` 的视频下载限制。
@@ -144,7 +148,7 @@ flowchart LR
 
 账号选择在 `ui/game_settings/options/form.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。游戏登录仍须校验主程序和渠道。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
 
-数据库版本 5 为下载任务增加 `voiceadd` 和 `voiceremove` 操作，保留版本 4 的 `plugin`、版本 3 的 `repair` 和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql` 至 `v4_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
+数据库版本 6 新增队列顺序、继续标记和预计占用。旧任务按原顺序迁移，默认暂停。版本 5 为下载任务增加 `voiceadd` 和 `voiceremove` 操作，保留版本 4 的 `plugin`、版本 3 的 `repair` 和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql` 至 `v5_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
 
 ### 桌面入口和程序更新
 
@@ -156,15 +160,35 @@ flowchart LR
 - 点击「更新并重启」才下载便携 ZIP 和同名 `.sig`。下载地址由固定域名和已解析的版本生成。官网不可用时请求 GitHub 附件，只允许无凭据的公开附件跳转一次到 `release-assets.githubusercontent.com`。下载后验证大小、SHA-256 和内置公钥的 SSH 签名，再解压到同卷临时目录。两种发行方式共用 `self_update.rs` 中的文件清单，变更便携包内容时须同步维护兼容性。
 - 替换前复查任务并保存游戏库。依次将旧文件移入暂存目录、安装新文件，最后更新主程序。失败时逆序回滚。新进程等旧进程退出再清理备份、打开数据目录。安装版仅在卸载项路径匹配时刷新版本号。
 
+### 后台自动检查与通知中心
+
+`media.rs` 的常驻时钟在判断首页可见性前调用 `check_preload`。`ui/downloads/preload.rs` 按安装目录共享在途查询和上次检查时间，优先选中安装，最多同时检查 3 份。手动检查会取消未完成的自动查询。回写前核对管道实例、安装路径、运行状态、热更新开关和联网设置。自动检查使用只读的 `Op::Info`，不占用下载队列。
+
+`settings.json` 中的 `game_check_hours` 默认 6，支持 1、3、6、12，0 表示关闭。`mute_game_notifications` 只控制 Windows 横幅。`game_updates` 保存各安装的开关与每种更新的最近版本、区服、时间和已读状态。已完成的版本留作去重，迁移和重新定位沿用 `store/relocate.rs` 的恢复流程。鸣潮的客户端与外壳共用外壳路径作为键。
+
+`ui/downloads/alerts.rs` 将 3 秒内的提醒合并为一条托盘通知。`tray.rs` 通过 `NIN_BALLOONUSERCLICK` 处理点击，转交 `Request::GameUpdates`，由主线程打开更新中心。自动检查与应用自身的更新检查相互独立。
+
+### 游戏更新中心
+
+`ui/downloads/center.rs` 按产品和规范化安装目录去重，同时最多发起 3 份检查。`Control::inspect_job` 只接受已安装游戏的查询，不持有任务数据库。插件更新另查 `PluginInfo` 获取目标标识。主版本、插件和热更新按首页顺序选择，预下载独立勾选。停止、刷新或关闭窗口会取消未完成的查询。回调按检查实例和安装路径核对，只把有效版本结果写回首页缓存。
+
+确认时按游戏库顺序逐份复查安装和运行状态。单项与批量操作共用 `queue::confirmed` 和 `Downloads::enqueue`，通过原有任务队列限制并行数量、复查空间和保护目录。检查失败、已暂停的任务和无需更新的安装不会加入新任务。
+
+### 下载队列与磁盘空间
+
+确认下载后先写入 `download_tasks`，再按 `position` 顺序调度。`queued` 区分上次参与调度和手动暂停的任务。重启或切换到离线模式时保留队列，用户继续后才启动安装进程。进度按目录写入，排序和批量暂停用单独的事务更新调度字段。目录冲突、游戏运行状态和语音限制在入队和启动前各查一次。
+
+`queue.rs` 在后台读取本地磁盘可用空间。只使用最新一轮结果，先扣除同盘运行中和正在暂停的任务，再依次为本轮新任务预留空间。预下载按剩余分块计算，新安装和语音下载按资源大小扣除已写入字节。无法预估时同盘串行。空间不足或磁盘不可用时每 15 秒复查。这里的预留只用于调度，不会提前创建占位文件。
+
 ### 多任务共享下载额度
 
-下载设置保存在 `settings.json` 的 `downloads` 下。`limit_kib` 表示所有任务合计的 KiB/s，0 表示不限速。`threads` 为每个任务的工作线程数，0 表示自动，手动设置优先于环境变量。`day_start` 单独存储本地日界线小时。
+下载设置保存在 `settings.json` 的 `downloads` 下。`parallel` 为并行任务上限（1 至 6，默认 2）。`limit_kib` 表示所有任务合计的 KiB/s，0 表示不限速。`threads` 为每个任务的工作线程数，0 表示自动，手动设置优先于环境变量。`day_start` 单独存储本地日界线小时。
 
 首行任务增加 `threads` 和 `metered`，默认分别为 0 和 false。由主程序启动的实际传输开启 `metered`，后台探测与清单查询不申请额度。安装器仍接受独立发出的旧格式请求。两端应配套发布。
 
 - `installer/src/bandwidth.rs` 让每个进程的所有线程共用余额，余额用完后通过标准输出发送 `{"kind":"budget"}`。每个进程最多有一个未决请求。
 - `app/src/download/bandwidth.rs` 让各任务按申请顺序共用同一时间表，通过标准输入返回字节额度，例如 `{"grant":65536}`，单次最多 512 KiB。限速时每次以约 20 毫秒的传输量为上限。校验、解压或暂停时停止申请，其他任务可使用空出的额度。修改限速会唤醒等待中的线程，已经发出的余额仍可使用。
-- `installer/src/network.rs` 按实际接收的数据消耗额度，续传偏移不重复计费。`pause` 或控制管道断开会中断传输。任务记录保留原有格式，恢复时使用最新的线程设置。
+- `installer/src/network.rs` 按实际接收的数据消耗额度，续传偏移不重复计费。`pause` 或控制管道断开会中断传输。恢复时使用最新的线程设置。
 
 ## 本地验证
 
@@ -192,6 +216,9 @@ cargo build --workspace --release --locked
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入、数据库备份和缓存上限。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
 | Windows 安装包 | `python scripts/setup_test.py` 需要 NSIS 3，使用独立应用标识、临时目录和离线数据验证安装、取消更新、托盘退出、静默保护和同名便携版隔离 |
 | 游玩统计与下载设置 | `python scripts/playtime_test.py` 验证三个时间范围、每日起点、外部启动、重开后续计、托盘检测、同名安装隔离，以及下载设置的预设、小数输入、错误纠正、保存和取消 |
+| 后台检查与通知 | `python scripts/notifications_test.py` 模拟安装器并向隔离窗口发送托盘回调，验证隐藏窗口时检查全库、重启去重、已读、周期、按安装开关、取消与离线。测试关闭系统横幅 |
+| 游戏更新中心 | `python scripts/update_center_test.py` 使用模拟安装器检查离线、并行上限、停止与关闭、重新检查、同名区服、鸣潮双入口、插件与热更新、已有任务隔离、分批确认和首项失败后继续下载。单元测试用 `cargo test --locked -p ninix ui::downloads::center::tests` |
+| 下载队列 | `python scripts/download_queue_test.py` 用隔离副本和模拟安装器检查排序、重启、并行上限、手动暂停、自动补位和空间不足。调度单测覆盖同盘预留、跨盘独立和暂停期间的名额 |
 | 多任务限速 | `python scripts/download_limit_test.py` 从任务列表打开下载设置，用两个模拟安装进程测量共享额度，覆盖动态调速、暂停让出带宽、恢复时应用新线程数。可用 `--exe` 指定离线测试副本，不会获取真实游戏资源 |
 | 首页下载 | `python scripts/home_download_test.py` 在临时副本中使用模拟安装组件，检查首页安装、跨游戏切换、暂停续传、完成入库、正式更新、修复确认、插件检查与重启续传，以及热更新开关、首页提示、确认下载和完成后复查。加 `--kuro` 检查鸣潮安装确认、完成入库和后续更新 |
 | 安装组件 | `python scripts/installer_test.py` 检查目录和渠道保护，追加 `--online` 检查五款游戏的国服和海外服清单、已安装版本及预约状态，追加 `--transfer` 在临时目录校验真实分块，暂停后重新打开并续传。`python scripts/installer_test.py --kuro` 检查鸣潮两区服的资源清单和模拟旧版本，可加 `--transfer` 测试国服暂停与续传 |

@@ -367,7 +367,7 @@ fn transfer(root: &Path, item: &Target, index: &Index, run: &Run, new_only: bool
             .and_then(|_| part(root, &dest, &partial, &item.server, c, index, run))
             .and_then(|data| {
                 temp.write_all(&data)?;
-                run.advance(c.compressed)
+                run.advance_written(c.compressed, data.len() as u64)
             });
         if let Err(e) = result {
             // 保存已验证的前缀，下次重新逐块验证。原游戏文件始终保持可用。

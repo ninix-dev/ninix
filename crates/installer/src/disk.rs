@@ -92,6 +92,24 @@ pub fn child(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// 连同临时空间一起报告，父进程可以等磁盘腾出足够空间后再调度。
+#[derive(Debug)]
+pub(crate) struct SpaceNeeded(pub u64);
+
+impl std::fmt::Display for SpaceNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("可用磁盘空间不足")
+    }
+}
+impl std::error::Error for SpaceNeeded {}
+
+pub(crate) fn require_space(free: u64, required: u64) -> Result<()> {
+    if free < required {
+        return Err(SpaceNeeded(required).into());
+    }
+    Ok(())
+}
+
 pub fn free(root: &Path) -> Result<u64> {
     let drive = root.ancestors().last().context("游戏目录无效")?;
     let wide: Vec<_> = drive.as_os_str().encode_wide().chain([0]).collect();

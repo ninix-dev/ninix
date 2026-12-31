@@ -269,6 +269,7 @@ impl Ninix {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
+            .child(self.alert_button(cx))
             .child(controls())
     }
 

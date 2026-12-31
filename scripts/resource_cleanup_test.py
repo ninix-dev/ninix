@@ -101,7 +101,7 @@ def main():
 
         config.write_text(settings)
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
-            db.execute("INSERT INTO download_tasks VALUES(?,?,0,1,?,0,'pre','1.3.0',NULL,NULL,NULL,NULL)",
+            db.execute(storage.INSERT_DOWNLOAD + "(?,?,0,1,?,0,'pre','1.3.0',NULL,NULL,NULL,NULL)",
                        (str(game).lower(), 'star_rail', str(game)))
 
         def blocked(_, hwnd):

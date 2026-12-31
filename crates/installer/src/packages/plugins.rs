@@ -309,10 +309,7 @@ pub(crate) fn execute(
         r.target == plan.target,
         "插件清单或游戏版本已变化，请移除任务并重新检查"
     );
-    ensure!(
-        free.saturating_sub(256 << 20) >= plan.disk,
-        "可用磁盘空间不足"
-    );
+    disk::require_space(free, plan.disk.saturating_add(256 << 20))?;
     let _lease = disk::lock(root, exe, run)?;
     let executable = root.join(exe);
     ensure!(

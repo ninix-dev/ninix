@@ -64,10 +64,14 @@ def read(root, *, records=True):
         return state
 
 
+INSERT_DOWNLOAD = """INSERT INTO download_tasks(
+    path_key,game,global,audio,path,fresh,op,target,step,percent,finished,total) VALUES"""
+
+
 def downloads(root):
     with closing(sqlite3.connect(database(root).as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
-        return db.execute('SELECT * FROM download_tasks ORDER BY rowid').fetchall()
+        return db.execute('SELECT * FROM download_tasks ORDER BY position,rowid').fetchall()
 
 
 def download(root):

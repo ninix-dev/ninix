@@ -38,6 +38,7 @@ embed!(
     "icons/image.svg",
     "icons/video.svg",
     "icons/news.svg",
+    "icons/bell.svg",
     "icons/trophy.svg",
     "icons/ledger.svg",
     "icons/beyond.svg",

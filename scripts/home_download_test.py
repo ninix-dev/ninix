@@ -42,7 +42,7 @@ fn main() {
         return;
     }
     fs::write("request.json", &request).unwrap();
-    println!("{}", r#"{"kind":"progress","step":"Downloading","percent":0.125,"speed":14800000,"finished":11463669991,"total":91709359931}"#);
+    println!("{}", r#"{"kind":"progress","step":"Downloading","percent":0.125,"speed":14800000,"finished":11463669991,"written":11811160064,"total":91709359931}"#);
     io::stdout().flush().unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -119,7 +119,7 @@ def main():
         storage.seed(profile, dict(games=games, selected=0, accounts=[], wallpaper=None))
         modes = {g['path']: 'Picture' for g in games}
         modes[str(worker / 'ZenlessZoneZero.exe')] = 'Picture'
-        (storage.data(profile) / 'settings.json').write_text(json.dumps(dict(modes=modes, preview_modes={'zenless':'Picture'})), encoding='utf-8')
+        (storage.data(profile) / 'settings.json').write_text(json.dumps(dict(mute_game_notifications=True, modes=modes, preview_modes={'zenless':'Picture'})), encoding='utf-8')
 
         def options(_, hwnd):
             wait_for((worker / 'info.json').is_file, 'No version request')
@@ -138,7 +138,9 @@ def main():
             wait_for(request.is_file, 'No install request')
             sent = json.loads(request.read_text())
             assert sent['op'] == 'install' and sent['target'] == '3.4.0'
-            assert storage.download(profile)['game'] == 'zenless'
+            row = storage.download(profile)
+            assert row['game'] == 'zenless' and row['queued'] == 1
+            assert row['disk_bytes'] == 93261984001
             assert len(storage.read(profile)['games']) == 2
             request.unlink()
             shot = capture(hwnd)
@@ -171,7 +173,7 @@ def main():
         if args.kuro:
             settings = storage.data(profile) / 'settings.json'
             modes[str(worker / 'Wuthering Waves.exe')] = 'Picture'
-            settings.write_text(json.dumps(dict(modes=modes, preview_modes={'wuwa': 'Picture'})), encoding='utf8')
+            settings.write_text(json.dumps(dict(mute_game_notifications=True, modes=modes, preview_modes={'wuwa': 'Picture'})), encoding='utf8')
 
             def kuro_confirm(op):
                 fresh = op == 'install'
@@ -210,8 +212,8 @@ def main():
 
         session(['delay=1', 'home', '@home-add2', '@catalog3', 'delay=3', 'preview', '1045,606', leave, options,
                  leave, transfer, '@home-game1', 'delay=1', 'background',
-                 '800,606', leave, 'delay=.55', 'task-list', '755,358', leave, paused,
-                 '820,358', leave, 'delay=.35', 'details', '40,450', leave])
+                 '800,606', leave, 'delay=.55', 'task-list', '892,198', leave, paused,
+                 '946,198', leave, 'delay=.35', 'details', '40,450', leave])
         # The saved library index still points at Genshin. The new install must
         # remain selectable after restarting the launcher.
         assert storage.read(profile)['selected'] == 0

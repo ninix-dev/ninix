@@ -145,10 +145,7 @@ pub(super) fn execute(r: Request, run: Run, server: Server) -> Result<Value> {
         }
         run.advance(size)?;
     }
-    ensure!(
-        disk::free(&root)? >= bytes.saturating_add(256 << 20),
-        "可用磁盘空间不足"
-    );
+    disk::require_space(disk::free(&root)?, bytes.saturating_add(256 << 20))?;
     run.check()?;
     if !resume {
         disk::commit(&marker, server.biz().as_bytes(), &run)?;
@@ -161,7 +158,7 @@ pub(super) fn execute(r: Request, run: Run, server: Server) -> Result<Value> {
             assets::fetch_missing(&run, url, &path, item.size, &item.md5)
         })
         .with_context(|| format!("鸣潮下载失败 · {}", item.dest))?;
-        run.advance(item.size)
+        run.advance_written(item.size, item.size)
     })?;
     ensure!(
         executable.is_file()

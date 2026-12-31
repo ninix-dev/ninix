@@ -1,4 +1,5 @@
 //! 管理当前游戏的官方内容、本地背景和视频解码器。
+pub(crate) mod game_updates;
 mod transition;
 pub use transition::Outgoing;
 
@@ -35,6 +36,12 @@ struct Preferences {
     modes: HashMap<PathBuf, Mode>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     hot_update_checks: HashMap<PathBuf, bool>,
+    #[serde(default)]
+    game_check_hours: Option<u8>,
+    #[serde(default)]
+    mute_game_notifications: bool,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    game_updates: HashMap<PathBuf, game_updates::Watch>,
     #[serde(default)]
     preview_modes: HashMap<Product, Mode>,
     #[serde(default)]
@@ -245,6 +252,9 @@ impl Media {
         let mut next = self.prefs.clone();
         if let Some(enabled) = enabled {
             next.hot_update_checks.insert(exe.into(), enabled);
+            if !enabled && let Some(watch) = next.game_updates.get_mut(exe) {
+                watch.resolve(game_updates::Kind::Hot);
+            }
         } else if next.hot_update_checks.remove(exe).is_none() {
             return Ok(());
         }
@@ -253,6 +263,15 @@ impl Media {
     pub(crate) fn relocate_preferences(&mut self, old: &Path, new: &Path) {
         if let Some(mode) = self.prefs.modes.remove(old) {
             self.prefs.modes.insert(new.into(), mode);
+        }
+        if let Some(watch) = self
+            .prefs
+            .game_updates
+            .remove(game_updates::key(old).as_ref())
+        {
+            self.prefs
+                .game_updates
+                .insert(game_updates::key(new).into_owned(), watch);
         }
         if let Some(enabled) = self.prefs.hot_update_checks.remove(old) {
             self.prefs.hot_update_checks.insert(new.into(), enabled);
@@ -401,6 +420,7 @@ impl Ninix {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |app, cx| {
+                        app.check_preload(cx);
                         if app.page != Page::Home || !app.media.visible {
                             return;
                         }
@@ -416,7 +436,6 @@ impl Ninix {
                             cx.notify();
                         }
                         app.refresh_feed(false, cx);
-                        app.check_preload(cx);
                         // 静态背景下也要在跨日和预计回满后更新便笺文案。
                         let minute = chrono::Utc::now().timestamp() / 60;
                         if minute != last_minute {

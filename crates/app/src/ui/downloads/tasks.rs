@@ -11,6 +11,9 @@ pub(in crate::ui) struct Transfer {
     pub(super) stopping: bool,
     pub(super) progress: Option<Progress>,
     pub(super) error: Option<String>,
+    pub(super) state: State,
+    pub(super) disk: Option<u64>,
+    pub(super) checked_space: Option<u64>,
 }
 
 impl Transfer {
@@ -24,6 +27,9 @@ impl Transfer {
             stopping: false,
             progress,
             error: None,
+            state: State::Paused,
+            disk: None,
+            checked_space: None,
         }
     }
 
@@ -84,7 +90,7 @@ impl Downloads {
     }
 
     pub fn busy(&self) -> bool {
-        self.draft.busy() || self.tasks.iter().any(Transfer::busy)
+        self.draft.busy() || self.tasks.iter().any(Transfer::scheduled)
     }
 
     pub(crate) fn forget_location(&mut self, exe: &Path) {
@@ -104,13 +110,20 @@ impl Downloads {
     pub fn blocks(&self, exe: &Path) -> bool {
         self.tasks
             .iter()
-            .any(|t| t.job.matches(exe) && (t.busy() || t.job.op != Op::Pre))
+            .any(|t| t.job.matches(exe) && (t.scheduled() || t.job.op != Op::Pre))
     }
 
     pub(crate) fn pause_offline(&mut self) {
+        self.revision += 1;
         self.preloads.cancel();
+        if self.center.is_some() {
+            self.close_dialog();
+        }
         self.draft.pause();
         for t in &mut self.tasks {
+            if t.state.ready() {
+                t.state = State::Held;
+            }
             t.pause();
         }
     }
@@ -128,108 +141,5 @@ impl Downloads {
                 .child(icon("download", 16., 0xffffff))
                 .child(num(self.tasks.len().to_string(), 14., 0xffffff)),
         )
-    }
-
-    pub(super) fn task_list(&self, cx: &Cx, height: f32) -> Div {
-        use super::super::game_settings::size;
-        let active = self.tasks.iter().filter(|t| t.busy()).count();
-        let speed = self
-            .tasks
-            .iter()
-            .filter(|t| t.busy())
-            .filter_map(|t| t.progress.as_ref())
-            .map(|p| p.speed.max(0) as u64)
-            .sum();
-        let mut list = col()
-            .id("task-rows")
-            .max_h(px((height - 200.).max(160.)))
-            .gap(px(10.))
-            .overflow_y_scroll();
-        for t in &self.tasks {
-            let (event, glyph, label) = t.transfer_control();
-            let amount = t.progress.as_ref().filter(|p| p.total > 0).map(|p| {
-                let mut s = format!(
-                    "{:.1}% · {} / {}",
-                    p.percent * 100.,
-                    size(p.finished.max(0) as u64),
-                    size(p.total as u64)
-                );
-                if t.busy() && p.speed > 0 {
-                    s.push_str(&format!(" · {}/s", size(p.speed as u64)));
-                }
-                s
-            });
-            let detail = format!(
-                "{} · {} · {}",
-                t.job.server_label(t.job.global),
-                t.job.target_label(),
-                t.phase()
-            );
-            list = list.child(
-                row()
-                    .flex_none()
-                    .w_full()
-                    .rounded(px(12.))
-                    .bg(rgba(0xffffff0c))
-                    .p(px(12.))
-                    .gap(px(10.))
-                    .child(
-                        press_named(cx, action(Event::Open(t.id)), "task-detail")
-                            .flex_1()
-                            .min_w_0()
-                            .justify_start()
-                            .gap(px(12.))
-                            .tooltip(hint(t.job.path.display().to_string()))
-                            .child(progress_ring(
-                                t.progress.as_ref().map_or(0., |p| p.percent),
-                                "download",
-                            ))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(3.))
-                                    .child(
-                                        strong(
-                                            format!(
-                                                "{} · {}",
-                                                t.job.game.title(),
-                                                t.job.op.title()
-                                            ),
-                                            14.,
-                                            colors().text,
-                                        )
-                                        .truncate(),
-                                    )
-                                    .child(text(detail, 12., colors().muted).truncate())
-                                    .when_some(amount, |s, a| {
-                                        s.child(text(a, 12., colors().text).truncate())
-                                    }),
-                            ),
-                    )
-                    .child(button(cx, action(event), glyph, label, false))
-                    .child(
-                        small(cx, action(Event::Open(t.id)), "chevron-right")
-                            .tooltip(hint("任务详情")),
-                    ),
-            );
-        }
-        col()
-            .gap(px(16.))
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(heading("download", "下载任务", colors().primary))
-                    .child(subtitle(&format!("{active} / {} 进行中", self.tasks.len())))
-                    .child(space())
-                    .when(speed > 0, |s| {
-                        s.child(num(format!("{}/s", size(speed)), 14., colors().text))
-                    })
-                    .child(
-                        small(cx, tuning::open(), "settings").tooltip(hint("下载限速与线程设置")),
-                    )
-                    .child(small(cx, action(Event::Close), "x").tooltip(hint("关闭"))),
-            )
-            .child(list)
     }
 }

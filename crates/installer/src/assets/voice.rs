@@ -145,7 +145,7 @@ fn add(root: &Path, files: &[Target], run: &Run) -> Result<()> {
         }
         run.advance(f.size)?;
     }
-    ensure!(disk::free(root)? >= required, "磁盘空间不足");
+    disk::require_space(disk::free(root)?, required)?;
     run.step("Downloading", bytes)?;
     let index = Index::new();
     run.parallel(&jobs, |t| transfer(root, t, &index, run, true))

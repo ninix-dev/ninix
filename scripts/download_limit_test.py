@@ -65,7 +65,7 @@ def main():
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
             for game in ['genshin', 'star_rail']:
                 path = str(root / game)
-                db.execute("INSERT INTO download_tasks VALUES(?,?,0,1,?,0,'pre','1.0','Downloading',0.25,1048576,4194304)",
+                db.execute(storage.INSERT_DOWNLOAD + "(?,?,0,1,?,0,'pre','1.0','Downloading',0.25,1048576,4194304)",
                            (path.lower(), game, path))
 
         def totals():
@@ -90,13 +90,13 @@ def main():
                 click(hwnd, x, y)
                 time.sleep(.4)
             capture(hwnd).save(shots / 'list.png')
-            press(755, 310)
-            press(755, 410)
+            press(892, 198)
+            press(892, 294)
             capture(hwnd).save(shots / 'both.png')
             sample(1)
             for name in ('genshin', 'rail'):
                 assert json.loads((root / (name + '.json')).read_text())['threads'] == 3
-            press(790, 233)
+            press(914, 77)
             capture(hwnd).save(shots / 'tuning.png')
             press(444, 392)
             press(918, 332)
@@ -104,13 +104,13 @@ def main():
             capture(hwnd).save(shots / 'changed.png')
             assert json.loads(settings.read_text())['downloads'] == {'limit_kib': 5120, 'threads': 4}
             sample(5)
-            press(755, 310)
+            press(892, 198)
             sample(5, False)
-            press(755, 310)
+            press(892, 198)
             sample(5)
             assert json.loads((root / 'genshin.json').read_text())['threads'] == 4
-            press(755, 310)
-            press(755, 410)
+            press(892, 198)
+            press(892, 294)
 
         run(SimpleNamespace(exe=exe, profile=profile, output=shots, client=(1184, 668),
                             reference=None, delay=2, steps=['800,606', 'delay=.4', exercise], open=[]))

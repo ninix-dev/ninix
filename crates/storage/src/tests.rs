@@ -170,6 +170,8 @@ fn task_progress_survives_restart_and_resets_on_replacement() -> Result<()> {
         fresh: true,
         op: "install".into(),
         target: "1.0".into(),
+        queued: false,
+        disk_bytes: None,
     };
     let db = Database::open(tmp.path())?;
     db.save_download(&task)?;
@@ -180,6 +182,7 @@ fn task_progress_survives_restart_and_resets_on_replacement() -> Result<()> {
             percent: 0.2,
             speed: 400,
             finished: 20,
+            written: 0,
             total: 100,
         },
     )?;
@@ -380,5 +383,44 @@ fn v3_repair_and_preload_survive_plugin_upgrade_and_restore() -> Result<()> {
     db.restore(&root.join("plugins.db"), &root.join("safe.db"))?;
     assert_eq!(db.downloads()?[0].0, job);
     assert_eq!(db.downloads()?[0].1, before[0].1);
+    Ok(())
+}
+
+#[test]
+fn v5_queue_order_and_manual_pauses_survive_restart_and_restore() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let old = Connection::open(root.join(FILE_NAME))?;
+    old.execute_batch(SCHEMA)?;
+    old.execute_batch("DROP TABLE download_tasks; PRAGMA user_version=5;")?;
+    old.execute_batch(include_str!("v5_downloads.sql"))?;
+    let a = root.join("一");
+    let b = root.join("二");
+    for path in [&a, &b] {
+        old.execute("INSERT INTO download_tasks VALUES(?1,'star_rail',0,1,?2,0,'voiceadd','1@fixture','Downloading',0.5,12,24)",
+            rusqlite::params![text(&path_key(path))?,text(path)?])?;
+    }
+    drop(old);
+    let db = Database::open(root)?;
+    let backup = root.join("backups").read_dir()?.next().unwrap()?.path();
+    let before = db.downloads()?;
+    assert!(!before[0].0.queued && before[0].0.disk_bytes.is_none());
+    assert_eq!(before[0].0.path, a);
+    db.save_queue(&[(&b, true), (&a, false)])?;
+    assert!(
+        db.save_queue(&[(&a, true), (&root.join("不存在"), false)])
+            .is_err()
+    );
+    drop(db);
+    let db = Database::open(root)?;
+    let after = db.downloads()?;
+    assert_eq!(after[0].0.path, b);
+    assert!(after[0].0.queued && !after[1].0.queued);
+    assert_eq!(after[0].1, before[1].1);
+    let copy = root.join("新的队列.db");
+    db.restore(&backup, &copy)?;
+    assert_eq!(db.downloads()?, before);
+    db.restore(&copy, &root.join("恢复前.db"))?;
+    assert_eq!(db.downloads()?, after);
     Ok(())
 }

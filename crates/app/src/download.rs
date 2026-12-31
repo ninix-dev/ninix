@@ -216,8 +216,10 @@ impl Job {
         })
     }
 
-    pub fn save(&self, db: &Database) -> Result<()> {
+    pub fn enqueue(&self, db: &Database, disk_bytes: Option<u64>) -> Result<()> {
         db.save_download(&Download {
+            queued: true,
+            disk_bytes,
             game: self.game.key().into(),
             global: self.global,
             audio: self.audio,
@@ -344,6 +346,7 @@ pub(crate) enum Reply {
     Progress(Progress),
     Error {
         message: String,
+        required: Option<u64>,
     },
     Done {
         executable: PathBuf,
@@ -391,14 +394,21 @@ impl Control {
     }
 
     /// 仅供后台检查使用。复用安装协议，不持有数据库或前台任务的控制管道。
-    pub fn inspect(&self, path: &Path, game: Product, check_hot: bool) -> Result<Info> {
+    pub fn inspect(&self, path: &Path, game: Product, check_hot: bool) -> Result<(Job, Info)> {
         let job = Job::installed(path)?;
         ensure!(job.game == game, "游戏与配置不匹配");
-        let (exe, request) = Self::request(&job, check_hot)?;
+        let info = self.inspect_job(&job, check_hot)?;
+        Ok((job, info))
+    }
+
+    pub fn inspect_job(&self, job: &Job, check_hot: bool) -> Result<Info> {
+        ensure!(job.op.query() && !job.fresh, "只能查询已安装的游戏");
+        ensure!(!self.0.lock().unwrap().paused, "已停止检查");
+        let (exe, request) = Self::request(job, check_hot)?;
         let (tx, _rx) = async_channel::unbounded();
         match run(&exe, request, self.0.clone(), &tx, None, None)? {
             Reply::Info(info) => Ok(info),
-            Reply::Error { message } => bail!("{message}"),
+            Reply::Error { message, .. } => bail!("{message}"),
             _ => bail!("版本检查已中断"),
         }
     }
@@ -414,9 +424,6 @@ impl Control {
         let bandwidth = (!job.op.query()).then_some(bandwidth);
         request["threads"] = threads.into();
         request["metered"] = bandwidth.is_some().into();
-        if !job.op.query() {
-            job.save(db)?;
-        }
         let db = (!job.op.query()).then(|| (db.clone(), job.path));
         let control = Control::default();
         let input = control.0.clone();
@@ -427,6 +434,7 @@ impl Control {
                 let result = run(&exe, request, input, &tx, db, bandwidth);
                 let reply = result.unwrap_or_else(|e| Reply::Error {
                     message: format!("{e:#}"),
+                    required: None,
                 });
                 let _ = tx.send_blocking(reply);
             })?;
@@ -538,7 +546,7 @@ mod tests {
                 job.select_folder(dir.path());
                 assert!(paths.insert(job.path.clone()));
                 let db = Database::open(dir.path()).unwrap();
-                job.save(&db).unwrap();
+                job.enqueue(&db, Some(1024)).unwrap();
                 let (task, _) = db.downloads().unwrap().pop().unwrap();
                 let restored = Job::restore(task).unwrap();
                 assert_eq!(restored.biz(), job.biz());

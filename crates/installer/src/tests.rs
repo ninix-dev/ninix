@@ -754,3 +754,11 @@ fn locked_config_rolls_back_published_plugins() -> Result<()> {
     assert_eq!(fs::read(root.join("existing.txt"))?, b"new");
     Ok(())
 }
+
+#[test]
+fn space_failure_reports_required_bytes_for_the_queue() -> Result<()> {
+    disk::require_space(512, 512)?;
+    let err = disk::require_space(511, 512).unwrap_err();
+    assert_eq!(err.downcast_ref::<disk::SpaceNeeded>().unwrap().0, 512);
+    Ok(())
+}

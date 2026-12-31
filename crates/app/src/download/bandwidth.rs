@@ -5,11 +5,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Tuning {
     pub limit_kib: u32,
     pub threads: u8,
+    #[serde(
+        default = "default_parallel",
+        skip_serializing_if = "is_default_parallel"
+    )]
+    pub parallel: u8,
+}
+
+fn default_parallel() -> u8 {
+    2
+}
+fn is_default_parallel(n: &u8) -> bool {
+    *n == default_parallel()
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            limit_kib: 0,
+            threads: 0,
+            parallel: default_parallel(),
+        }
+    }
 }
 
 impl Tuning {
@@ -17,6 +39,7 @@ impl Tuning {
         Self {
             limit_kib: self.limit_kib.min(1024 * 1024),
             threads: self.threads.min(16),
+            parallel: self.parallel.clamp(1, 6),
         }
     }
 }

@@ -1,5 +1,5 @@
 PRAGMA application_id = 0x4e494e58;
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 
 CREATE TABLE games (
     path_key TEXT PRIMARY KEY,
@@ -90,5 +90,8 @@ CREATE TABLE download_tasks (
     step TEXT,
     percent REAL,
     finished INTEGER,
-    total INTEGER
+    total INTEGER,
+    position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+    queued INTEGER NOT NULL DEFAULT 0 CHECK (queued IN (0,1)),
+    disk_bytes INTEGER CHECK (disk_bytes >= 0)
 ) STRICT;

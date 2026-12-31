@@ -16,6 +16,7 @@ static INBOX: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
 
 pub(crate) enum Request {
     Activate(u128),
+    GameUpdates,
     ExitForUpdate,
 }
 

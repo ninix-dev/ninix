@@ -109,7 +109,7 @@ def main():
             assert (b / 'StarRail_Data/main.bin').read_bytes() == b'resources'
 
         with closing(sqlite3.connect(storage.database(profile))) as db, db:
-            db.execute("INSERT INTO download_tasks VALUES(?,?,0,1,?,0,'pre','2.0.0',NULL,NULL,NULL,NULL)",
+            db.execute(storage.INSERT_DOWNLOAD + "(?,?,0,1,?,0,'pre','2.0.0',NULL,NULL,NULL,NULL)",
                        (str(a).lower(), 'star_rail', str(a)))
 
         def blocked(_, hwnd):

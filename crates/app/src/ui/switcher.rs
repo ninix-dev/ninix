@@ -651,7 +651,10 @@ impl Ninix {
                 })
                 .when_some(
                     badge.filter(|(glyph, _)| {
-                        !lifted && (!home || (!active && !matches!(*glyph, "download" | "clock")))
+                        !lifted
+                            && (!home
+                                || matches!(*glyph, "download" | "refresh-cw")
+                                || (!active && *glyph != "clock"))
                     }),
                     |s, (glyph, _)| {
                         s.child(
