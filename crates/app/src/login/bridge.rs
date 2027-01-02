@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn push_page_cannot_escape_the_official_records_site() {
         let game = GameId::StarRail;
-        let source = start_url(game, true);
+        let source = start_url(game);
         let to = target_page(
             game,
             source,
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     #[ignore = "需要 Windows WebView2。用本地空白页和虚构数据检查官网脚本，不联网"]
-    fn login_click_and_record_callbacks_are_scoped() -> Result<()> {
+    fn record_callbacks_are_scoped() -> Result<()> {
         let dir =
             std::env::temp_dir().join(format!("ninix-bridge-{:?}", windows::core::GUID::new()?));
         std::fs::create_dir(&dir)?;
@@ -327,23 +327,13 @@ mod tests {
         let _com = Com;
         let host = create_host(w!("Ninix local script test"), 480, 800)?;
         let ctrl = create_controller(&dir, host.0, None)?;
-        // 在本地脚本作用域模拟延迟出现的头像、社区账号和 H5 回调，不向官网发送测试值。
+        // 在本地脚本作用域模拟社区账号和 H5 回调，不向官网发送测试值。
         let html = r#"<!doctype html><title>failed</title><script>
             (() => {
-                let clicks = 0, tick, ready = false;
                 const messages = [];
                 const window = {chrome: {webview: {postMessage(value){messages.push(JSON.parse(value))}}}}, top = window;
-                const location = {origin: 'https://www.miyoushe.com.invalid'};
-                const document = {addEventListener(){}, querySelector: key => ready && key === '.header__avatarwrp' ? {click(){clicks++}} : null};
-                const setInterval = fn => tick = fn, clearInterval = () => tick = null;
-                const login = () => { __LOGIN__ };
-                login();
-                if (tick) return;
-                location.origin = 'https://www.miyoushe.com';
-                login(); tick(); ready = true; tick();
-                if (clicks !== 1 || tick) return;
-                location.origin = 'https://webstatic.mihoyo.com';
-                location.pathname = '/app/community-game-records/';
+                const location = {origin: 'https://webstatic.mihoyo.com', pathname: '/app/community-game-records/'};
+                const document = {addEventListener(){}};
                 const replies = [];
                 window.mhyWebBridge = (...args) => replies.push(args);
                 __BRIDGE__
@@ -360,7 +350,6 @@ mod tests {
                 if (messages.length === 3 && replies.length === 2) globalThis.document.title = 'ok';
             })();
         </script>"#
-            .replace("__LOGIN__", OPEN_LOGIN)
             .replace("__BRIDGE__", &script(GameId::Genshin))
             .replace("__EMPTY__", &callback_script(GameId::Genshin,"b",None))
             .replace("__CALLBACK__", &callback_script(GameId::Genshin,"a",reply("getUserInfo",None,&user_info(Some(("100000001","测试\"角色"))),None,&Value::Null)));

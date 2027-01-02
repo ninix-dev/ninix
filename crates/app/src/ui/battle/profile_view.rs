@@ -15,7 +15,7 @@ fn control(cx: &Cx, event: Event, glyph: &str, label: &str) -> Stateful<Div> {
         .child(icon(glyph, 17., colors().text))
 }
 
-fn game_login(cx: &Cx, user: &super::profile::Label) -> Stateful<Div> {
+fn game_login(cx: &Cx, user: &super::profile::Label) -> Div {
     let on = user.enabled;
     let switch = row()
         .w(px(40.))
@@ -41,20 +41,39 @@ fn game_login(cx: &Cx, user: &super::profile::Label) -> Stateful<Div> {
             0xeeeeee
         })));
     let tip = if user.available {
-        "仅用于原神、星穹铁道和绝区零的国服官服，下次启动时生效"
+        "使用当前账号登录游戏。仅用于原神、星穹铁道和绝区零国服官服，下次启动时生效"
     } else {
-        "当前会话只能查询战绩，游戏将普通启动。可点右上角「＋」重新登录。"
+        "当前账号缺少游戏授权。请通过网页登录米游社，或关闭游戏登录后普通启动。"
     };
-    press(cx, action(Event::Toggle))
+    row()
         .w_full()
         .h(px(40.))
-        .gap(px(10.))
         .rounded(px(6.))
         .bg(rgba(0xffffff0e))
-        .hover(|s| s.bg(rgba(0xffffff1f)))
-        .tooltip(hint(tip))
-        .child(switch)
-        .child(text("使用当前账号登录游戏", 13., colors().text))
+        .child(
+            press(cx, action(Event::Toggle))
+                .w(px(136.))
+                .h_full()
+                .gap(px(8.))
+                .rounded(px(6.))
+                .hover(|s| s.bg(rgba(0xffffff1f)))
+                .tooltip(hint(tip))
+                .child(switch)
+                .child(text("游戏登录", 13., colors().text)),
+        )
+        .when(!user.available, |s| {
+            s.child(
+                press(cx, Action::Battle(super::Event::WebLogin))
+                    .flex_1()
+                    .h_full()
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(rgba(0xffffff1f)))
+                    .child(strong("网页登录", 13., colors().warning)),
+            )
+        })
+        .when(user.available, |s| {
+            s.child(text("已授权", 13., colors().subtle_text()).ml(px(16.)))
+        })
 }
 
 impl Battle {

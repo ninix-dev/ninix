@@ -310,7 +310,11 @@ impl Ninix {
                 ensure!(!prompt.value.trim().is_empty(), "请先粘贴内容");
                 let value = prompt.value.trim().to_owned();
                 match kind {
-                    Connect::Battle => self.battle_connect(value, false, cx)?,
+                    Connect::Battle => self.battle_connect(
+                        ninix_hoyo_sdk::records::Session::parse(&value)?,
+                        false,
+                        cx,
+                    )?,
                     Connect::Ledger => self.ledger_connect(value, cx)?,
                     Connect::Gacha | Connect::Beyond => {
                         self.wish_connect(value, kind == Connect::Beyond, cx)?
@@ -327,18 +331,39 @@ impl Ninix {
         ensure!(!self.signing_in, "官方窗口已打开，请切换到该窗口继续");
         self.battle.close_records();
         let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
-        let dir = self.lib.cache.join("webview2/login");
+        let dir = self.lib.dir.clone();
+        let marker = std::sync::Arc::new(crate::login::WindowSignal::default());
+        let active = std::sync::Arc::downgrade(&marker);
         let epoch = self.battle.account_epoch();
         let task = std::thread::Builder::new()
             .name("official-account".into())
-            .spawn(move || crate::login::open(&dir, game))?;
+            .spawn(move || crate::login::open(&dir, active))?;
         self.prompt = None;
         self.signing_in = true;
+        self.message("正在加载米哈游通行证…", false, cx);
         cx.spawn(async move |this, cx| {
             while !task.is_finished() {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(180))
                     .await;
+                if !this
+                    .update(cx, |app, _| {
+                        !app.media.offline()
+                            && app.battle.account_epoch() == epoch
+                            && app.lib.data.selected_game().unwrap_or(app.plan.game) == game
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+            drop(marker);
+            if !task.is_finished() {
+                let _ = this.update(cx, |app, cx| {
+                    app.signing_in = false;
+                    cx.notify();
+                });
+                return;
             }
             let reply = task.join();
             let _ = this.update(cx, |app, cx| {
@@ -355,7 +380,8 @@ impl Ninix {
                         }
                     }
                     Ok(Ok(Some(_))) => app.message("联网状态或游戏已切换，请重新登录", true, cx),
-                    Ok(Ok(None)) => (),
+                    Ok(Ok(None)) => app.notice = None,
+                    Ok(Err(e)) => app.message(crate::login::records_error(&e), true, cx),
                     _ => app.message(
                         "无法打开官方窗口，请检查 Microsoft Edge WebView2 运行时。",
                         true,

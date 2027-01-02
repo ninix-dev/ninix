@@ -1,4 +1,4 @@
-//! 授权仅用于用户本次启动游戏。票据不写入磁盘，账号会话不传给子进程。
+//! 网页登录与游戏启动共用国服通行证的传输和设备信息。仅启动时申请票据，票据不落盘，账号会话不传给子进程。
 use anyhow::{Context, Result, ensure};
 use ninix_hoyo_sdk::{Game, launch};
 use std::fs::File;
@@ -42,15 +42,27 @@ pub(crate) struct Login {
 
 pub(crate) struct Authorization {
     argument: String,
+    local: bool,
     active: Arc<AtomicBool>,
     // 验证后继续持有文件锁，防止调用 CreateProcess 或 ShellExecuteEx 前文件被替换。
     _locks: Vec<File>,
 }
 
 impl Authorization {
-    pub(crate) fn argument(&self) -> Result<&str> {
+    pub(crate) fn arguments(&self, custom: &str) -> Result<impl Iterator<Item = &str>> {
         check_active(&self.active)?;
-        Ok(&self.argument)
+        let storage = if self.local {
+            "login_storage_type=local"
+        } else {
+            "login_storage_type=session"
+        };
+        // 兼容已在启动设置中指定存储方式的安装，避免传入两个互相冲突的参数。
+        let specified = custom.split_ascii_whitespace().any(|arg| {
+            arg.trim_matches('"')
+                .split_once('=')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("login_storage_type"))
+        });
+        Ok(std::iter::once(self.argument.as_str()).chain((!specified).then_some(storage)))
     }
 }
 
@@ -60,6 +72,16 @@ fn check_active(active: &AtomicBool) -> Result<()> {
         "账号登录授权已取消，请重新启动游戏"
     );
     Ok(())
+}
+
+pub(crate) fn transport() -> Result<impl FnMut(launch::Request<'_>) -> std::io::Result<Vec<u8>>> {
+    let client = Client::new(Instant::now() + Duration::from_secs(20))
+        .map_err(|_| anyhow::anyhow!("无法连接米哈游，请检查网络"))?;
+    Ok(move |req: launch::Request<'_>| {
+        client
+            .post_json(req.host, req.path, req.headers, req.body)
+            .map_err(|_| std::io::ErrorKind::Other.into())
+    })
 }
 
 impl Login {
@@ -82,7 +104,12 @@ impl Login {
         }
     }
 
-    pub(crate) fn authorize(self, selected: &Path, exe: &Path) -> Result<Authorization> {
+    pub(crate) fn authorize(
+        self,
+        selected: &Path,
+        exe: &Path,
+        dir: &Path,
+    ) -> Result<Authorization> {
         check_active(&self.active)?;
         let game = business(selected).context("当前程序不支持账号登录，请关闭开关后普通启动")?;
         ensure!(
@@ -91,16 +118,16 @@ impl Login {
         );
         let locks = trust::installation(exe, game.biz())?;
         check_active(&self.active)?;
-        let client = Client::new(Instant::now() + Duration::from_secs(20))
-            .map_err(|_| anyhow::anyhow!("无法连接米哈游，请检查网络"))?;
         let active = self.active.clone();
-        let argument = self.exchange(game, |req| {
-            client
-                .post_json(req.host, req.path, req.headers, req.body)
-                .map_err(|_| std::io::ErrorKind::Other.into())
-        })?;
+        let device = crate::login::record_device(&dir.join("credentials")).ok();
+        let pair = device.as_ref().map(|d| (d.id.as_str(), d.fp.as_str()));
+        let argument = self.exchange(game, pair, transport()?)?;
+        // 从移动介质运行时，默认使用临时会话。
+        let local =
+            std::env::current_exe().is_ok_and(|path| crate::store::discovery::fixed_drive(&path));
         Ok(Authorization {
             argument,
+            local,
             active,
             _locks: locks,
         })
@@ -109,9 +136,13 @@ impl Login {
     fn exchange(
         self,
         game: Game,
+        device: Option<(&str, &str)>,
         post: impl FnMut(launch::Request<'_>) -> std::io::Result<Vec<u8>>,
     ) -> Result<String> {
-        let session = launch::Session::parse(&self.cookie, &self.userid)?;
+        let mut session = launch::Session::parse(&self.cookie, &self.userid)?;
+        if let Some((id, fp)) = device {
+            session = session.with_device(id, fp)?;
+        }
         Ok(session.authorize(
             game,
             post,

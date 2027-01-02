@@ -22,6 +22,7 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
     let url = checked(raw, headers)?;
     let base = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
     let case = std::fs::read_to_string(base.join("fixture-case"))?;
+    anyhow::ensure!(!headers.iter().any(|(_,v)| v.contains("stoken") || v.contains("game-fixture")));
     let payload = if url.path() == "/binding/api/getUserGameRolesByCookieToken" {
         if case == "expired-login" {
             std::fs::write(base.join("expired-binding"), b"")?;
@@ -126,6 +127,34 @@ pub(crate) fn get(raw: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
 '''
 
 
+PASSPORT = r'''
+pub(crate) fn transport() -> Result<impl FnMut(launch::Request<'_>) -> std::io::Result<Vec<u8>>> {
+    use serde_json::json;
+    let base = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
+    Ok(move |req: launch::Request<'_>| {
+        assert_eq!(req.host, "passport-api.mihoyo.com");
+        let body: serde_json::Value = serde_json::from_slice(req.body)?;
+        let data = match req.path {
+            "/account/ma-cn-session/app/verify" => {
+                assert!(body["token"]["token"] == "initial-fixture" && body["mid"] == "example");
+                std::fs::write(base.join("passport-verified"), b"")?;
+                json!({"user_info":{"aid":"101","mid":"example"},
+                    "new_token":{"token_type":1,"token":"game-fixture"}})
+            }
+            "/account/ma-cn-session/app/exchange" => {
+                assert!(body["src_token"]["token"] == "game-fixture" && body["mid"] == "example");
+                let kind = body["dst_token_type"].as_u64().unwrap();
+                let value = match kind { 2 => "web-fixture", 4 => "fixture", _ => panic!() };
+                json!({"token":{"token_type":kind,"token":value},"user_info":{"aid":101,"mid":"example"}})
+            }
+            _ => panic!("unexpected passport request"),
+        };
+        Ok(serde_json::to_vec(&json!({"retcode":0,"data":data}))?)
+    })
+}
+'''
+
+
 CHECKIN = r'''
 fn send(req: Request<'_>) -> io::Result<Vec<u8>> {
     use serde_json::json;
@@ -170,11 +199,31 @@ def prepare(root):
         assert text.count(old) == 1, (path, old)
         path.write_text(text.replace(old, new), encoding='utf8')
     patch(src/'net.rs', 'pub(crate) fn get(raw:', REPLY+'\n#[allow(dead_code)]\nfn disabled_get(raw:')
+    patch(src/'game_login.rs', 'pub(crate) fn transport()', PASSPORT+'\n#[allow(dead_code)]\nfn disabled_transport()')
+    patch(src/'ui/battle/profile.rs', 'let member = Member::from_session(session);', r'''
+        if session.records.contains("ltoken_v2=web-fixture") {
+            anyhow::ensure!(session.id == "101" && session.launch == "mid=example; stoken=game-fixture");
+            std::fs::write(self.lib.dir.join("passport-confirmed"), b"")?;
+        }
+        let member = Member::from_session(session);''')
     patch(src/'ui/battle/checkin.rs', 'fn send(req:', CHECKIN+'\n#[allow(dead_code)]\nfn disabled_send(req:')
     patch(src/'media.rs', 'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) {',
           'pub fn refresh_feed(&mut self, manual: bool, cx: &mut Context<Self>) { if std::env::var_os("NINIX_DATA_DIR").is_some() {return;}')
-    patch(src/'login.rs', 'std::fs::create_dir_all(dir)?;',
-          'if dir.ends_with("login") { return Ok(Some("account_id_v2=101; cookie_token_v2=fixture".into())); }\nstd::fs::create_dir_all(dir)?;')
+    # 只替换登录页的静态资源。保留 WebView2、组件回调、账号核验和战绩会话交换。
+    patch(src/'login/passport/assets.rs', 'pub(super) fn load(cache: &Path) -> Result<Assets> {', r'''
+pub(super) fn load(_: &Path) -> Result<Assets> {
+    let base = std::path::PathBuf::from(std::env::var_os("NINIX_DATA_DIR").unwrap());
+    let cancelled = std::fs::read_to_string(base.join("fixture-case"))? == "cancel-login";
+    let action = if cancelled {
+        "HYPClient.invokeMethod('exitApp')"
+    } else {
+        "HYPClient.invokeMethod('sendBetaLoginCredential',{aid:'101',mid:'example',cookie:'initial-fixture'})"
+    };
+    let page = format!(r#"<!DOCTYPE html><link rel="icon" href="data:,"><script>{action}</script>"#);
+    Ok(Assets::from([("index.html", page.into_bytes())]))
+}
+#[allow(dead_code)]
+fn disabled_load(cache: &Path) -> Result<Assets> {''')
     # 在进入战绩 STA 前检查角色与授权，不把虚构会话交给浏览器。
     patch(src/'login/window.rs', '    let user = bridge::user_info(role);', r"""
     let user = bridge::user_info(role);
@@ -421,7 +470,9 @@ def exercise(root):
 
     def initial(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'profile'),'login')
-        step(hwnd,*toolbar(hwnd, 'web-login'),'connected',.9)
+        step(hwnd,*toolbar(hwnd, 'web-login'),'connected',2.5)
+        assert (storage.data(profile)/'passport-confirmed').exists()
+        assert (profile/'passport-verified').exists()
         assert session.exists() and notes.read_text() == '1'
         # 当前值 126/200。进度条左端已填充，右侧 80% 处还没有填充。
         sample = capture(hwnd)
@@ -442,11 +493,16 @@ def exercise(root):
         capture(hwnd).save(profile/'screens/initial.png')
     def rejected(_, hwnd):
         step(hwnd,*toolbar(hwnd, 'profile'),'login-first')
-        step(hwnd,*toolbar(hwnd, 'web-login'),'expired-login',1.0)
-        assert (profile/'expired-binding').exists() and not session.exists()
+        step(hwnd,*toolbar(hwnd, 'web-login'),case.read_text(),2.5)
+        assert not session.exists() and not notes.exists()
+    case.write_text('cancel-login')
+    session_run(rejected)
+    assert (profile/'cache/webview2/login').exists() and not (profile/'passport-verified').exists()
     case.write_text('expired-login')
     session_run(rejected)
-    assert not notes.exists() and not (profile/'device-registered').exists()
+    assert (profile/'expired-binding').exists()
+    (profile/'passport-verified').unlink()
+    (storage.data(profile)/'passport-confirmed').unlink()
     case.write_text('2')
     seed('A')
     session_run(initial)

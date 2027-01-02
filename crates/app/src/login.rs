@@ -1,7 +1,9 @@
 //! 每个官方窗口使用独立的 STA。登录使用 InPrivate，战绩页按账号和游戏复用 WebView2 配置。
 mod bridge;
 mod device;
+mod passport;
 pub(crate) use device::get as record_device;
+pub(crate) use passport::open;
 pub(crate) use window::WarmWindow;
 mod frame;
 mod records;
@@ -9,7 +11,9 @@ mod share;
 mod window;
 use anyhow::{Context as _, Result, ensure};
 use ninix_core::GameId;
-pub(crate) use records::{has_device, open_records, retain_device};
+#[cfg(test)]
+pub(crate) use records::has_device;
+pub(crate) use records::{open_records, retain_device};
 use std::{
     fs::File,
     hash::{DefaultHasher, Hash, Hasher},
@@ -20,7 +24,7 @@ use std::{
 };
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, take_pwstr,
 };
 use windows::{
@@ -45,7 +49,6 @@ pub(crate) fn webview_version() -> Option<String> {
     (result.is_ok() && !version.is_empty()).then_some(version)
 }
 
-const AUTHORIZE: u32 = WM_APP + 11;
 const CANCEL: u32 = WM_APP + 12;
 const GO_BACK: u32 = WM_APP + 13;
 const SC_RECORD_BACK: usize = 0x1000;
@@ -100,14 +103,7 @@ fn official_site(uri: &str) -> bool {
     })
 }
 
-fn start_url(game: GameId, view_only: bool) -> &'static str {
-    if !view_only {
-        return match game {
-            GameId::Genshin => "https://www.miyoushe.com/ys",
-            GameId::StarRail => "https://www.miyoushe.com/sr",
-            GameId::Zenless => "https://www.miyoushe.com/zzz",
-        };
-    }
+fn start_url(game: GameId) -> &'static str {
     match game {
         GameId::Genshin => "https://webstatic.mihoyo.com/app/community-game-records/?game_id=2",
         GameId::StarRail => "https://webstatic.mihoyo.com/app/community-game-records/?game_id=6",
@@ -121,10 +117,6 @@ unsafe extern "system" fn handle_window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         match msg {
             WM_CLOSE => {
                 let _ = PostMessageW(Some(hwnd), CANCEL, WPARAM(0), LPARAM(0));
-                LRESULT(0)
-            }
-            WM_COMMAND if wp.0 == 101 && lp.0 != 0 => {
-                let _ = PostMessageW(Some(hwnd), AUTHORIZE, WPARAM(0), LPARAM(0));
                 LRESULT(0)
             }
             WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_RECORD_BACK => {
@@ -193,8 +185,16 @@ impl std::fmt::Display for WindowHint {
 }
 
 pub(crate) fn records_error(error: &anyhow::Error) -> &'static str {
+    use ninix_hoyo_sdk::launch::Error;
     if let Some(hint) = error.downcast_ref::<WindowHint>() {
         hint.0
+    } else if let Some(login) = error.downcast_ref::<Error>() {
+        match login {
+            Error::AccountMismatch => "通行证与当前登录账号不一致，请重新登录。",
+            Error::Verification => "请先在米哈游官方页面完成本人验证，再重新登录。",
+            Error::Network => "无法连接米哈游通行证，请检查网络后重新登录。",
+            _ => "通行证未能完成登录授权，已保留原账号。请重新登录。",
+        }
     } else if error.is::<webview2_com::Error>() {
         "无法初始化米游社窗口，请检查 Microsoft Edge WebView2 运行时。"
     } else {
@@ -323,7 +323,7 @@ fn open_controller(dir: &Path, hwnd: HWND, name: &str, in_private: bool) -> Resu
             // 仅清本战绩配置的 Cookie。保留网站本地存储，等待浏览器处理完删除再写入当前登录态。
             cookies.DeleteAllCookies()?;
             let barrier = cookies.clone();
-            GetCookiesCompletedHandler::wait_for_async_operation(
+            webview2_com::GetCookiesCompletedHandler::wait_for_async_operation(
                 Box::new(move |callback| barrier.GetCookies(w!(""), &callback).map_err(Into::into)),
                 Box::new(|hr, _| hr),
             )?;
@@ -345,46 +345,6 @@ fn navigate(web: &ICoreWebView2, target: &str) -> windows::core::Result<()> {
     Ok(())
 }
 
-// 与 Starward 一样等待官网挂载头像入口，只展开登录框。登录、验证和提交均由用户操作。
-const OPEN_LOGIN: &str = r#"(() => {
-    if (window !== top || location.origin !== 'https://www.miyoushe.com') return;
-    let attempts = 0;
-    const timer = setInterval(() => {
-        const avatar = document.querySelector('.header__avatarwrp');
-        if (avatar || ++attempts >= 150) clearInterval(timer);
-        avatar?.click();
-    }, 100);
-})()"#;
-
-fn open_login_dialog(web: &ICoreWebView2) -> Result<()> {
-    let opened = std::cell::Cell::new(false);
-    let mut token = 0;
-    unsafe {
-        web.add_NavigationCompleted(
-            &webview2_com::NavigationCompletedEventHandler::create(Box::new(move |web, args| {
-                let (Some(web), Some(args)) = (web, args) else {
-                    return Ok(());
-                };
-                let mut success = Default::default();
-                args.IsSuccess(&mut success)?;
-                if opened.get() || !success.as_bool() {
-                    return Ok(());
-                }
-                let mut source = PWSTR::null();
-                web.Source(&mut source)?;
-                if take_pwstr(source).starts_with("https://www.miyoushe.com/") {
-                    web.ExecuteScript(&HSTRING::from(OPEN_LOGIN), None)?;
-                    // 官网登录完成后可能重定向回社区，避免再次点击已登录的头像。
-                    opened.set(true);
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-    }
-    Ok(())
-}
-
 fn configure(
     web: &ICoreWebView2,
     hwnd: HWND,
@@ -401,12 +361,10 @@ fn configure(
                 records::prepare(web, game, parsed)?;
             }
             bridge::install(web, hwnd, game, session, state.cloned().unwrap_or_default())?;
-        } else {
-            open_login_dialog(web)?;
         }
         settings.SetIsPasswordAutosaveEnabled(false)?;
         settings.SetIsGeneralAutofillEnabled(false)?;
-        settings.SetIsWebMessageEnabled(game.is_some())?;
+        settings.SetIsWebMessageEnabled(true)?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetAreDefaultContextMenusEnabled(false)?;
         settings.SetAreDevToolsEnabled(false)?;
@@ -419,7 +377,7 @@ fn configure(
                     let uri = take_pwstr(uri);
                     let allowed = match game {
                         Some(game) => records::allowed_page(game, &uri),
-                        None => official_site(&uri),
+                        None => passport::login_page(&uri),
                     };
                     if !allowed {
                         args.SetCancel(true)?;
@@ -448,45 +406,12 @@ fn configure(
     Ok(())
 }
 
-// 仅在点击「完成」后检查当前隔离窗口。两个站点各自独立校验，不能拼接不同来源的字段。
-fn authorize(web: &ICoreWebView2, game: GameId) -> Result<Option<String>> {
-    use ninix_hoyo_sdk::records::{BINDING, Session};
-    let Some(community) = read_session(web, start_url(game, false))? else {
-        return read_session(web, BINDING);
-    };
-    let current = Session::parse(&community)?;
-    // 战绩网页和游戏登录是两项独立授权。社区能打开战绩时，通行证仍可能多授予游戏登录。
-    let missing_web = !records::has_web_grant(&current);
-    let missing_launch = current.launch.is_empty();
-    if (missing_web || missing_launch)
-        && let Some(raw) = read_session(web, BINDING)?
-    {
-        let passport = Session::parse(&raw)?;
-        let adds_launch = missing_launch && !passport.launch.is_empty();
-        if passport.id == current.id
-            && records::has_web_grant(&passport)
-            && (missing_web || adds_launch)
-            && (!has_device(&current.records) || has_device(&passport.records))
-            && (missing_launch || !passport.launch.is_empty())
-        {
-            return Ok(Some(raw));
-        }
-    }
-    Ok(Some(community))
-}
-
-fn read_session(web: &ICoreWebView2, url: &str) -> Result<Option<String>> {
-    let value = read_fields(web, url, ninix_hoyo_sdk::records::is_session_field)?;
-    Ok(ninix_hoyo_sdk::records::Session::parse(&value)
-        .is_ok()
-        .then_some(value))
-}
-
+#[cfg(test)]
 fn read_fields(web: &ICoreWebView2, url: &str, include: fn(&str) -> bool) -> Result<String> {
     let manager = unsafe { web.cast::<ICoreWebView2_2>()?.CookieManager()? };
     let url = HSTRING::from(url);
     let (sender, receiver) = mpsc::channel();
-    GetCookiesCompletedHandler::wait_for_async_operation(
+    webview2_com::GetCookiesCompletedHandler::wait_for_async_operation(
         Box::new(move |callback| unsafe {
             manager.GetCookies(&url, &callback).map_err(Into::into)
         }),
@@ -581,115 +506,6 @@ fn create_window(title: PCWSTR, bounds: RECT, name: PCWSTR, procedure: WNDPROC) 
     }
 }
 
-pub(crate) fn open(dir: &Path, game: GameId) -> Result<Option<String>> {
-    std::fs::create_dir_all(dir)?;
-    show_login(dir, game, None)
-}
-
-fn show_login(
-    dir: &Path,
-    game: GameId,
-    active: Option<&Weak<WindowSignal>>,
-) -> Result<Option<String>> {
-    let cancelled = || active.is_some_and(|a| a.strong_count() == 0);
-    if cancelled() {
-        return Ok(None);
-    }
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let _apartment = Com;
-        let host = create_host(
-            w!("米游社  ·  www.miyoushe.com  ·  登录后点击下方「完成」"),
-            1030,
-            790,
-        )?;
-        let hwnd = host.0;
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let controller = create_controller(dir, hwnd, None)?;
-        let web = controller.0.CoreWebView2()?;
-        configure(&web, hwnd, None, None, None)?;
-        let button = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            w!("完成"),
-            WS_VISIBLE | WS_CHILD,
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(101usize as *mut _)),
-            Some(HINSTANCE(GetModuleHandleW(None)?.0)),
-            None,
-        )?;
-        let mut previous = RECT::default();
-        let mut resize = || -> Result<()> {
-            let mut rect = RECT::default();
-            GetClientRect(hwnd, &mut rect)?;
-            if rect == previous || rect.right < 1 || rect.bottom < 48 {
-                return Ok(());
-            }
-            previous = rect;
-            rect.bottom -= 46;
-            MoveWindow(button, 0, rect.bottom, rect.right, 46, true)?;
-            controller.0.SetBounds(rect)?;
-            Ok(())
-        };
-        resize()?;
-        controller.0.SetIsVisible(true)?;
-        if active.is_some() {
-            ensure!(
-                SetTimer(Some(hwnd), 1, 150, None) != 0,
-                "官方窗口计时器不可用"
-            );
-        }
-        if cancelled() {
-            return Ok(None);
-        }
-        navigate(&web, start_url(game, false))?;
-        let mut msg = MSG::default();
-        loop {
-            let result = GetMessageW(&mut msg, None, 0, 0).0;
-            ensure!(result >= 0, "官方窗口响应失败");
-            if result == 0 || cancelled() {
-                return Ok(None);
-            }
-            if msg.hwnd == hwnd && msg.message == CANCEL {
-                return Ok(None);
-            }
-            if msg.hwnd == hwnd
-                && msg.message == WM_TIMER
-                && let Some(live) = active.and_then(Weak::upgrade)
-                && live.take().is_some()
-            {
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(hwnd);
-            }
-            if msg.hwnd == hwnd && msg.message == AUTHORIZE {
-                let session = authorize(&web, game)?;
-                if cancelled() {
-                    return Ok(None);
-                }
-                if let Some(session) = session {
-                    return Ok(Some(session));
-                }
-                MessageBoxW(
-                    Some(hwnd),
-                    w!("请先在米游社官网登录，再点击「完成」。"),
-                    w!("Ninix"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-                continue;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-            resize()?;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,17 +592,12 @@ mod tests {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         }
         let _com = Com;
-        for (game, records) in [
-            (GameId::Genshin, false),
-            (GameId::Genshin, true),
-            (GameId::StarRail, true),
-            (GameId::Zenless, true),
-        ] {
+        for game in GameId::ALL {
             let host = create_host(w!("Ninix anonymous test"), 780, 800)?;
             let ctrl = create_controller(&dir, host.0, None)?;
-            let url = start_url(game, records);
+            let url = start_url(game);
             let web = unsafe { ctrl.0.CoreWebView2()? };
-            configure(&web, host.0, records.then_some(game), None, None)?;
+            configure(&web, host.0, Some(game), None, None)?;
             let (tx, rx) = mpsc::channel();
             let (ua_tx, ua_rx) = mpsc::channel();
             unsafe {
@@ -846,18 +657,11 @@ mod tests {
                         let mut uri = PWSTR::null();
                         web.Source(&mut uri)?;
                         let source = take_pwstr(uri);
-                        assert!(
-                            official_site(&source)
-                                && (!records || records::allowed_page(game, &source))
-                        );
+                        assert!(official_site(&source) && records::allowed_page(game, &source));
                         assert_eq!(status, 200, "{url}");
                         let agent = ua_rx.try_recv().context("未捕获首个文档请求的 UA")?;
-                        if records {
-                            assert_eq!(agent, ninix_hoyo_sdk::records::user_agent());
-                            wait_for_guest_view(&web, game)?;
-                        } else {
-                            assert!(!agent.is_empty() && !agent.contains("miHoYoBBS/"));
-                        }
+                        assert_eq!(agent, ninix_hoyo_sdk::records::user_agent());
+                        wait_for_guest_view(&web, game)?;
                         break;
                     }
                     ensure!(start.elapsed().as_secs() < 35, "navigation timeout {url}");
@@ -868,27 +672,9 @@ mod tests {
     }
 
     #[test]
-    fn battle_sign_in_starts_in_the_selected_community() {
-        assert_eq!(
-            start_url(GameId::Genshin, false),
-            "https://www.miyoushe.com/ys"
-        );
-        assert_eq!(
-            start_url(GameId::StarRail, false),
-            "https://www.miyoushe.com/sr"
-        );
-        assert_eq!(
-            start_url(GameId::Zenless, false),
-            "https://www.miyoushe.com/zzz"
-        );
-    }
-
-    #[test]
     fn webview_accepts_only_official_origins() {
         for game in GameId::ALL {
-            for viewer in [true, false] {
-                assert!(official_site(start_url(game, viewer)));
-            }
+            assert!(official_site(start_url(game)));
         }
         for url in [
             "file:///invalid",

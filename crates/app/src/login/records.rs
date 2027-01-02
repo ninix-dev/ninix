@@ -152,11 +152,6 @@ pub(super) fn enable_back(controller: &ICoreWebView2Controller, hwnd: HWND) -> R
     Ok(())
 }
 
-// 对照 GetWebCookiesAsync，只有同一会话能提供全部十个字段时才替换社区授权。
-pub(super) fn has_web_grant(session: &Session) -> bool {
-    web_fields(session).count() == 10
-}
-
 // 对照 Starward PassportService.GetWebCookiesAsync，只在当前已验证的战绩会话中
 // 补齐旧版字段名。已有的不同版本各自保留，设备信息和启动授权不进入 Cookie。
 pub(super) fn web_fields(session: &Session) -> impl Iterator<Item = (&'static str, &str)> {
@@ -244,7 +239,7 @@ pub(crate) fn open_records(
     role: Option<(&str, &str)>,
     active: Weak<WindowSignal>,
     warm: Option<WarmWindow>,
-) -> Result<Option<String>> {
+) -> Result<Option<Session>> {
     if active.strong_count() == 0 {
         return Ok(None);
     }
@@ -252,9 +247,7 @@ pub(crate) fn open_records(
         window::open(dir, game, Session::parse(value)?, role, active, warm)?;
         return Ok(None);
     }
-    let login = crate::profile::cache(dir).join("webview2/login");
-    std::fs::create_dir_all(&login)?;
-    show_login(&login, game, Some(&active))
+    open(dir, active)
 }
 
 pub(super) fn device_pair(records: &str) -> Option<(&str, &str)> {
@@ -330,6 +323,11 @@ mod tests {
 
     const ORIGINAL: &str = "account_id_v2=123; cookie_token_v2=original; _MHYUUID=previous; DEVICEFP=old; ltoken_v2=keep";
 
+    fn read_session(web: &ICoreWebView2, url: &str) -> Result<Option<String>> {
+        let value = read_fields(web, url, ninix_hoyo_sdk::records::is_session_field)?;
+        Ok(Session::parse(&value).is_ok().then_some(value))
+    }
+
     #[test]
     fn device_update_keeps_the_original_records_authorization() -> Result<()> {
         let original = Session::parse(ORIGINAL)?;
@@ -391,84 +389,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "仅在独立的 InPrivate WebView2 中检查登录确认时使用的战绩授权，不联网"]
-    fn inprivate_records_login_uses_a_single_complete_web_session() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!(
-            "ninix-record-login-{:?}",
-            windows::core::GUID::new()?
-        ));
-        std::fs::create_dir(&dir)?;
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let _com = Com;
-        let host = create_host(w!("Ninix local-only authorization"), 590, 780)?;
-        let ctrl = create_controller(&dir, host.0, None)?;
-        let web = unsafe { ctrl.0.CoreWebView2()? };
-        let manager = unsafe { web.cast::<ICoreWebView2_2>()?.CookieManager()? };
-        let set = |site: &str, key: &str, value: &str| -> Result<()> {
-            unsafe {
-                let item = manager.CreateCookie(
-                    &HSTRING::from(key),
-                    &HSTRING::from(value),
-                    &HSTRING::from(site),
-                    w!("/"),
-                )?;
-                item.SetIsSecure(true)?;
-                manager.AddOrUpdateCookie(&item)?;
-            }
-            Ok(())
-        };
-        let community = "www.miyoushe.com";
-        let binding = "passport-api.mihoyo.com";
-        for (site, id, sample) in [
-            (community, "101", "community"),
-            (binding, "201", "passport"),
-        ] {
-            set(site, "account_id_v2", id)?;
-            set(site, "cookie_token_v2", sample)?;
-        }
-        set(binding, "account_mid_v2", "local-mid")?;
-        set(binding, "ltoken_v2", "local-lt")?;
-        let selected = || -> Result<Session> {
-            Ok(Session::parse(
-                &authorize(&web, GameId::Genshin)?.context("缺少本地测试授权")?,
-            )?)
-        };
-        assert!(selected()?.records.contains("cookie_token_v2=community"));
-        set(binding, "account_id_v2", "101")?;
-        let session = selected()?;
-        assert!(session.records.contains("cookie_token_v2=passport"));
-        assert_eq!(web_fields(&session).count(), 10);
-        set(community, "_MHYUUID", "site-id")?;
-        set(community, "DEVICEFP", "site-fp")?;
-        let intact = selected()?;
-        assert!(has_device(&intact.records));
-        assert!(
-            intact.records.contains("cookie_token_v2=community")
-                && !intact.records.contains("local-lt")
-        );
-        set(binding, "_MHYUUID", "binding-id")?;
-        set(binding, "DEVICEFP", "binding-fp")?;
-        let whole = selected()?;
-        assert!(device_pair(&whole.records) == Some(("binding-id", "binding-fp")));
-        assert_eq!(web_fields(&whole).count(), 10);
-        set(community, "ltoken_v2", "site-lt")?;
-        set(community, "account_mid_v2", "site-mid")?;
-        assert!(selected()?.records.contains("cookie_token_v2=community"));
-        // 两边战绩授权均完整时，只有同一账号的通行证能补足游戏登录能力。
-        set(binding, "stoken", "sample-launch")?;
-        set(binding, "account_id_v2", "201")?;
-        assert!(selected()?.launch.is_empty());
-        set(binding, "account_id_v2", "101")?;
-        let upgraded = selected()?;
-        assert!(!upgraded.launch.is_empty());
-        assert!(upgraded.records.contains("cookie_token_v2=passport"));
-        assert!(!upgraded.records.contains("stoken"));
-        set(community, "stoken", "community-launch")?;
-        assert!(selected()?.records.contains("cookie_token_v2=community"));
-        Ok(())
-    }
-
-    #[test]
     #[ignore = "需要 Windows WebView2。仅检查虚构授权的作用域，不导航、不联网"]
     fn records_profiles_isolate_accounts_and_clear_cookies_on_reopen() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -518,7 +438,7 @@ mod tests {
             "https://api-takumi-record.mihoyo.com/game_record/app/hkrpg/api/index"
         )?);
         for url in [
-            start_url(GameId::Genshin, true),
+            start_url(GameId::Genshin),
             ninix_hoyo_sdk::records::BINDING,
             "https://api-takumi.mihoyo.com/binding/api/other",
             "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookieToken",
@@ -550,7 +470,7 @@ mod tests {
             Session::parse(&read_session(&second_web, binding)?.unwrap())?.id,
             "456"
         );
-        assert!(read_session(&second_web, start_url(GameId::Zenless, true))?.is_none());
+        assert!(read_session(&second_web, start_url(GameId::Zenless))?.is_none());
         for route in ["month_info", "month_detail"] {
             let url = format!("https://api-takumi.mihoyo.com/event/nap_ledger/{route}");
             assert!(read_session(&web, &url)?.is_none());
@@ -608,17 +528,11 @@ mod tests {
     #[test]
     fn only_the_official_records_app_can_be_the_top_level_page() {
         for game in GameId::ALL {
-            assert!(allowed_page(game, start_url(game, true)));
-            assert!(!allowed_page(game, start_url(game, false)));
+            assert!(allowed_page(game, start_url(game)));
+            assert!(!allowed_page(game, "https://hyp-api.mihoyo.com/index.html"));
         }
-        assert!(!allowed_page(
-            GameId::Genshin,
-            start_url(GameId::Zenless, true)
-        ));
-        assert!(!allowed_page(
-            GameId::Zenless,
-            start_url(GameId::StarRail, true)
-        ));
+        assert!(!allowed_page(GameId::Genshin, start_url(GameId::Zenless)));
+        assert!(!allowed_page(GameId::Zenless, start_url(GameId::StarRail)));
         for uri in [
             "http://webstatic.mihoyo.com/app/community-game-records/",
             "https://webstatic.mihoyo.com/app/community-game-records/../other",

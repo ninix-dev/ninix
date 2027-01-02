@@ -18,6 +18,9 @@ https://www.nuget.org/packages/Starward.Assets/0.6.5
 外部游戏进程的识别与时长补计参考 Starward 的 GameLauncherService、PlayTimeRecordService 和 KuroGameMapping。
 鸣潮的安装识别、进程和截图目录规则、官方启动器内容与版本资源清单解析由 ninix-kuro-sdk 提供，相关归属见配套源码包中的 ninix-kuro-sdk/NOTICE。
 首次启动页的交互和本机游戏安装记录的查找参考 Starward 的 WelcomeWindow 和 HoYoDiscoveryProvider。
+米游社网页登录、会话交换和游戏启动参数参考 Starward 0.19.6 的 HypLoginWindow、PassportService 和 GameLauncherService。
+网页登录使用 Starward.Assets 0.7.2 中的米哈游通行证组件，组件版权归米哈游及相关权利人所有。
+https://www.nuget.org/packages/Starward.Assets/0.7.2
 米游社战绩窗口的布局和交互参考 Starward 0.19.6 的 BBSWebBridgeWindow 与 WindowBase。
 crates/app/src/login/device/ 以 Rust 适配了 Starward.Core 的 Android 设备模板和注册请求。
 游戏安装组件基于 Starward 0.19.6 的 Starward.Core 与 GameInstall 分块安装和热更新步骤。

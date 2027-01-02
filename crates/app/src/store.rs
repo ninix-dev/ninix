@@ -274,7 +274,7 @@ impl Process {
         };
         let mut command = Command::new(path);
         if let Some(auth) = auth {
-            command.arg(auth.argument()?);
+            command.args(auth.arguments(args)?);
         }
         if !args.is_empty() {
             use std::os::windows::process::CommandExt;
@@ -310,8 +310,10 @@ impl Process {
         let (file, directory) = (wide(path), wide(dir));
         let mut parameters = String::new();
         if let Some(login) = auth {
-            parameters.push_str(login.argument()?);
-            parameters.push(' ');
+            for argument in login.arguments(args)? {
+                parameters.push_str(argument);
+                parameters.push(' ');
+            }
         }
         parameters.push_str(args);
         let parameter = (!parameters.is_empty())
@@ -786,7 +788,7 @@ impl Library {
                         (executable(program)?, None)
                     } else {
                         let auth = login(options.account.as_deref())?
-                            .map(|login| login.authorize(&original, &exe))
+                            .map(|login| login.authorize(&original, &exe, &dir))
                             .transpose();
                         let auth = if options.account.is_some() {
                             auth.context("默认账号登录失败，请重新登录或在「启动设置」重选账号")?

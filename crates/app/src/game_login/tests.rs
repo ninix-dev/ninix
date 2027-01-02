@@ -13,7 +13,7 @@ impl Login {
         game: Game,
         mut respond: impl FnMut(Api, Option<&str>, Value) -> Result<Value>,
     ) -> Result<String> {
-        self.exchange(game, |req| {
+        self.exchange(game, None, |req| {
             assert_eq!(req.host, "passport-api.mihoyo.com");
             let api = match req.path {
                 "/account/ma-cn-session/app/verify" => Api::Verify,
@@ -65,9 +65,46 @@ fn only_supported_game_executables_are_candidates() {
     }
     assert!(
         login()
-            .authorize(Path::new("StarRail.exe"), Path::new("YuanShen.exe"))
+            .authorize(
+                Path::new("StarRail.exe"),
+                Path::new("YuanShen.exe"),
+                Path::new(".")
+            )
             .is_err()
     );
+}
+
+#[test]
+fn registered_fingerprint_and_account_are_used_for_each_official_game() -> Result<()> {
+    for (game, biz) in [
+        (Game::Genshin, "1Z8W5NHUQb"),
+        (Game::StarRail, "64kMb5iAWu"),
+        (Game::Zenless, "x6znKlJ0xK"),
+    ] {
+        let mut calls = 0;
+        let result = login().exchange(game, Some(("client", "registered")), |req| {
+            calls += 1;
+            assert!(req.headers.contains(&("x-rpc-device_id", "client")));
+            assert!(req.headers.contains(&("x-rpc-device_fp", "registered")));
+            let data = match calls {
+                1 => {
+                    assert!(req.path.ends_with("/verify"));
+                    json!({"user_info":{"aid":42,"mid":"example"}})
+                }
+                2 => {
+                    assert!(req.path.ends_with("/createAuthTicketByGameBiz"));
+                    let body: Value = serde_json::from_slice(req.body)?;
+                    assert!(body["uid"] == 42 && body["game_biz"] == biz);
+                    json!({"ticket":"single-use"})
+                }
+                _ => panic!("重复请求"),
+            };
+            Ok(serde_json::to_vec(&json!({"retcode":0,"data":data}))?)
+        })?;
+        assert_eq!(calls, 2);
+        assert!(result == "login_auth_ticket=single-use");
+    }
+    Ok(())
 }
 
 #[test]
@@ -99,7 +136,7 @@ fn only_the_renewed_session_is_sent_to_the_ticket_endpoint() -> Result<()> {
             }
             Api::Ticket => {
                 assert!(renewed.load(Ordering::Acquire));
-                assert_eq!(body, json!({"stoken":"after","mid":"example","uid":42,"game_biz":"hkrpg_cn"}));
+                assert_eq!(body, json!({"stoken":"after","mid":"example","uid":42,"game_biz":"64kMb5iAWu"}));
                 Ok(json!({"ticket":"single-use_1.2="}))
             }
         }
@@ -167,14 +204,33 @@ fn cancellation_stops_pending_requests_and_prevents_handoff() {
         assert!(result.is_err());
         assert_eq!(calls, cancel_after);
     }
-    let authorization = Authorization {
+    let mut authorization = Authorization {
+        local: true,
         argument: "login_auth_ticket=single-use".into(),
         active: Arc::new(AtomicBool::new(true)),
         _locks: Vec::new(),
     };
-    assert!(authorization.argument().is_ok());
+    assert_eq!(
+        authorization
+            .arguments("-popupwindow")
+            .unwrap()
+            .collect::<Vec<_>>(),
+        ["login_auth_ticket=single-use", "login_storage_type=local"]
+    );
+    authorization.local = false;
+    assert_eq!(
+        authorization.arguments("").unwrap().nth(1),
+        Some("login_storage_type=session")
+    );
+    assert_eq!(
+        authorization
+            .arguments("login_storage_type=session")
+            .unwrap()
+            .count(),
+        1
+    );
     authorization.active.store(false, Ordering::Release);
-    assert!(authorization.argument().is_err());
+    assert!(authorization.arguments("").is_err());
 }
 
 #[test]
@@ -219,7 +275,7 @@ fn invalid_or_echoed_tickets_and_service_messages_never_escape() {
         r#"{"message":"sample"}"#,
     ] {
         let err = login()
-            .exchange(Game::Genshin, |_| Ok(response.as_bytes().to_vec()))
+            .exchange(Game::Genshin, None, |_| Ok(response.as_bytes().to_vec()))
             .unwrap_err();
         assert!(!format!("{err:#}").contains("sample"));
     }

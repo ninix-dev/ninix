@@ -229,7 +229,7 @@ impl Ninix {
                             .accounts
                             .get(i)
                             .context("账号已变更，请重新打开游戏设置")?;
-                        ensure!(user.available, "请先重新登录该米游社账号以获取游戏授权");
+                        ensure!(user.available, "请从头像菜单通过网页登录该账号");
                         ensure!(user.enabled, "请在头像菜单切到该账号并开启游戏登录");
                         Some(user.id.clone())
                     }

@@ -146,7 +146,7 @@ fn run(host: Host, launch: Launch) -> Result<()> {
             &mut token,
         )?;
     }
-    let target = start_url(game, true);
+    let target = start_url(game);
     let mut navigated = false;
     let mut visible = false;
     let mut previous = RECT::default();

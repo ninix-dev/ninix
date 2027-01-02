@@ -11,6 +11,8 @@ use std::{
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::fixed_drive;
 
 const MAX_DIRS: usize = 1024;
 const MAX_DEPTH: usize = 3;
@@ -44,7 +46,7 @@ pub(crate) fn installed(cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
 fn local_root(root: &Path) -> bool {
     // 不沿启动器里失效的盘符、网络路径或目录联接扩大查找范围。
     #[cfg(windows)]
-    if !windows::fixed_drive(root) {
+    if !fixed_drive(root) {
         return false;
     }
     root.is_absolute()

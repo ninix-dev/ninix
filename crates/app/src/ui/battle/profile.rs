@@ -2,6 +2,7 @@ use super::{Battle, Cx, GameId, Identity, Ninix, Page, Recovery, Role, api};
 use crate::{game_login, store::Game, vault};
 use anyhow::{Context, Result, ensure};
 use gpui::{AppContext as _, RenderImage};
+use ninix_hoyo_sdk::records::Session;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -69,8 +70,11 @@ struct Member {
 
 impl Member {
     fn parse(cookie: &str) -> Result<Self> {
-        let session = ninix_hoyo_sdk::records::Session::parse(cookie)?;
-        Ok(Self {
+        Ok(Self::from_session(Session::parse(cookie)?))
+    }
+
+    fn from_session(session: Session) -> Self {
+        Self {
             id: session.id,
             nickname: "米游社账号".into(),
             avatar: None,
@@ -79,7 +83,7 @@ impl Member {
             records: session.records,
             launch: session.launch,
             enabled: true,
-        })
+        }
     }
 
     fn roles(&self) -> Vec<Role> {
@@ -169,6 +173,11 @@ impl Profile {
         self.book.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn invalidate_login(&mut self) {
+        self.active.store(false, Ordering::Release);
+        self.active = Arc::new(AtomicBool::new(true));
+    }
+
     pub(super) fn initial(&self) -> char {
         self.book()
             .current()
@@ -247,8 +256,7 @@ impl Battle {
         self.close_records();
         self.generation = self.generation.wrapping_add(1);
         self.loading = false;
-        self.profile.active.store(false, Ordering::Release);
-        self.profile.active = Arc::new(AtomicBool::new(true));
+        self.profile.invalidate_login();
         self.profile.epoch = self.profile.epoch.wrapping_add(1);
     }
 
@@ -418,18 +426,20 @@ impl Battle {
         game: Option<&Game>,
         offline: bool,
     ) -> impl FnOnce(Option<&str>) -> Result<Option<game_login::Login>> + Send + use<> {
-        let supported = game.is_some_and(|g| game_login::supports(&g.path));
+        let supported = game
+            .filter(|g| game_login::supports(&g.path))
+            .map(|g| g.path.clone());
         let accounts = self.profile.book.clone();
         let active = self.profile.active.clone();
         let dir = dir.to_owned();
         move |bound| {
-            if !supported {
+            let Some(path) = supported else {
                 ensure!(
                     bound.is_none(),
                     "该主程序不支持绑定账号，请在启动设置中重选"
                 );
                 return Ok(None);
-            }
+            };
             let book = accounts
                 .lock()
                 .map_err(|_| anyhow::anyhow!("无法读取登录状态"))?;
@@ -445,15 +455,23 @@ impl Battle {
                 );
                 ensure!(
                     !member.launch.is_empty(),
-                    "默认账号缺少游戏授权，请重新登录或在「启动设置」重选账号"
+                    "默认账号缺少游戏授权，请通过网页登录该账号或在「启动设置」重选账号"
                 );
                 member
             } else {
-                // 跟随当前账号时保留普通启动行为，战绩会话不能用于游戏登录。
-                let Some(user) = book.current().filter(|u| u.enabled && !u.launch.is_empty())
-                else {
+                let Some(user) = book.current().filter(|u| u.enabled) else {
                     return Ok(None);
                 };
+                if user.launch.is_empty() {
+                    // 星铁和绝区零的其他区服也使用同名程序。只对已识别的国服官服拦截普通启动。
+                    drop(book);
+                    let channel = crate::store::relocate::channel(&path)?;
+                    ensure!(
+                        !channel.is_some_and(|c| c.login_supported),
+                        "当前账号缺少游戏授权，请从头像菜单重新网页登录，或关闭游戏登录后普通启动"
+                    );
+                    return Ok(None);
+                }
                 user
             };
             ensure!(
@@ -501,7 +519,7 @@ impl Battle {
 impl Ninix {
     pub(crate) fn battle_connect(
         &mut self,
-        cookie: String,
+        session: Session,
         open_records: bool,
         cx: &mut Cx,
     ) -> Result<()> {
@@ -509,7 +527,8 @@ impl Ninix {
             !self.media.offline(),
             "当前处于离线模式，请先在设置中恢复联网"
         );
-        let member = Member::parse(&cookie)?;
+        ensure!(!self.signing_in, "请先完成当前登录");
+        let member = Member::from_session(session);
         let game = self.lib.data.selected_game().unwrap_or(self.plan.game);
         self.battle.cancel_pending();
         let epoch = self.battle.account_epoch();
@@ -550,7 +569,22 @@ impl Ninix {
                     if app.page == Page::Battle && app.battle.selected.is_some() {
                         app.battle_enter(cx);
                     }
-                    app.message(format!("已登录米游社，共读取 {count} 个角色"), false, cx);
+                    let missing = app
+                        .battle
+                        .profile
+                        .book()
+                        .current()
+                        .is_some_and(|m| m.enabled && m.launch.is_empty());
+                    let note = if missing {
+                        "。如需登录游戏，请使用网页登录"
+                    } else {
+                        ""
+                    };
+                    app.message(
+                        format!("已登录米游社，共读取 {count} 个角色{note}"),
+                        false,
+                        cx,
+                    );
                 }
             });
         })
@@ -700,8 +734,7 @@ impl Ninix {
                     .profile
                     .book()
                     .commit(&self.lib.dir, Book::toggle)?;
-                self.battle.profile.active.store(false, Ordering::Release);
-                self.battle.profile.active = Arc::new(AtomicBool::new(true));
+                self.battle.profile.invalidate_login();
                 self.notice = None;
             }
             ProfileEvent::Logout => {
@@ -997,6 +1030,59 @@ mod tests {
         assert!(b.session.as_deref().is_some_and(|s| s.contains("=456;")));
         assert!(b.roles.is_empty() && b.selected.is_none());
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn passport_login_upgrades_only_the_matching_account_and_preserves_preferences() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let mut battle = Battle::default();
+        battle.attach_session(dir, FIXTURE.into())?;
+        battle.profile.book().commit(dir, Book::toggle)?;
+        battle.attach_session(dir, FIXTURE.replace("123456789", "456"))?;
+        let old = battle.profile.active.clone();
+        let session = Session::parse(
+            "account_id_v2=123456789; cookie_token_v2=web; account_mid_v2=fixture; stoken=game",
+        )?;
+        battle.attach_member(dir, Member::from_session(session), &[])?;
+        assert!(!old.load(Ordering::Acquire));
+        let restored = Battle::restore(dir)?;
+        let book = restored.profile.book();
+        assert_eq!(book.members.len(), 2);
+        let user = book.current().unwrap();
+        assert!(user.id == "123456789" && !user.enabled);
+        assert!(user.launch == "mid=fixture; stoken=game");
+        assert!(user.records.contains("cookie_token_v2=web") && !user.records.contains("stoken"));
+        assert!(book.members[1].launch.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn enabled_login_never_silently_reuses_another_account_on_official_games() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let mut b = Battle::default();
+        b.attach_session(dir, FIXTURE.into())?;
+        for (name, biz) in [
+            ("YuanShen.exe", "hk4e_cn"),
+            ("StarRail.exe", "hkrpg_cn"),
+            ("ZenlessZoneZero.exe", "nap_cn"),
+        ] {
+            let game = Game {
+                path: dir.join(name),
+                ..Default::default()
+            };
+            let config = format!("[General]\nchannel=1\nsub_channel=1\ngame_biz={biz}\n");
+            fs::write(dir.join("config.ini"), &config)?;
+            let result = b.game_login(dir, Some(&game), false)(None);
+            assert!(result.is_err_and(|e| e.to_string().contains("授权")));
+            b.profile.book().commit(dir, Book::toggle)?;
+            assert!(b.game_login(dir, Some(&game), false)(None)?.is_none());
+            b.profile.book().commit(dir, Book::toggle)?;
+            fs::write(dir.join("config.ini"), config.replace("_cn", "_bilibili"))?;
+            assert!(b.game_login(dir, Some(&game), false)(None)?.is_none());
+        }
         Ok(())
     }
 

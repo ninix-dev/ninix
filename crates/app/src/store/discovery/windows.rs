@@ -40,7 +40,7 @@ fn drive_type(letter: u8) -> u32 {
     unsafe { GetDriveTypeW(drive.as_ptr()) }
 }
 
-pub(super) fn fixed_drive(root: &Path) -> bool {
+pub(crate) fn fixed_drive(root: &Path) -> bool {
     matches!(root.components().next(), Some(Component::Prefix(p))
         if matches!(p.kind(), Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) if drive_type(letter) == 3))
 }

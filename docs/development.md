@@ -146,7 +146,11 @@ flowchart LR
 
 《原神》的自动检查开关保存在 `settings.json` 的 `hot_update_checks` 中，以主程序路径为键。未记录偏好时默认开启，手动关闭保存 `false`，移除安装时清除该键。开启后首页和「更新与预下载」的 `info` 请求带上 `check_hot: true`。安装器仅在游戏未运行、主版本一致且没有待更新插件时调用 `hot::check`，只读比对资源清单、下载偏好、补丁和版本标记。`hot_update` 表示有可用热更新，`hot_check_failed` 表示检查失败，不影响其他版本信息。用户确认后才创建 `hot` 任务，获取安装锁后重新检查并同步。正式更新、插件更新和热更新完成后清除该目录的检查结果，首页下次刷新时重新查询。
 
-账号选择在 `ui/game_settings/options/form.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。游戏登录仍须校验主程序和渠道。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
+`login/passport.rs` 参考 [Starward 0.19.6 的 HypLoginWindow](https://github.com/Scighost/Starward/blob/0.19.6/src/Starward/Features/Passport/HypLoginWindow.xaml.cs)，在 WebView2 的独立 InPrivate 窗口内加载国服 HYP 登录组件。`login/passport/assets.rs` 固定 NuGet 包版本和五个静态文件的 SHA-256。落盘前和读取缓存后均校验，升级组件时同步检查资源列表、摘要及宿主回调。
+
+`login/passport.js` 只在登录主页面提供宿主接口。通行证主动调用 `sendBetaLoginCredential` 后，宿主核对当前窗口和消息来源。SDK 的 `launch::PassportLogin` 核验账号 ID、MID 和 SToken，按 [PassportService](https://github.com/Scighost/Starward/blob/0.19.6/src/Starward/Features/Passport/PassportService.cs) 的顺序换取 LToken 和 CookieToken。两种会话分别保存在 `records::Session` 中。`ui/battle/profile.rs` 查询绑定角色，回写前核对账号、游戏和联网状态。不得记录授权回调、接口原文或启动参数。
+
+账号选择在 `ui/game_settings/options/form.rs`，可选范围由 `store/relocate.rs` 后台读取的渠道配置决定。启动线程读取每份安装的偏好后，`ui/battle/profile.rs` 按固定 ID 或当前账号选取会话。已识别的国服官服开启游戏登录且缺少授权时停止启动。签名、产品信息和渠道校验通过后才可申请票据。验证与签发优先使用同一份已注册的设备 ID 和指纹。通行证签发接口的 `game_biz` 使用 `LauncherGame::id()`，安装渠道和角色查询仍用业务标识。刷新时核对账号、原会话和授权有效状态，保留当前账号和角色选择。
 
 数据库版本 6 新增队列顺序、继续标记和预计占用。旧任务按原顺序迁移，默认暂停。版本 5 为下载任务增加 `voiceadd` 和 `voiceremove` 操作，保留版本 4 的 `plugin`、版本 3 的 `repair` 和版本 2 的安装目录任务键。打开旧库时先备份到 `data/backups`，再在事务内迁移。恢复旧备份时在临时库中转换。`crates/storage/src/v1_downloads.sql` 至 `v5_downloads.sql` 用于校验旧备份，修改当前表时保留原始定义。
 
@@ -211,7 +215,7 @@ cargo build --workspace --release --locked
 
 | 目的 | 命令或脚本 |
 | --- | --- |
-| 模拟登录、签到验证与防重复提交、增量同步、换号、续期和取消 | `python scripts/sync_test.py` 在 `target` 中编译独立副本，用模拟响应替换在线请求。签到用例检查状态返回空区服时，查询和提交仍使用当前角色的 UID 和区服 |
+| 模拟登录、签到验证与防重复提交、增量同步、换号、续期和取消 | `python scripts/sync_test.py` 在 `target` 中编译独立副本，用模拟响应替换在线请求，检查网页登录取消、回调、会话交换和战绩账号校验。签到用例检查状态返回空区服时，查询和提交仍使用当前角色的 UID 和区服 |
 | 快捷方式与版本检查 | `python scripts/launcher_test.py` 用隔离的模拟安装验证启动、转交、唤醒、下载冲突、移除更新任务后的启动保护、暂停预下载、失效链接和防重复。加 `--probe` 编译临时副本，在临时桌面生成真实链接，模拟发行页查询和跳转，验证离线、自动检查、测试版开关、重启后偏好和下载地址 |
 | 数据目录与备份 | `python scripts/storage_test.py --portable-only` 在临时副本中显式选择「程序目录」，检查首次启动、重启、重复导入、数据库备份和缓存上限。去掉参数可测试恢复和迁移，使用第三方文件选择器时可加 `--mock-dialogs` 模拟路径选择 |
 | Windows 安装包 | `python scripts/setup_test.py` 需要 NSIS 3，使用独立应用标识、临时目录和离线数据验证安装、取消更新、托盘退出、静默保护和同名便携版隔离 |
@@ -233,8 +237,8 @@ cargo build --workspace --release --locked
 | 游戏设置与托盘 | `python scripts/game_settings_test.py` 使用虚构主程序验证偏好、重启、启动参数、后台计时和托盘操作。在小窗口展开自定义分辨率与 HDR 亮度，检查关闭时丢弃草稿，不改真实游戏设置 |
 | 启动与计时 | `python scripts/launch_test.py`，使用临时编译的测试进程。加 `--pulls 50000` 可测量大记录库下点击启动后 600 毫秒内的最大窗口消息延迟 |
 | 按安装选择账号 | `python scripts/install_account_test.py` 用两份同名游戏和两个模拟账号核对独立绑定、重启恢复、取消绑定和账号文件隔离 |
-| 账号与记录隔离 | `scripts/profile_test.py`、`scripts/gacha_scope_test.py`。后者检查跨游戏重号、失效路径、底栏与网格筛选、空库保留备份，以及小窗口中的多池翻页、未知稀有度筛选和返回单池分析。`storage_fixture.gacha_games` 在临时目录创建模拟主程序 |
-| 战绩窗口 | `cargo test --locked -p ninix -- --ignored login::tests::empty_webview login::records::tests::inprivate_records login::bridge::tests::login_click --test-threads=1`，联网检查三款游戏访客页是否显示登录或绑定提示，并用独立的本地会话检查登录、角色信息和授权范围 |
+| 账号与记录隔离 | `python scripts/profile_test.py` 检查账号切换、游戏登录开关、取消添加账号、重启恢复和退出。`python scripts/gacha_scope_test.py` 检查跨游戏重号、失效路径、底栏与网格筛选、空库保留备份，以及小窗口中的多池翻页、未知稀有度筛选和返回单池分析。`storage_fixture.gacha_games` 在临时目录创建模拟主程序 |
+| 战绩窗口 | `cargo test --locked -p ninix -- --ignored login::tests::empty_webview login::passport::tests:: login::records::tests::records_profiles_isolate login::bridge::tests::record_callbacks --test-threads=1`，联网检查通行证登录表单和三款游戏的访客页，并用独立的本地会话检查登录、角色信息和授权范围 |
 | 战绩设备注册 | 运行 `cargo test --locked -p ninix -- --ignored login::device::tests::profile_registers_with_official_service`，用临时配置向米游社注册，不读取本机账号 |
 | 公开签到日历 | `cargo test --locked -p ninix -- --ignored ui::battle::checkin::tests::public_calendars`，只读取三款游戏的本月公开奖励，不带凭据，不提交签到 |
 | 战绩窗口离线回归 | `cargo test --locked -p ninix -- --ignored login::window:: login::records:: login::bridge:: --test-threads=1`，验证预热、分享整页截图、网页回调和账号隔离 |
